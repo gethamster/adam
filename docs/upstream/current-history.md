@@ -95,3 +95,39 @@ provider cancellation and SQLite reopen without republication. Admission tests
 verify rejection before the provider effect and preservation of observer claims.
 Full call/task/child production and current client/remote interoperability remain
 open; these model facts do not establish those broader P1 requirements.
+
+
+## Native ordinary tool calls
+
+Modern native sessions introduce ordinary inline calls with `call.requested`
+from the actual admitted model attempt. The native allocated call ID remains
+stable across the approval wait and cold reopen. Public model/history data
+cannot create the opaque runner observation used by the session writer.
+Provider-managed ownership remains separate.
+
+The actual cleared executor waits for its owned `call.started` commit before
+running. A human-approved start commits `interaction.settled` with the start and
+references that interaction in `clearedBy`. A request-time policy approval uses
+`clearedBy: {"policy":"request"}`; calls needing no approval omit it. A denied
+request-time recheck does not start the executor. Explicit human decline commits
+the interaction outcome and a rejected call without starting execution.
+
+Native approval replay retains the original verified response, including the
+ACP `deny` spelling and its note. Its request identity and decision must agree
+with the recorded settlement; the existing exact source-coordinate check still
+runs. Idempotent delivery replay reuses its original acceptance.
+
+Actual executor completion or failure settles the call after any required native
+completion acknowledgement. A retained typed authorization interrupt stays open;
+checking it uses the captured call context. Observed model interruption and turn
+closure close only their known open calls. Completed models leave pending calls
+with their turn, retaining the original model identity. Global owner retirement
+is not inferred.
+
+This slice covers ordinary inline executors. Framework controls, skill and agent
+calls, workflow/task dispatch, nested calls and provider-managed current-call
+production remain separate work. Public argument and output projections retain
+their existing adapter path; this slice publishes lifecycle and capability
+metadata without copying raw arguments, output, principals or credentials into
+new public facts. Full current human-interaction and client/remote contracts
+remain open.

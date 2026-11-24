@@ -36,6 +36,9 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::Notify;
 
+#[path = "held_request_admission/current_calls.rs"]
+mod current_calls;
+
 const TOKEN: &str = "http:held-request-admission";
 #[derive(Default)]
 struct Audit {
@@ -43,6 +46,8 @@ struct Audit {
     effects: Mutex<Vec<Value>>,
     policies: Mutex<Vec<Value>>,
     requests: Mutex<Vec<MockModelRequest>>,
+    effect_history: Mutex<Option<(std::sync::Weak<SessionRuntime>, String)>>,
+    current_at_effect: Mutex<Vec<Value>>,
 }
 #[derive(Default)]
 struct Gates {
@@ -68,12 +73,23 @@ fn guarded_tool(audit: Arc<Audit>) -> ToolDefinition {
         "Guarded effect",
         schema(),
         Arc::new(move |_, ctx| {
-            effects
-                .effects
-                .lock()
-                .unwrap()
-                .push(json!({"caller":ctx.session().auth.current,"call":ctx.call_id()}));
-            Box::pin(async { Ok(ToolOutcome::Value(json!("effect-completed"))) })
+            let effects = effects.clone();
+            Box::pin(async move {
+                let observe = effects.effect_history.lock().unwrap().clone();
+                if let Some((runtime, id)) = observe {
+                    let runtime = runtime
+                        .upgrade()
+                        .expect("effect fixture runtime remains live");
+                    let facts = current_calls::facts(&runtime, &id).await;
+                    *effects.current_at_effect.lock().unwrap() = facts;
+                }
+                effects
+                    .effects
+                    .lock()
+                    .unwrap()
+                    .push(json!({"caller":ctx.session().auth.current,"call":ctx.call_id()}));
+                Ok(ToolOutcome::Value(json!("effect-completed")))
+            })
         }),
     );
     tool.approval = Some(Approval::Configured {
@@ -528,6 +544,7 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
     let gates = Arc::new(Gates::default());
     install_default_model_resolver(Arc::new(MockResolver(model(audit.clone(), gates.clone()))));
     install_bundle(audit.clone(), gates.clone()).await;
+    current_calls::check(audit.clone(), gates.clone()).await;
     for scenario in ["before-prompt-cold", "published-steer", "published-approve"] {
         eprintln!("held admission scenario: {scenario}");
         audit.models.store(0, Ordering::SeqCst);
@@ -639,7 +656,10 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
             let model_requests = audit.requests.lock().unwrap().len();
             let replay = fixture.send(&id, "bob", "bob-decides", payload).await;
             assert!(replay.belongs_to(&id));
-            assert_ne!(replay.receipt_id, deciding.receipt_id);
+            assert_eq!(
+                replay.receipt_id, deciding.receipt_id,
+                "the same idempotency key reuses its original native acceptance"
+            );
             drive(fixture.engine.clone(), id.clone()).await;
             assert_decision(&audit, &fixture.events(&id).await, "bob", Some(&deciding));
             assert_eq!(audit.requests.lock().unwrap().len(), model_requests);

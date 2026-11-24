@@ -204,6 +204,17 @@ pub trait SessionDeliveryDecisionSink: Send + Sync {
     ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// Only the owning modern Session installs the ordinary native call publisher.
+    fn native_call_publication_enabled(&self) -> bool {
+        false
+    }
+    /// Publishes only an opaque observation minted by the actual native tool runner.
+    fn publish_native_call<'a>(
+        &'a self,
+        _observation: &'a crate::native_call_publication::NativeCallObservation,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
     fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
         None
     }

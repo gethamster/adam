@@ -42,8 +42,7 @@
   "composed_evidence": [],
   "unresolved": [
     "complete native current call/task/child and human-interaction production",
-    "current client/remote interoperability and authoritative retirement",
-    "original component publication for this source increment"
+    "current client/remote interoperability and authoritative retirement"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
@@ -52,6 +51,33 @@
   },
   "verification": "Scoped real native model lifecycle producer for v27-delivery-line-facts. Zero whole-gap credit. Twelve pinned primary sources verified by Git blob and SHA256; existing native AttemptUsage and stable model attempt IDs remain the source. Actual polled provider admission commits model.requested and model.started atomically before provider effects. The opaque native observation captures its original sink across the provider pump task. Native attempt turn identity remains distinct from the published turn; the verified session writer binds public ownership. Public model/history/context data never grants native publication authority. Actual completed/failed disposition publishes before subsequent retry admission. A failed provider retry remains failed rather than being relabeled abandoned. Sealed native handoff supplies fallback settlement only for known reserved starts; observed turn closure interrupts still-open known models before closing the turn. No historical introductions, unknown owner retirement or global recovery authority are inferred. Private source bindings, exact step/input/attempt, stable native hashes, serialized ordinal and existing physical-write/failure fences govern commits and cold replay. Paid usage receipt draining is independent from model lifecycle; no verified receipt remains unknown spend and the paid handoff policy is unchanged. Instrumentation start/terminal claims remain independent and are not consumed by the publisher. 1820 distinct final cases: Harness1336, Session462 and actual native entry22. Two existing ignored Session probes are excluded. Real entry verifies completion, nonretryable failure, failed-then-successful retry order, cancellation and SQLite reopen without republication followed by a new turn. Admission checks prove start rejection before provider effect, task-local loss and observer-claim preservation; paid drain and late model sealing remain separate. Strict production libraries, owning entry lint, format/diff and Adam/CLI compilation pass. Behavioral test images retain their exact compiled head. Reuse at the final documentation head is explicitly byte-verified: production and test bodies are unchanged; only documentation and one Clippy expectation for the bounded cancellation test driver differ. Focused/failed images are separately sealed and excluded from final counts. Complete call/task/child production, human-interaction migration, current client/remote interoperability and authoritative retirement remain open. No new protocol guard, model/provider, dependency/lock, vendor source, service or release configuration changes. One bounded44GiB shared Cargo lane, default stacks, no Rust edits during Cargo and byte-verified image retirement. Canonical main and original automatic component publication plus fresh CLI are the endpoint; no manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15, unfinished480.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "27c975d2bd53283be2e950b640ea3dd2951cd98a",
+    "original_build_id": "77fdc4f91780825a1d3eed15e8437aa3c3ee68691e8b425f4fb7a35b4ba83678",
+    "signed_generation": 8134,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/27c975d2bd53283be2e950b640ea3dd2951cd98a/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-24T19:09:11+00:00",
+      "queued": "2026-11-24T19:09:17+00:00",
+      "started": "2026-11-24T19:12:01+00:00",
+      "finished": "2026-11-24T19:26:40+00:00",
+      "independent_publication_observed": "2026-11-24T19:26:52.415992+00:00",
+      "fresh_cli_smoke": "2026-11-24T19:26:58.913354+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1067.913354,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-model-lifecycle/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "dacea4e80c8480a51a30f4fcb718dc953a459a46fca033482a933176bd472992",
+    "packet_manifest_sha256": "fdc50adfe9da638902a00f233d5f68ea1cc9f465075217cb6d8664aa30d0634f",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

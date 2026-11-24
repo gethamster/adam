@@ -497,3 +497,140 @@ async fn terminal_source_survives_paid_drain_but_cannot_change_after_model_seali
         ModelAttemptOutcome::Failed
     );
 }
+
+struct CallSink {
+    effects: Arc<AtomicUsize>,
+    requested: AtomicUsize,
+    started: AtomicUsize,
+    settled: AtomicUsize,
+    reject_start: bool,
+}
+impl SessionDeliveryDecisionSink for CallSink {
+    fn native_call_publication_enabled(&self) -> bool {
+        true
+    }
+    fn record(
+        &self,
+        _input: &crate::types::StepInput,
+        _decision: SessionDeliveryDecision,
+    ) -> HarnessResult<()> {
+        Err(HarnessError::message("unexpected delivery decision"))
+    }
+    fn publish_native_call<'a>(
+        &'a self,
+        observation: &'a crate::native_call_publication::NativeCallObservation,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+        use crate::native_call_publication::{NativeCallOutcome, NativeCallTransition};
+        Box::pin(async move {
+            assert!(
+                CURRENT.try_with(|_| ()).is_err(),
+                "publication retains its explicit sink in the provider/executor task"
+            );
+            match observation.transition() {
+                NativeCallTransition::Requested { model, request } => {
+                    assert_eq!(
+                        model.attempt_id,
+                        model_attempt_id("session", "step-1", 1, "turn", 0, 0)
+                    );
+                    assert_eq!(request.call_id(), "ordinary-call");
+                    assert_eq!(self.effects.load(Ordering::SeqCst), 0);
+                    self.requested.fetch_add(1, Ordering::SeqCst);
+                }
+                NativeCallTransition::Started { request, .. } => {
+                    assert_eq!(request.call_id(), "ordinary-call");
+                    assert_eq!(self.requested.load(Ordering::SeqCst), 1);
+                    assert_eq!(self.effects.load(Ordering::SeqCst), 0);
+                    self.started.fetch_add(1, Ordering::SeqCst);
+                    if self.reject_start {
+                        return Err(HarnessError::boundary_hook(HarnessError::message(
+                            "native start refused",
+                        )));
+                    }
+                }
+                NativeCallTransition::Settled { outcome, .. } => {
+                    assert_eq!(*outcome, NativeCallOutcome::Completed);
+                    assert_eq!(self.effects.load(Ordering::SeqCst), 1);
+                    self.settled.fetch_add(1, Ordering::SeqCst);
+                }
+                NativeCallTransition::Declined { .. } => {
+                    panic!("no decline in this executor fixture")
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn ordinary_call_start_is_acknowledged_before_effect_even_without_ambient_capture() {
+    use crate::model_call::{ModelCallSettings, ModelTool, run_model_step};
+    use adam_model::mock::{MockModel, MockModelResponse, MockModelToolCall};
+    use futures::StreamExt;
+    for reject in [false, true] {
+        let effects = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::new(CallSink {
+            effects: effects.clone(),
+            requested: AtomicUsize::new(0),
+            started: AtomicUsize::new(0),
+            settled: AtomicUsize::new(0),
+            reject_start: reject,
+        });
+        let capture = UsageHandoffCapture::for_step("session", "step-1", 1, vec![], vec![])
+            .unwrap()
+            .with_delivery_decision_sink(sink.clone());
+        capture
+            .scope(async {
+                let observation = AttemptUsage::reserve(owner(0)).unwrap();
+                observation.set_model_reference("native-reference").unwrap();
+                observation.mark_public_start();
+                let mut tool = ModelTool::client_side(
+                    "ordinary",
+                    None,
+                    serde_json::json!({"type":"object"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
+                let counter = effects.clone();
+                tool.execute = Some(Arc::new(move |_, _| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async {
+                        Ok(crate::model_call::NormalizedToolOutcome::Value(
+                            serde_json::json!("done"),
+                        ))
+                    })
+                }));
+                let model = MockModel::respond(|_| MockModelResponse {
+                    tool_calls: vec![MockModelToolCall {
+                        id: Some("ordinary-call".into()),
+                        ..MockModelToolCall::new("ordinary", serde_json::json!({}))
+                    }],
+                    ..Default::default()
+                });
+                let settings = ModelCallSettings {
+                    model: Arc::new(model),
+                    usage_observation: Some(observation),
+                    inline_completion_journal: None,
+                    instructions: vec![],
+                    tools: crate::model_call::ModelToolSet::from_iter([("ordinary".into(), tool)]),
+                    approval_resume_tools: Default::default(),
+                    approval_resume_contexts: Default::default(),
+                    headers: Default::default(),
+                    reasoning: None,
+                    provider_options: None,
+                    max_output_tokens: None,
+                    abort: adam_definitions::context::CancelToken::new(),
+                    approvals_enabled: false,
+                };
+                let (stream, outcome) = run_model_step(settings, vec![]).into_parts();
+                let _: Vec<_> = stream.collect().await;
+                let result = outcome.wait().await;
+                assert_eq!(result.is_err(), reject);
+                assert_eq!(sink.requested.load(Ordering::SeqCst), 1);
+                assert_eq!(sink.started.load(Ordering::SeqCst), 1);
+                assert_eq!(effects.load(Ordering::SeqCst), usize::from(!reject));
+                assert_eq!(sink.settled.load(Ordering::SeqCst), usize::from(!reject));
+            })
+            .await;
+    }
+}

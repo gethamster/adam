@@ -158,6 +158,7 @@ impl DeliveryState {
             steps,
         };
         super::delivery_publication::validate_model_publications(&state)?;
+        super::delivery_publication::validate_call_publications(&state)?;
         Ok(Some(state))
     }
 
@@ -333,6 +334,10 @@ pub(crate) fn ingress_projection(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum SourceDetail {
+    NativeCall {
+        transition: Box<adam_harness::native_call_publication::NativeCallTransition>,
+        decision: Option<Box<adam_harness::usage_handoff::SessionDeliveryDecision>>,
+    },
     ModelStarted {
         owner_turn: String,
         model: adam_harness::usage_handoff::NativeModelStartSource,
@@ -1059,6 +1064,15 @@ impl adam_harness::usage_handoff::SessionDeliveryDecisionSink
         observation: &'a adam_harness::model_call::AttemptUsage,
     ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
         self.native_end_model(observation)
+    }
+    fn native_call_publication_enabled(&self) -> bool {
+        true
+    }
+    fn publish_native_call<'a>(
+        &'a self,
+        observation: &'a adam_harness::native_call_publication::NativeCallObservation,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
+        self.native_publish_ordinary_call(observation)
     }
     fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
         self.native_provider_available()

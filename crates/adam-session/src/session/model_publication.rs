@@ -74,7 +74,7 @@ fn outcome(value: ModelAttemptOutcome) -> &'static str {
     }
 }
 
-fn current_facts(record: &PublicationRecord) -> SessionResult<Vec<JsonValue>> {
+pub(super) fn current_facts(record: &PublicationRecord) -> SessionResult<Vec<JsonValue>> {
     let mut facts = Vec::new();
     for append in &record.appends {
         if append.name != SESSION_LINES_STREAM {
@@ -89,7 +89,7 @@ fn current_facts(record: &PublicationRecord) -> SessionResult<Vec<JsonValue>> {
     }
     Ok(facts)
 }
-fn atomic_model_line(record: &PublicationRecord) -> bool {
+pub(super) fn atomic_model_line(record: &PublicationRecord) -> bool {
     let mut lines = record
         .appends
         .iter()
@@ -164,7 +164,13 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, ModelRow>> {
                     old.outcome = Some("abandoned".into());
                 }
                 expected.extend(started(model, owner_turn)?);
-                if facts != expected {
+                if facts
+                    .iter()
+                    .filter(|f| !f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    != expected
+                {
                     return Err(invalid());
                 }
                 rows.insert(
@@ -207,7 +213,13 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, ModelRow>> {
                     row.settled = true;
                     row.outcome = Some(outcome(model.outcome).into());
                 }
-                if facts != expected {
+                if facts
+                    .iter()
+                    .filter(|f| !f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    != expected
+                {
                     return Err(invalid());
                 }
             }
@@ -247,6 +259,20 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, ModelRow>> {
         }
     }
     Ok(rows)
+}
+
+pub(super) fn owning_turn(
+    state: &DeliveryState,
+    source: &NativeModelStartSource,
+    owner: &ProviderCallOwner,
+    before: usize,
+) -> SessionResult<String> {
+    let rows = rows(state)?;
+    let row = rows.get(&source.attempt_id).ok_or_else(invalid)?;
+    if row.source != *source || row.owner != *owner || row.order >= before {
+        return Err(invalid());
+    }
+    Ok(row.owner_turn.clone())
 }
 
 pub(super) fn validate(state: &DeliveryState) -> SessionResult<()> {

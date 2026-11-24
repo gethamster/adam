@@ -67,6 +67,8 @@ pub mod messages;
 pub mod model_call;
 pub mod model_call_error;
 pub mod model_call_recovery;
+#[doc(hidden)]
+pub mod native_call_publication;
 pub mod ordered_stream_emitter;
 pub mod pending_input_batches;
 pub mod presentation_text;

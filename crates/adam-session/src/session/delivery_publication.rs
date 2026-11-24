@@ -1,4 +1,6 @@
 //! One native publisher for admission, consumption and completed-source settlement.
+#[path = "call_publication.rs"]
+mod call_publication;
 #[path = "model_publication.rs"]
 mod model_publication;
 use super::delivery_state::{
@@ -27,6 +29,10 @@ pub(crate) fn fact(kind: &str, data: JsonValue, turn: Option<&str>) -> SessionRe
             ..Default::default()
         }),
     })?)
+}
+
+pub(crate) fn validate_call_publications(state: &DeliveryState) -> SessionResult<()> {
+    call_publication::validate(state)
 }
 
 pub(crate) fn validate_model_publications(state: &DeliveryState) -> SessionResult<()> {
@@ -185,6 +191,7 @@ fn build_owned_publication(
         mut extra,
     } = parts;
     let facts = model_publication::with_turn_closures(state, facts)?;
+    let facts = call_publication::with_closures(state, facts)?;
     let key_attempt = if matches!(&detail, SourceDetail::Transition) {
         None
     } else {

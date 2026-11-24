@@ -209,6 +209,7 @@ fn normalized(
                     decisions: incoming,
                 } => decisions.extend(incoming),
                 SourceDetail::Transition
+                | SourceDetail::NativeCall { .. }
                 | SourceDetail::ModelStarted { .. }
                 | SourceDetail::ModelTerminals { .. }
                 | SourceDetail::CallSuppressed { .. }

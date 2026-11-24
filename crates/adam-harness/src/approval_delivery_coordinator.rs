@@ -1246,6 +1246,14 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             .into_iter()
             .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
             .collect();
+    for settlement in &pending_settlements {
+        if let Some(request) = requests
+            .iter()
+            .find(|r| r.request_id == settlement.request_id)
+        {
+            crate::native_call_publication::declined(request, settlement).await?;
+        }
+    }
     let resumed_step_input =
         append_settled_responses(remaining_step_input, &pending_settlements, &session)?;
     if !unavailable_requests.is_empty() {
@@ -1577,20 +1585,43 @@ fn append_settled_responses(
             carriers.plain_responses.push(selector);
         }
     }
-    responses.extend(missing_settlements.into_iter().map(|settlement| {
-        InputResponse {
-            option_id: Some(
-                if settlement.outcome == ApprovalSettlementOutcome::Allowed {
-                    "approve"
-                } else {
-                    "cancel"
+    for settlement in missing_settlements {
+        let response =
+            if let Some(source) = saved.get(&format!("settled:{}", settlement.request_id)) {
+                let expected = match to_candidate_decision(source.response.option_id.as_deref()) {
+                    Some(ApprovalResponseKind::Approve) => ApprovalSettlementOutcome::Allowed,
+                    Some(ApprovalResponseKind::Cancel) => ApprovalSettlementOutcome::Cancelled,
+                    None => {
+                        return Err(HarnessError::type_error(
+                            "The settled native approval answer has no verified decision.",
+                        ));
+                    }
+                };
+                if source.response.request_id != settlement.request_id
+                    || expected != settlement.outcome
+                    || source.response.text != settlement.text
+                {
+                    return Err(HarnessError::type_error(
+                        "The settled native approval answer changed.",
+                    ));
                 }
-                .into(),
-            ),
-            request_id: settlement.request_id.clone(),
-            text: settlement.text.clone(),
-        }
-    }));
+                source.response.clone()
+            } else {
+                InputResponse {
+                    option_id: Some(
+                        if settlement.outcome == ApprovalSettlementOutcome::Allowed {
+                            "approve"
+                        } else {
+                            "cancel"
+                        }
+                        .into(),
+                    ),
+                    request_id: settlement.request_id.clone(),
+                    text: settlement.text.clone(),
+                }
+            };
+        responses.push(response);
+    }
     input.input_responses = Some(responses);
     Ok(Some(input))
 }

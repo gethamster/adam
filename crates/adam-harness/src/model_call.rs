@@ -710,6 +710,7 @@ struct ToolTask {
     applied: Option<crate::applied_session::AppliedSession>,
     context: Option<adam_context::SharedContext>,
     defer_result_event: bool,
+    native_call: Option<crate::native_call_publication::NativeCallHandle>,
 }
 
 fn spawn_tool(
@@ -734,6 +735,7 @@ fn spawn_tool(
                 .cloned()
         })
         .map(|binding| binding.start(options.abort.clone()));
+    let native_abort = options.abort.clone();
     let fut = async move {
         let _approval_owner = approval_owner;
         let ToolTask {
@@ -872,6 +874,43 @@ fn spawn_tool(
                     "Inline tool completion could not be acknowledged.",
                 ))),
             );
+        }
+        if let Some(native) = &task.native_call
+            && task
+                .context
+                .as_ref()
+                .or(parent_context.as_ref())
+                .and_then(|context| {
+                    crate::tool_interrupts::read_tool_interrupt(&context.lock(), tool_call_id)
+                })
+                .is_none()
+        {
+            let disposition = match &finished {
+                Executed::Result(_) => {
+                    Some(crate::native_call_publication::NativeCallOutcome::Completed)
+                }
+                Executed::Error(_) if native_abort.is_cancelled() => {
+                    Some(crate::native_call_publication::NativeCallOutcome::Interrupted)
+                }
+                Executed::Error(_) => {
+                    Some(crate::native_call_publication::NativeCallOutcome::Failed)
+                }
+                Executed::Boundary { .. } => None,
+            };
+            if let Some(disposition) = disposition
+                && let Err(error) = native.settle(disposition).await
+            {
+                finished = Executed::Boundary {
+                    result: StepToolError {
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: tool_name.clone(),
+                        input: input.clone(),
+                        error: "The native call disposition could not be confirmed.".into(),
+                        provider_executed: false,
+                    },
+                    error,
+                };
+            }
         }
         for action in adam_context::nested_actions::take_nested_tool_actions(tool_call_id) {
             let _ = part_tx.send(HarnessStreamPart::NestedToolAction {
@@ -1030,6 +1069,16 @@ async fn drive(
                 ));
                 continue;
             }
+            let native_resume = StepToolCall {
+                tool_call_id: resume.tool_call_id.clone(),
+                tool_name: resume.tool_name.clone(),
+                input: resume.input.clone(),
+                raw_input: None,
+                provider_executed: false,
+                invalid: None,
+                dynamic: false,
+                provider_metadata: None,
+            };
             if let Some(approval) = tool
                 .approval
                 .as_ref()
@@ -1074,6 +1123,12 @@ async fn drive(
                     status
                 };
                 if let Some(ApprovalStatus::Denied { reason }) = status {
+                    crate::native_call_publication::reject(
+                        native_reference_sink.as_ref(),
+                        tool,
+                        &native_resume,
+                    )
+                    .await?;
                     let error = StepToolError {
                         tool_call_id: resume.tool_call_id.clone(),
                         tool_name: resume.tool_name.clone(),
@@ -1109,6 +1164,13 @@ async fn drive(
                 )
                 .await);
             }
+            let native_call = crate::native_call_publication::start(
+                native_reference_sink.as_ref(),
+                tool,
+                &native_resume,
+                crate::native_call_publication::NativeCallClearance::AcceptedResponse,
+            )
+            .await?;
             spawned += 1;
             inline_work_ran = true;
             if let Some(ms) = tool.completion_on_abort_ms {
@@ -1117,6 +1179,7 @@ async fn drive(
             spawn_tool(
                 ToolTask {
                     defer_result_event: signin_ids.contains(&resume.tool_call_id),
+                    native_call,
                     tool_call_id: resume.tool_call_id.clone(),
                     tool_name: resume.tool_name.clone(),
                     input: resume.input.clone(),
@@ -1311,7 +1374,7 @@ async fn drive(
         Ok(stream) => provider_call_ids.normalize_with_native_history(
             stream,
             &messages,
-            native_reference_sink,
+            native_reference_sink.clone(),
         ),
         // The approved calls this call resumed already ran. Their results are this step's
         // output, so a new model call reads them and does not run the tools again.
@@ -1415,6 +1478,13 @@ async fn drive(
                 input,
                 ..
             } = call.clone();
+            crate::native_call_publication::introduce(
+                native_reference_sink.as_ref(),
+                settings.usage_observation.as_ref(),
+                &tool,
+                &call,
+            )
+            .await?;
             let status = match (&tool.approval, settings.approvals_enabled) {
                 (Some(approval), true) => {
                     approval(
@@ -1439,6 +1509,19 @@ async fn drive(
                         admitted_workflow_tasks.push(prepare(&call)?.task.admitted());
                     }
                     if let Some(execute) = tool.execute.clone() {
+                        let clearance = if matches!(&status, Some(ApprovalStatus::Approved { .. }))
+                        {
+                            crate::native_call_publication::NativeCallClearance::RequestPolicy
+                        } else {
+                            crate::native_call_publication::NativeCallClearance::Unrestricted
+                        };
+                        let native_call = crate::native_call_publication::start(
+                            native_reference_sink.as_ref(),
+                            &tool,
+                            &call,
+                            clearance,
+                        )
+                        .await?;
                         pending_tools += 1;
                         inline_work_ran = true;
                         if let Some(ms) = tool.completion_on_abort_ms {
@@ -1447,6 +1530,7 @@ async fn drive(
                         spawn_tool(
                             ToolTask {
                                 defer_result_event: false,
+                                native_call,
                                 tool_call_id: tool_call_id.clone(),
                                 tool_name: tool_name.clone(),
                                 input: execute_input.clone(),
@@ -1486,6 +1570,12 @@ async fn drive(
                     approval_requests.push((approval_id, tool_call_id.clone(), false));
                 }
                 Some(ApprovalStatus::Denied { reason }) => {
+                    crate::native_call_publication::reject(
+                        native_reference_sink.as_ref(),
+                        &tool,
+                        &call,
+                    )
+                    .await?;
                     let approval_id = approval_id_for(&tool_call_id);
                     assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
                         approval_id: approval_id.clone(),
