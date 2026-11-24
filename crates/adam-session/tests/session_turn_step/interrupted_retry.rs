@@ -60,9 +60,26 @@ async fn owner_options(
     followup: bool,
     cancel_before: Option<usize>,
 ) -> JsonValue {
+    owner_mode(
+        harness,
+        calls_per_step,
+        followup,
+        cancel_before,
+        RunMode::Conversation,
+    )
+    .await
+}
+
+async fn owner_mode(
+    harness: HarnessStepRunner,
+    calls_per_step: u32,
+    followup: bool,
+    cancel_before: Option<usize>,
+    mode: RunMode,
+) -> JsonValue {
     let world = support::World::new();
     let engine = world.engine.clone();
-    let context = serialized_context(RunMode::Conversation).await;
+    let context = serialized_context(mode).await;
     let mut session = stub_session();
     session.session_id = "session-1".into();
     session = set_harness_emission_state(&session, &emission(0, true, 0, "turn_0"));
@@ -91,11 +108,11 @@ async fn owner_options(
                 }.boxed()
             }));
             deps.model_calls_per_step=calls_per_step;
-            let execution=SessionExecution { capabilities:None,ctx:ctx.clone(),inbox:inbox.clone(),mode:RunMode::Conversation,session_id:"session-1".into(),children:Arc::new(Children),deps };
+            let execution=SessionExecution { capabilities:None,ctx:ctx.clone(),inbox:inbox.clone(),mode,session_id:"session-1".into(),children:Arc::new(Children),deps };
             let mut queue=SessionInputQueue::new();
             let result=inbox.with_pump(execution.run_turn(&mut cursor,&mut queue,Some(deliver(json!({"payloads":[{"message":"retained request"}]}))))).await;
             let first_state=cursor.session_state().clone();
-            let second=if followup {
+            let second=if followup && result.is_ok() {
                 Some(inbox.with_pump(execution.run_turn(&mut cursor,&mut queue,Some(deliver(json!({"payloads":[{"message":"next message"}]}))))).await.map_err(|e|WorkflowError::failed(e.to_string()))?)
             } else {None};
             inbox.dispose();
@@ -474,5 +491,61 @@ async fn exhausted_recovery_does_not_borrow_a_foreign_turn_terminal_outcome() {
                 .count(),
             1
         );
+    }
+}
+
+#[tokio::test]
+async fn task_retry_exhaustion_settles_only_its_turn_and_preserves_followup_and_stop() {
+    for cancelled in [false, true] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let result = owner_mode(
+            script(move |session, input| {
+                let index = seen.fetch_add(1, Ordering::SeqCst);
+                if index < 4 {
+                    return Err("private-task-exhaustion-secret".into());
+                }
+                assert_eq!(index, 4, "failed model phases cannot replay");
+                assert_eq!(history_json(&durable_state(&session)), json!([
+                    {"content":"thread=unset; user=retained request","kind":"user","role":"user"}
+                ]));
+                assert_eq!(input.unwrap().message, Some(adam_protocol::UserContent::text("thread=unset; user=next message")));
+                Ok(StepResult::new(StepNext::Done(StepDone::output("task next succeeded")), session))
+            }),
+            1,
+            true,
+            cancelled.then_some(3),
+            RunMode::Task,
+        ).await;
+        assert!(result.get("error").is_none(), "{result}");
+        assert_eq!(result["second"]["output"], "task next succeeded");
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(
+            !result
+                .to_string()
+                .contains("private-task-exhaustion-secret")
+        );
+        let events = result["events"].as_array().unwrap();
+        let failures: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "turn.failed")
+            .collect();
+        if cancelled {
+            assert_eq!(result["outcome"]["cancelled"], true);
+            assert!(failures.is_empty(), "stop must win over retry exhaustion");
+        } else {
+            assert_eq!(result["outcome"]["settled"]["isError"], true);
+            assert_eq!(failures.len(), 1);
+            assert_eq!(failures[0]["data"]["code"], "TURN_FAILED");
+            assert!(
+                failures[0]["data"]["details"]["errorId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            );
+        }
+        assert!(!events.iter().any(|e| matches!(
+            e["type"].as_str(),
+            Some("session.failed" | "session.completed")
+        )));
     }
 }

@@ -326,7 +326,6 @@ impl SessionExecution {
                             return Err(error);
                         };
                         if self.deps.step_runner.is_some()
-                            || self.mode != adam_protocol::RunMode::Conversation
                             || step_input
                                 .input
                                 .as_ref()

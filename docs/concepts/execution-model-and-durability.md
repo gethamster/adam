@@ -73,6 +73,15 @@ instrumentation reports the cut model as abandoned under its original step-attem
 then reports the replacement model under a distinct key. Unknown usage or effects remain
 unknown; a private inline ACK does not reconstruct a lost tool result.
 
+When native turn-step retries are exhausted, both Conversation and Task owners
+can settle an eligible turn with a fixed `TURN_FAILED` message and a diagnostic
+ID. The accepted input and completed model phases remain available for the next
+message. A concurrent stop takes precedence and cancels without that failure.
+Recovery requires the original private applied-state receipt and current native
+write ownership. It refuses maintenance controls, open consent or runtime work,
+and an already-published terminal outcome whose completion cannot be recovered
+safely; it never treats these as permission to run another model call.
+
 Steering can interrupt pending model generation before assistant output begins.
 An executing tool finishes safely, then the batch yields before another model
 call so the owner can apply accepted steering within the same turn.

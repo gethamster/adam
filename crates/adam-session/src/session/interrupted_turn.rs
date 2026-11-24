@@ -51,6 +51,7 @@ pub(crate) async fn recover(
     let original_payload = payload.clone();
     let deps = execution.deps.clone();
     let abort = input.abort;
+    let mode = execution.mode;
     let workflow = execution.ctx.clone();
     let step = execution
         .ctx
@@ -117,7 +118,7 @@ pub(crate) async fn recover(
                         if abort.as_ref().is_some_and(|abort| abort.is_cancelled()) {
                             return Ok(retained);
                         }
-                        settle(&retained, &deps, &writable, &log, abort.as_ref()).await
+                        settle(&retained, &deps, &writable, &log, abort.as_ref(), mode).await
                     })
                     .await
                     .map_err(fatal)?;
@@ -188,6 +189,7 @@ async fn settle(
     writable: &adam_workflow::RunWritable,
     log: &crate::inline_completion::CompletionLog,
     abort: Option<&adam_definitions::context::CancelToken>,
+    mode: RunMode,
 ) -> SessionResult<DurableStepResult> {
     log.check_admission().await?;
     let durable =
@@ -277,7 +279,7 @@ async fn settle(
     let mut projected = super::turn_step_result::resolve_session_step_result_for_turn(
         &result,
         serialize_context(&ctx.lock())?,
-        RunMode::Conversation,
+        mode,
         &retained.fields.serialized_context,
         None,
         false,

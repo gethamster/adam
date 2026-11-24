@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "source_commit": "e4b81ae26182dcd8d90a6a5478cd8912ad2eb3c5",
+  "gap_keys": [
+    "exhausted-turn-step-recovery"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-task-retry-exhaustion/qualification-receipt.json",
+  "worker_receipt_sha256": "4d02c3740b4af4a709ceb7c5fb67c0b2e8d61a7b556b8fb80691dd62eb1df2c6",
+  "artifact_manifest_sha256": "b99ecbaf9ead7dd5896c181f8d9a8b13b72c722a405fc89e4aaef57fda49b823",
+  "source_manifest_sha256": "b60ac282bce3920144cb8ade8fef7d05439b06fb8711db9c2b5b5194ba34c611",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-task-retry-exhaustion/source/source.patch",
+  "source_patch_sha256": "8e0f2832b289dcf3c3200b44afb621977bef9eaf61761fb548c1c3165dee0be8",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-task-retry-exhaustion-verification.json",
+  "root_verification_sha256": "4f5ea2c2e11916c1cd4f39215e189354546cc14881ce30e4002aafe037cdad2d",
+  "acceptance_and_limits": [
+    "Scoped exhausted-turn-step-recovery P1 increment: eligible native Task owners now use the same failed-attempt recovery as Conversation owners; zero whole-gap credit. A test-only canonical-production RED exhausts four secret-bearing harness failures and returns a step error with no turn settlement. A prior fixture run was stopped after its unconditional follow-up asserted inside the workflow; that setup run is unqualified and retained, not behavioral RED.",
+    "The original native failed step, STEP_RETRIES_EXHAUSTED status, exact input/attempt/private applied-state receipt, usage handoff, inline completion validation, current writer fence and strict finite terminal-history checks remain required. Recovery uses the actual owner mode. No public history, result, caller data, digest or error text grants replay, model admission or consent. Maintenance controls and custom step runners retain their existing refusal paths; open or malformed consent/runtime owners and already-published terminal outcomes still refuse recovery.",
+    "The actual compiled-bundle in-memory Workflow/Session owner test exercises Task exhaustion and a stop during the final retry. Exhaustion emits one fixed TURN_FAILED and nonempty diagnostic ID; stop wins without failure. Both retain the original adapted input, admit a healthy next message and make exactly five harness invocations total without exposing the secret. Existing Conversation log correlation, completed-phase retention, foreign terminal and malformed-pending-owner tests remain passing. This is native owner evidence with a scripted harness boundary, not a live provider, worker/SQLite restart or deployed SDK journey.",
+    "105 distinct final passing cases: full turn-step74 and owner31, zero ignored or filtered. Strict owning production and both integration targets, Adam/CLI compilation, format and diff pass. All code and test bytes compiled at8ac1f605 are identical in final source after documentation only. Focused passes are included, not added. Failed and passing exact images are gzip byte-verified before raw retirement in one bounded44GiB shared lane, with default stacks and no timeout increase.",
+    "Published terminal-outcome reconstruction/acknowledgement, native retirement of open consent/runtime work and maintenance-control recovery remain open. No dependency/lock, public wire/Core/private authority schema, model/provider selection or service/release configuration changes. Canonical main, original automatic component publication and fresh actual Linux CLI are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15 and unfinished480."
+  ],
+  "external_evidence": [],
+  "composed_evidence": [],
+  "runtime_source_composition": {
+    "tested_runtime_source": "8ac1f6050a07cec2a563bd571a6c8b3fb0787b3c",
+    "final_source": "e4b81ae26182dcd8d90a6a5478cd8912ad2eb3c5",
+    "only_changed_paths": [
+      "docs/PARITY.md",
+      "docs/concepts/execution-model-and-durability.md"
+    ],
+    "production_and_test_bytes_identical": true
+  },
+  "aggregate_owning_suite_qualified": true,
+  "filtered_cases": 0,
+  "unresolved": [
+    "published terminal-outcome reconstruction and acknowledgement",
+    "native retirement of open consent/runtime owners",
+    "maintenance-control recovery",
+    "original automatic component publication for this increment"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Scoped exhausted-turn-step-recovery P1 increment: eligible native Task owners now use the same failed-attempt recovery as Conversation owners; zero whole-gap credit. A test-only canonical-production RED exhausts four secret-bearing harness failures and returns a step error with no turn settlement. A prior fixture run was stopped after its unconditional follow-up asserted inside the workflow; that setup run is unqualified and retained, not behavioral RED. The original native failed step, STEP_RETRIES_EXHAUSTED status, exact input/attempt/private applied-state receipt, usage handoff, inline completion validation, current writer fence and strict finite terminal-history checks remain required. Recovery uses the actual owner mode. No public history, result, caller data, digest or error text grants replay, model admission or consent. Maintenance controls and custom step runners retain their existing refusal paths; open or malformed consent/runtime owners and already-published terminal outcomes still refuse recovery. The actual compiled-bundle in-memory Workflow/Session owner test exercises Task exhaustion and a stop during the final retry. Exhaustion emits one fixed TURN_FAILED and nonempty diagnostic ID; stop wins without failure. Both retain the original adapted input, admit a healthy next message and make exactly five harness invocations total without exposing the secret. Existing Conversation log correlation, completed-phase retention, foreign terminal and malformed-pending-owner tests remain passing. This is native owner evidence with a scripted harness boundary, not a live provider, worker/SQLite restart or deployed SDK journey. 105 distinct final passing cases: full turn-step74 and owner31, zero ignored or filtered. Strict owning production and both integration targets, Adam/CLI compilation, format and diff pass. All code and test bytes compiled at8ac1f605 are identical in final source after documentation only. Focused passes are included, not added. Failed and passing exact images are gzip byte-verified before raw retirement in one bounded44GiB shared lane, with default stacks and no timeout increase. Published terminal-outcome reconstruction/acknowledgement, native retirement of open consent/runtime work and maintenance-control recovery remain open. No dependency/lock, public wire/Core/private authority schema, model/provider selection or service/release configuration changes. Canonical main, original automatic component publication and fresh actual Linux CLI are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15 and unfinished480.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}
