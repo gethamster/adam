@@ -22,6 +22,13 @@ use crate::instrumentation::ChannelInstrumentationProjection;
 /// Live event stream of one session.
 pub type EventStream = BoxStream<'static, Result<StreamEvent, BoxError>>;
 
+/// Finite current-fact history with a cursor in original decoded stored-record positions.
+/// This observation neither establishes receipt identity nor authorizes session access.
+pub struct CurrentHistorySnapshot {
+    pub tail_index: i64,
+    pub lines: crate::delivery::SessionLineStream,
+}
+
 /// The `input` block of a [`RunInput`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunInputMessage {
@@ -238,6 +245,16 @@ pub trait Runtime: Send + Sync {
     /// Returns the modern line tail, or minus one before its first committed line.
     async fn get_session_line_tail(&self, _session_id: &str) -> Result<i64, BoxError> {
         Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into())
+    }
+
+    /// Reads a finite current-fact projection of retained pre-upgrade history from its prefix.
+    /// Offsets are decoded stored-record positions, independent of physical byte chunks.
+    async fn get_current_history_snapshot(
+        &self,
+        _session_id: &str,
+        _start_index: Option<i64>,
+    ) -> Result<CurrentHistorySnapshot, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedSession.into())
     }
 
     /// Starts a new run from a flat platform-shape input.

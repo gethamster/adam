@@ -1390,6 +1390,32 @@ pub async fn create_delivery_stream_response(
         .await
     {
         Ok(true) => {}
+        Ok(false) if parse_include_tail_index(request) => {
+            // A finite retained-history read reconstructs its prefix in the original event
+            // namespace. It does not turn that session into a modern receipt publisher.
+            let start = match parse_start_index(request) {
+                Ok(start) => start,
+                Err(response) => return delivery_rejection(response, "DELIVERY_INVALID_INPUT"),
+            };
+            let snapshot = match session.get_current_history_snapshot(start).await {
+                Ok(snapshot) => snapshot,
+                Err(error) => return session_history_error_response(error.as_ref()),
+            };
+            return ChannelResponse::stream(
+                StatusCode::OK,
+                serialize_delivery_lines(snapshot.lines, request.abort.clone(), None),
+            )
+            .with_header("cache-control", "no-store, no-transform")
+            .with_header("content-type", EVE_MESSAGE_STREAM_CONTENT_TYPE)
+            .with_header("x-accel-buffering", "no")
+            .with_header(EVE_SESSION_ID_HEADER, &session.id)
+            .with_header(EVE_STREAM_FORMAT_HEADER, EVE_MESSAGE_STREAM_FORMAT)
+            .with_header(EVE_STREAM_VERSION_HEADER, "27")
+            .with_header(
+                EVE_STREAM_TAIL_INDEX_HEADER,
+                &snapshot.tail_index.to_string(),
+            );
+        }
         Ok(false) => {
             return delivery_rejection(
                 json_error(

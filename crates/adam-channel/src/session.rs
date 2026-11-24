@@ -412,6 +412,16 @@ impl Session {
         self.runtime.get_session_line_tail(&self.id).await
     }
 
+    /// Reads retained history in its original decoded-record cursor namespace.
+    pub async fn get_current_history_snapshot(
+        &self,
+        start_index: Option<i64>,
+    ) -> Result<crate::runtime::CurrentHistorySnapshot, BoxError> {
+        self.runtime
+            .get_current_history_snapshot(&self.id, start_index)
+            .await
+    }
+
     pub async fn get_event_stream(
         &self,
         options: GetEventStreamOptions,

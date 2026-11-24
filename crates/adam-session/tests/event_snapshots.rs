@@ -1,4 +1,6 @@
 //! Bounded authoritative event history is a byte-chunk snapshot, not an event-count limit.
+#[path = "event_snapshots/current_history.rs"]
+mod current_history;
 #[path = "event_snapshots/pending_authorization.rs"]
 mod pending_authorization;
 #[path = "support/mod.rs"]

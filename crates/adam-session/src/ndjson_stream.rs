@@ -41,6 +41,16 @@ pub async fn snapshot_ndjson_events(
     run_id: &str,
     options: GetEventStreamOptions,
 ) -> Result<EventStream, BoxError> {
+    Ok(parse_ndjson_event_chunks(
+        snapshot_chunks(store, run_id, options).await?,
+    ))
+}
+
+async fn snapshot_chunks(
+    store: SharedStore,
+    run_id: &str,
+    options: GetEventStreamOptions,
+) -> Result<BoxStream<'static, Result<Bytes, BoxError>>, BoxError> {
     let name = adam_workflow::stream_name(None);
     let tail = store.stream_info(run_id, &name).await?.tail_index;
     let end = tail
@@ -103,5 +113,65 @@ pub async fn snapshot_ndjson_events(
                 .map(|chunk| (chunk, (store, run_id, name, next, buffered, budget))))
         },
     );
-    Ok(parse_ndjson_event_chunks(Box::pin(chunks)))
+    Ok(Box::pin(chunks))
+}
+
+/// Captures retained history before decoding, preserving original event slots across raw chunks.
+/// Prefix reconstruction is read-only and never registers a delivery publication baseline.
+pub async fn snapshot_current_history(
+    store: SharedStore,
+    run_id: &str,
+    start_index: Option<i64>,
+) -> Result<adam_channel::runtime::CurrentHistorySnapshot, BoxError> {
+    use adam_protocol::current_history::CurrentHistoryReader;
+    let chunks = snapshot_chunks(store, run_id, GetEventStreamOptions::default()).await?;
+    let mut records = parse_ndjson_stream(chunks, std::convert::identity);
+    let mut reader = CurrentHistoryReader::default();
+    let mut position = 0_u64;
+    let from = start_index.unwrap_or(0);
+    let mut lines = VecDeque::new();
+    let mut recent_bytes = 0_usize;
+    let mut last_budget_drop = None;
+    while let Some(record) = records.next().await {
+        let record = record?;
+        let line = reader.read(&record, position);
+        if from < 0 || position >= from as u64 {
+            let value = line
+                .map(|line| serde_json::to_value(line).expect("history line serializes"))
+                .unwrap_or_else(|| serde_json::json!({"$eve":"position","next":position+1}));
+            let bytes = adam_protocol::ndjson::encode_ndjson_line(&value);
+            recent_bytes = recent_bytes
+                .checked_add(bytes.len())
+                .ok_or("History snapshot is too large.")?;
+            lines.push_back(bytes);
+            if from < 0 {
+                let keep = from.unsigned_abs().min(RECENT_SNAPSHOT_MAX_RECORDS as u64);
+                while lines.len() as u64 > keep {
+                    recent_bytes -= lines.pop_front().expect("nonempty recent history").len();
+                }
+                while recent_bytes > RECENT_SNAPSHOT_MAX_BYTES {
+                    last_budget_drop = Some(position + 1 - lines.len() as u64);
+                    recent_bytes -= lines.pop_front().expect("nonempty oversized history").len();
+                }
+            }
+        }
+        position = position
+            .checked_add(1)
+            .ok_or("History position overflow.")?;
+    }
+    // A negative cursor's requested window must not silently shrink to the recent-read budget.
+    if from < 0 && from.unsigned_abs().min(position) > RECENT_SNAPSHOT_MAX_RECORDS as u64 {
+        return Err("Recent current history snapshot exceeded its record budget.".into());
+    }
+    if from < 0
+        && last_budget_drop
+            .is_some_and(|dropped| dropped >= position.saturating_sub(from.unsigned_abs()))
+    {
+        return Err("Recent current history snapshot exceeded its byte budget.".into());
+    }
+    let tail_index = i64::try_from(position).map_err(|_| "History tail overflow.")? - 1;
+    Ok(adam_channel::runtime::CurrentHistorySnapshot {
+        tail_index,
+        lines: Box::pin(futures::stream::iter(lines.into_iter().map(Ok))),
+    })
 }

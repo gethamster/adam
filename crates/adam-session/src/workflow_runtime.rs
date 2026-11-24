@@ -1201,6 +1201,16 @@ impl Runtime for SessionRuntime {
         })))
     }
 
+    async fn get_current_history_snapshot(
+        &self,
+        id: &str,
+        start_index: Option<i64>,
+    ) -> Result<adam_channel::runtime::CurrentHistorySnapshot, BoxError> {
+        self.assert_history_readable(id).await?;
+        crate::ndjson_stream::snapshot_current_history(self.engine.store().clone(), id, start_index)
+            .await
+    }
+
     async fn describe_authored_tools(
         &self,
         owner: adam_channel::invoke_tool::AuthoredToolRouteOwner,

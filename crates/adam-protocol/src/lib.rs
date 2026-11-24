@@ -21,6 +21,7 @@ pub mod command_results;
 pub mod connection;
 pub mod continuation_token;
 pub mod conversation;
+pub mod current_history;
 pub mod delivery;
 pub mod delivery_projection;
 pub mod delivery_receipt;

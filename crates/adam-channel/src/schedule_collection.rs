@@ -264,6 +264,17 @@ impl Runtime for FreshScheduleRuntime {
         self.runtime.get_session_line_tail(id).await
     }
 
+    async fn get_current_history_snapshot(
+        &self,
+        id: &str,
+        start_index: Option<i64>,
+    ) -> Result<crate::runtime::CurrentHistorySnapshot, BoxError> {
+        self.require_created(id)?;
+        self.runtime
+            .get_current_history_snapshot(id, start_index)
+            .await
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         let input = self.prepare(input)?;
         let handle = self.runtime.create_session(input).await?;
