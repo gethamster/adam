@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "source_commit": "a8cbe77c295fc4d06f34ff78c512593b0b2cc3c8",
+  "gap_keys": [
+    "persistent-session-turn-contract",
+    "v27-delivery-line-facts"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-current-signin-retirement/qualification-receipt.json",
+  "worker_receipt_sha256": "88ae20bf987e5b3dcc2360f6eb8d3fdfd855f086801846e708046eb532f42593",
+  "artifact_manifest_sha256": "47035dda33845092f1bc23e4a966ff8e4af0f2370aece1efada79532db7c7074",
+  "source_manifest_sha256": "66ba869d958837fd38ec22b7f60a9174f11110056f1235d551d1f6c99384cd65",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-current-signin-retirement/source/source.patch",
+  "source_patch_sha256": "6a1c7f04ecc428906ea896ec2ee7bc5d526616fb9c846fde7dd6915642654be2",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-current-signin-retirement-verification.json",
+  "root_verification_sha256": "4c02a06e47c9b3cc0f59af4683c3ed1d259bb8c5ddff1c60e6f28172a8fc878c",
+  "acceptance_and_limits": [
+    "Scoped P1 current task sign-in retirement prerequisite for persistent-session-turn-contract and v27-delivery-line-facts; zero whole-gap credit. Private reveal retains the original challenge, exact attempt and full verified principal checks. A current committed interaction settlement only excludes its exact attempt from private disclosure, including a task outcome whose legacy completion has not arrived. Public facts cannot supply a challenge, principal, bearer, callback, execution or provider grant.",
+    "One modern physical tail is captured after the finite legacy snapshot. The recent500-line/4MiB current window is fully validated within the existing five-second lookup deadline, stops exactly at that captured tail, ignores preview progress and unknown fact types and rejects malformed settlement records, read errors, invalid/truncated snapshots and exceeded budgets. Only explicit unsupported current profile/session retains the native legacy path. All candidate attempts share one current window; a current-settled newest prompt does not hide an older active own sibling. Current facts cannot reopen a retired ID.",
+    "574 distinct final passing cases all compiled at the same runtime revision: complete Channel354, Subagents21, Teams120 and Telegram79, zero ignored/filtered. Deterministic public Runtime controls cover every settlement outcome, older active sibling, unknown/progress records, physical window offsets, live follow beyond captured tail, unavailable/malformed/truncated/oversized reads and explicit legacy compatibility. Actual worker/SQLite compiled-workflow journeys prove private lookup remains active after the parent turn and idle cold reopen, copied notifications preserve the live prompt, native callback or cancellation retires it, and a second cold lookup remains retired. The provider is deterministic; no live platform/IdP or deployed SDK claim.",
+    "Canonical-production test-only RED exposes a private prompt despite a current settlement; only a cfg(test) module declaration and its fixture differ from the accepted base. A candidate test-only RED exposes the older-sibling selection defect and the final collection filters all candidates through one current cut. Initial full Channel353 and Subagents21 passes are superseded by fresh final354/21 and excluded from final counts; both REDs remain unqualified. Four final images and all earlier images are gzip byte-verified before raw retirement.",
+    "Strict three channel libraries/unit targets, Subagents production/native target, Adam/CLI compilation, format/diff and frozen-review digest pass. All production/test bytes are identical after documentation-only final composition. One bounded44GiB shared compile lane, default stacks and unchanged deadlines; no dependency/lock, public Rust signature, wire/Core/private authority format, product model/provider or service/release configuration changes.",
+    "This recent observation is not an authoritative global retirement index and makes no claim about settlements outside its window, complete current link/client/remote interoperability or broader owner families. Active-parent-notification cold recovery, OS-process restart and live provider proof remain open. Endpoint is canonical main, original automatic component publication and fresh actual Linux CLI; no manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15, unfinished480."
+  ],
+  "external_evidence": [],
+  "composed_evidence": [],
+  "runtime_source_composition": {
+    "tested_runtime_source": "c5ef4b63244609149f3a33a39505fbdf6d36059d",
+    "final_source": "a8cbe77c295fc4d06f34ff78c512593b0b2cc3c8",
+    "only_changed_paths": [
+      "docs/PARITY.md",
+      "docs/upstream/current-history.md"
+    ],
+    "production_and_test_bytes_identical": true
+  },
+  "aggregate_owning_suite_qualified": true,
+  "filtered_cases": 0,
+  "unresolved": [
+    "authoritative global retirement and out-of-window settlements",
+    "complete current link/client/remote interoperability and broader owners",
+    "active-parent-notification cold recovery",
+    "live provider, OS restart and deployed SDK",
+    "original automatic component publication for this increment"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Scoped P1 current task sign-in retirement prerequisite for persistent-session-turn-contract and v27-delivery-line-facts; zero whole-gap credit. Private reveal retains the original challenge, exact attempt and full verified principal checks. A current committed interaction settlement only excludes its exact attempt from private disclosure, including a task outcome whose legacy completion has not arrived. Public facts cannot supply a challenge, principal, bearer, callback, execution or provider grant. One modern physical tail is captured after the finite legacy snapshot. The recent500-line/4MiB current window is fully validated within the existing five-second lookup deadline, stops exactly at that captured tail, ignores preview progress and unknown fact types and rejects malformed settlement records, read errors, invalid/truncated snapshots and exceeded budgets. Only explicit unsupported current profile/session retains the native legacy path. All candidate attempts share one current window; a current-settled newest prompt does not hide an older active own sibling. Current facts cannot reopen a retired ID. 574 distinct final passing cases all compiled at the same runtime revision: complete Channel354, Subagents21, Teams120 and Telegram79, zero ignored/filtered. Deterministic public Runtime controls cover every settlement outcome, older active sibling, unknown/progress records, physical window offsets, live follow beyond captured tail, unavailable/malformed/truncated/oversized reads and explicit legacy compatibility. Actual worker/SQLite compiled-workflow journeys prove private lookup remains active after the parent turn and idle cold reopen, copied notifications preserve the live prompt, native callback or cancellation retires it, and a second cold lookup remains retired. The provider is deterministic; no live platform/IdP or deployed SDK claim. Canonical-production test-only RED exposes a private prompt despite a current settlement; only a cfg(test) module declaration and its fixture differ from the accepted base. A candidate test-only RED exposes the older-sibling selection defect and the final collection filters all candidates through one current cut. Initial full Channel353 and Subagents21 passes are superseded by fresh final354/21 and excluded from final counts; both REDs remain unqualified. Four final images and all earlier images are gzip byte-verified before raw retirement. Strict three channel libraries/unit targets, Subagents production/native target, Adam/CLI compilation, format/diff and frozen-review digest pass. All production/test bytes are identical after documentation-only final composition. One bounded44GiB shared compile lane, default stacks and unchanged deadlines; no dependency/lock, public Rust signature, wire/Core/private authority format, product model/provider or service/release configuration changes. This recent observation is not an authoritative global retirement index and makes no claim about settlements outside its window, complete current link/client/remote interoperability or broader owner families. Active-parent-notification cold recovery, OS-process restart and live provider proof remain open. Endpoint is canonical main, original automatic component publication and fresh actual Linux CLI; no manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15, unfinished480.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

@@ -170,6 +170,7 @@ async fn scenario(cancel: bool) {
     assert!(opened[0]["scope"].get("turnId").is_none());
     assert_eq!(opened[0]["data"]["request"]["kind"], "sign-in");
     assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 0);
+    assert!(private_attempt(&runtime, &id, &required).await.is_some());
     worker.shutdown().await;
     let parked = lines(&runtime, &id).await;
     assert!(
@@ -189,6 +190,7 @@ async fn scenario(cancel: bool) {
     install_default_model_resolver(Arc::new(MockResolver(model)));
     assert_eq!(lines(&runtime, &id).await, current);
     let worker = engine.spawn_worker();
+    assert!(private_attempt(&runtime, &id, &required).await.is_some());
     if cancel {
         let runs = engine
             .store()
@@ -255,6 +257,7 @@ async fn scenario(cancel: bool) {
         assert_eq!(settled[0]["data"]["outcome"], "accepted");
     }
     assert_eq!(settled[0]["scope"]["taskId"], task);
+    assert!(private_attempt(&runtime, &id, &required).await.is_none());
     assert_eq!(
         COMPLETIONS.load(Ordering::SeqCst),
         if cancel { 0 } else { 1 }
@@ -278,6 +281,21 @@ async fn scenario(cancel: bool) {
     ))
     .await;
     assert_eq!(lines(&runtime, &id).await, finished);
+    assert!(private_attempt(&runtime, &id, &required).await.is_none());
+}
+
+async fn private_attempt(
+    runtime: &Arc<SessionRuntime>,
+    id: &str,
+    required: &JsonValue,
+) -> Option<adam_protocol::AuthorizationRequiredData> {
+    let session = adam_channel::session::create_session(id, runtime.clone(), Default::default());
+    adam_channel::pending_authorization::find_pending_authorization(&session, |event| {
+        event.attempt_id.as_deref() == required["attemptId"].as_str()
+            && Some(event.name.as_str()) == required["name"].as_str()
+    })
+    .await
+    .unwrap()
 }
 
 async fn refuse_copied_signins(
@@ -392,4 +410,5 @@ async fn refuse_copied_signins(
         "copied completion cannot retire a live sign-in"
     );
     assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 0);
+    assert!(private_attempt(runtime, id, required).await.is_some());
 }

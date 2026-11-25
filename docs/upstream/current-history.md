@@ -320,3 +320,28 @@ late requirements, foreign Session failure, turn-only settlement and identity
 mismatches. Telegram uses a signed webhook fixture and local Bot API; Teams uses
 its configured verifier and local Connector fixture. Live platform/provider,
 current-client/remote and active-model cold recovery remain separate work.
+
+
+## Current task settlement in private sign-in lookup
+
+Private channel reveal still requires its original retained challenge and full
+verified principal. A recent committed current interaction settlement can further
+retire that exact attempt even when its legacy completion notification has not
+arrived. Current facts never supply a challenge, bearer, callback or identity grant.
+
+The lookup captures the modern physical tail and reads at most its most recent 500 lines
+and 4 MiB inside the existing five-second deadline. It stops at the captured tail,
+ignores preview progress and unknown fact types, and validates the complete selected
+window before returning. All candidate attempts share that one window; an older own
+active prompt remains selectable behind a newly settled sibling. Read failures,
+malformed settlement records, truncated
+snapshots and exceeded budgets refuse disclosure. Only explicit unsupported current
+profile/session keeps the existing legacy path. This bounded observation is not an
+authoritative global retirement index; settlements outside the recent window and
+broader current-client/remote contracts remain separate work.
+
+Actual worker/SQLite journeys exercise an open task sign-in after the parent turn,
+idle cold reopen, copied-notification refusal, native completion or cancellation,
+and a second stable cold lookup. Provider callbacks remain the token authority.
+Live platforms/providers, active-parent-notification recovery, OS-process restart
+and a deployed SDK are not claimed.

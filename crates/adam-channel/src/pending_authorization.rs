@@ -9,6 +9,12 @@ use crate::session::Session;
 
 const PENDING_AUTHORIZATION_WINDOW: i64 = 500;
 
+mod current;
+
+#[cfg(test)]
+#[path = "pending_authorization/current_tests.rs"]
+mod current_tests;
+
 /// Returns the newest matching sign-in whose exact attempt and owning session remain open.
 ///
 /// Only the recent raw-chunk window is read. Any read, parse, timeout or decoded-event budget
@@ -27,7 +33,21 @@ pub async fn find_pending_authorization(
                 start_index: Some(-PENDING_AUTHORIZATION_WINDOW),
             })
             .await?;
-        read_pending(&session.id, stream, matches).await
+        let pending = read_pending(&session.id, stream, matches).await?;
+        let retired = if pending
+            .iter()
+            .any(|event| event.attempt_id.as_deref().is_some_and(|id| !id.is_empty()))
+        {
+            current::settled_attempts(session).await?
+        } else {
+            Default::default()
+        };
+        Ok(pending.into_iter().rev().find(|event| {
+            event
+                .attempt_id
+                .as_ref()
+                .is_none_or(|id| !retired.contains(id))
+        }))
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), lookup)
         .await
@@ -38,7 +58,7 @@ async fn read_pending(
     session_id: &str,
     mut stream: EventStream,
     matches: impl Fn(&AuthorizationRequiredData) -> bool,
-) -> Result<Option<AuthorizationRequiredData>, BoxError> {
+) -> Result<Vec<AuthorizationRequiredData>, BoxError> {
     let mut pending = Vec::<AuthorizationRequiredData>::new();
     let mut ended = false;
     let mut count = 0;
@@ -70,7 +90,7 @@ async fn read_pending(
             _ => {}
         }
     }
-    Ok(pending.pop())
+    Ok(pending)
 }
 
 #[cfg(test)]
@@ -102,6 +122,7 @@ mod tests {
         )
         .await
         .unwrap()
+        .pop()
     }
 
     #[tokio::test]
@@ -140,6 +161,7 @@ mod tests {
         )
         .await
         .unwrap()
+        .pop()
         .unwrap();
         assert_eq!(found.attempt_id.as_deref(), Some("first"));
         let found = lookup(vec![
@@ -211,6 +233,7 @@ mod tests {
             read_pending("session", stream::iter(events).boxed(), |_| true)
                 .await
                 .unwrap()
+                .pop()
                 .is_some()
         );
     }
