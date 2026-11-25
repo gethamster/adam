@@ -394,3 +394,40 @@ reuses source bindings already typed and validated within the same immutable
 native read; fallback decoding and full source checks remain. The earlier owning
 aggregate and isolated candidate timeout are retained outside qualification.
 The final complete13-case owning suite passes at the original deadlines.
+
+
+## Native nested workflow sign-ins
+
+A compiled blocking workflow may invoke a local child Session whose own blocking
+workflow signs in. Before the root proxies a report, it verifies its actual
+recorded parent body and input, the live claimed child handle, and the child's
+completed native authorization admission at a finite child journal cut. The
+complete original authorization event must match that admission. Current opening
+and completion retain the root receiving call and turn, while the child retains
+its callback, execution caller and provider authority. A nested report receives
+no own-workflow credential acknowledgement from the root.
+
+An unknown authored-call lookup may retain a framework path only for the exact
+recorded parent body, actual stored workflow input, original Session and full
+body reference. A copied parent call cannot select legacy handling. Forged child
+session/name, parent run/call, attempt, completion and coordinates refuse before
+the private proxy. Historical child settlements and ended calls cannot introduce
+a required attempt. Cancellation withdraws the known root prompt once; a copied
+original report cannot reopen it. Current facts omit credentials, callback URLs
+and private principal claims.
+
+The scoped checks pass647 distinct cases with two existing library probes ignored
+and no filtered cases. Real worker/SQLite journeys cover two child sign-ins,
+partial questions, both current question introductions, held/final cold reopens,
+eight forged-report controls and cancellation with a copied retired opening.
+The candidate copied-parent test exposes one false legacy authorized notice with
+zero provider completions before the caller check is fixed. The final complete
+owning suites and strict/consumer/format checks pass at unchanged deadlines.
+
+Current settlement after an actual partial nested question answer remains missing.
+Its stronger candidate test, executable and source are retained outside this
+sign-in qualification. Current response-result completion for that path remains
+open, along with broader producer families, remote/current-client interoperation,
+historical reconstruction and global retirement. This increment does not close
+the whole same-turn P1. Native fixtures and standalone CLI publication do not
+establish a live provider, OS-process restart or deployed SDK consumer or tenant.

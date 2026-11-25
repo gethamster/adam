@@ -29,6 +29,7 @@ pub mod hook_tokens;
 pub mod input_queue;
 pub mod instrumentation;
 pub(crate) mod interrupted_turn;
+pub(crate) mod nested_workflow_authorizations;
 pub mod next_input;
 pub mod pending_turn_state;
 pub mod program;

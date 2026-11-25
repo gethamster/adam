@@ -12,11 +12,11 @@ use adam_workflow::{StepCtx, StepStatus, WorkflowCtx};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Owner {
-    call_id: String,
-    turn_id: String,
+pub(super) struct Owner {
+    pub(super) call_id: String,
+    pub(super) turn_id: String,
 }
-fn coordinates(event: &SubagentAuthorizationEvent) -> Option<(&str, &str, u64, u64)> {
+pub(super) fn coordinates(event: &SubagentAuthorizationEvent) -> Option<(&str, &str, u64, u64)> {
     let (attempt, turn, sequence, index) = match event {
         SubagentAuthorizationEvent::AuthorizationRequired(data) => (
             data.attempt_id.as_deref()?,
@@ -34,7 +34,7 @@ fn coordinates(event: &SubagentAuthorizationEvent) -> Option<(&str, &str, u64, u
     };
     (!attempt.is_empty()).then_some((attempt, turn, sequence, index))
 }
-fn owned_input(
+pub(super) fn owned_input(
     state: &DeliveryState,
     call: &str,
 ) -> SessionResult<Option<crate::tools::workflow::WorkflowToolRunInput>> {
@@ -56,7 +56,7 @@ fn owned_input(
     }
     Ok(found)
 }
-fn completed(state: &DeliveryState, id: &str) -> SessionResult<SessionCompletedSource> {
+pub(super) fn completed(state: &DeliveryState, id: &str) -> SessionResult<SessionCompletedSource> {
     let s = state
         .steps
         .iter()
@@ -265,7 +265,7 @@ pub(crate) async fn publish(
             let event:SubagentAuthorizationEventHookPayload=serde_json::from_value(proxy.input["hookPayload"].clone())?;
             let Some((id,..))=coordinates(&event.event) else{return Ok(JsonValue::Null);};
             let state=DeliveryState::load(step.engine.store(),&step.run_id).await?.ok_or_else(invalid)?;
-            let admission=state.steps.iter().find(|s|s.step_name=="admitNativeWorkflowAuthorization"&&s.status==StepStatus::Completed&&s.output.as_ref().is_some_and(|o|o["kind"]=="admitted"&&o["hookPayload"]==proxy.input["hookPayload"]));
+            let admission=state.steps.iter().find(|s|matches!(s.step_name.as_str(),"admitNativeWorkflowAuthorization"|"admitNativeNestedWorkflowAuthorization")&&s.status==StepStatus::Completed&&s.output.as_ref().is_some_and(|o|o["kind"]=="admitted"&&o["hookPayload"]==proxy.input["hookPayload"]));
             let Some(admission)=admission else{return Ok(JsonValue::Null);};
             let admission=completed(&state,&admission.step_id)?;
             let owner:Owner=serde_json::from_value(admission.output["owner"].clone())?;

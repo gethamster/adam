@@ -804,10 +804,20 @@ async fn handle_workflow_tool_run_request(
             Ok(())
         }
         WorkflowToolRequest::Authorization { event } => {
-            if crate::session::delivery_publication::enabled(cursor.serialized_context())
-                && !crate::session::workflow_authorizations::admit(ctx, message).await?
-            {
-                return Ok(());
+            if crate::session::delivery_publication::enabled(cursor.serialized_context()) {
+                let nested = crate::session::nested_workflow_authorizations::admit(
+                    ctx,
+                    cursor.session_state(),
+                    message,
+                )
+                .await?;
+                let admitted = match nested {
+                    Some(value) => value,
+                    None => crate::session::workflow_authorizations::admit(ctx, message).await?,
+                };
+                if !admitted {
+                    return Ok(());
+                }
             }
             // An own blocking report may acknowledge credentials only while its actual run
             // remains recorded. Historical native markers cannot revive a cancelled owner.
