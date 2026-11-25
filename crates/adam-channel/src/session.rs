@@ -422,6 +422,16 @@ impl Session {
             .await
     }
 
+    /// Follows retained history without registering modern delivery publication.
+    pub async fn get_current_history_follow(
+        &self,
+        start_index: Option<i64>,
+    ) -> Result<crate::delivery::SessionLineStream, BoxError> {
+        self.runtime
+            .get_current_history_follow(&self.id, start_index)
+            .await
+    }
+
     /// Reads the exact original committed slot used to prove a recorded child relationship.
     pub async fn get_session_history_record(
         &self,

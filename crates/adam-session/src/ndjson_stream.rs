@@ -18,6 +18,10 @@ use std::collections::VecDeque;
 const RECENT_SNAPSHOT_MAX_BYTES: usize = 4 * 1024 * 1024;
 const RECENT_SNAPSHOT_MAX_RECORDS: usize = 500;
 
+#[path = "ndjson_history_follow.rs"]
+mod history_follow;
+pub(crate) use history_follow::follow_current_history;
+
 /// Parses a run readable into a stream of normalized protocol events.
 pub fn parse_ndjson_event_stream(readable: RunReadable) -> EventStream {
     let bytes = readable.map(|chunk| chunk.map_err(|error| Box::new(error) as BoxError));

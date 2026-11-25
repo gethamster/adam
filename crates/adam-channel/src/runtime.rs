@@ -257,6 +257,16 @@ pub trait Runtime: Send + Sync {
         Err(crate::delivery::DeliveryRuntimeError::UnsupportedSession.into())
     }
 
+    /// Follows retained history as current facts in original decoded-record positions.
+    /// This read path never establishes a modern delivery publication baseline.
+    async fn get_current_history_follow(
+        &self,
+        _session_id: &str,
+        _start_index: Option<i64>,
+    ) -> Result<crate::delivery::SessionLineStream, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedSession.into())
+    }
+
     /// Reads one exact committed observation slot without following the tail or selecting a
     /// later record. The namespace is the session's native current or retained-history stream.
     async fn get_session_history_record(

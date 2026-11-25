@@ -1211,6 +1211,18 @@ impl Runtime for SessionRuntime {
             .await
     }
 
+    async fn get_current_history_follow(
+        &self,
+        id: &str,
+        start_index: Option<i64>,
+    ) -> Result<adam_channel::delivery::SessionLineStream, BoxError> {
+        self.assert_history_readable(id).await?;
+        if self.has_session_publication_baseline(id).await? {
+            return Err(adam_channel::delivery::DeliveryRuntimeError::UnsupportedSession.into());
+        }
+        crate::ndjson_stream::follow_current_history(self.engine.clone(), id, start_index).await
+    }
+
     async fn get_session_history_record(
         &self,
         id: &str,

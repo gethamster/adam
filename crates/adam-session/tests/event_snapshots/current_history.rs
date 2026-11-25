@@ -176,10 +176,363 @@ async fn finite_http_history_serves_current_facts_and_keeps_live_receipt_guard()
         );
         let response =
             adam_channel_eve::request::create_delivery_stream_response(&request, &session).await;
-        assert_eq!(response.status, http::StatusCode::CONFLICT);
+        assert_eq!(response.status, http::StatusCode::OK);
+        drop(response);
+        assert!(
+            runtime
+                .get_session_lines("old", Default::default())
+                .await
+                .is_err()
+        );
         assert!(
             !runtime
                 .has_session_publication_baseline("old")
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock watchdogs bound external history readers, outside durable workflow bodies"
+)]
+async fn retained_current_http_follow_keeps_positions_across_live_split_writes_and_terminal_owner()
+{
+    for (store, directory) in stores().await {
+        for cursor in [0_i64, 5, -3] {
+            let id = format!("old-follow-{cursor}");
+            let mut recorded = records();
+            seed_history(&store, &id, &recorded).await;
+            let runtime = runtime(store.clone());
+            let session = create_session(&id, runtime.clone(), Default::default());
+            let request = ChannelRequest::new(
+                http::Method::GET,
+                format!("https://example.com/eve/v1/session/{id}/stream?startIndex={cursor}")
+                    .parse()
+                    .unwrap(),
+            );
+            let response =
+                adam_channel_eve::request::create_delivery_stream_response(&request, &session)
+                    .await;
+            assert_eq!(
+                response.status,
+                http::StatusCode::OK,
+                "retained history live follow is unavailable"
+            );
+            let ResponseBody::Stream(body) = response.body else {
+                panic!("expected current history follow")
+            };
+            let mut stream =
+                adam_protocol::ndjson::parse_ndjson_stream(body, std::convert::identity);
+            let from = if cursor < 0 {
+                (recorded.len() as i64 + cursor).max(0) as u64
+            } else {
+                cursor as u64
+            };
+            for expected in adam_protocol::current_history::current_history_lines(&recorded, from) {
+                assert_eq!(
+                    tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap(),
+                    expected
+                );
+            }
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(30), stream.next())
+                    .await
+                    .is_err(),
+                "a locally unserved nonterminal owner cannot be declared dead"
+            );
+            let aborted = ChannelRequest::new(
+                http::Method::GET,
+                format!("https://example.com/eve/v1/session/{id}/stream")
+                    .parse()
+                    .unwrap(),
+            );
+            let abort = aborted.abort.clone();
+            let response =
+                adam_channel_eve::request::create_delivery_stream_response(&aborted, &session)
+                    .await;
+            assert_eq!(response.status, http::StatusCode::OK);
+            abort.cancel();
+            let ResponseBody::Stream(body) = response.body else {
+                panic!("expected independent follow")
+            };
+            let aborted = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                adam_protocol::ndjson::parse_ndjson_stream(body, std::convert::identity)
+                    .try_collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(
+                aborted.is_empty(),
+                "cancelled observation cannot finish or cancel the original owner"
+            );
+            let unknown = json!({"type":"another.future.record"});
+            let cancelled = json!({"type":"turn.cancelled","data":{"turnId":"t"}});
+            let bytes = adam_protocol::ndjson::encode_ndjson_line(&cancelled);
+            let split = bytes.len() / 2;
+            let mut first = adam_protocol::ndjson::encode_ndjson_line(&unknown).to_vec();
+            first.extend_from_slice(&bytes[..split]);
+            store
+                .stream_write(
+                    &id,
+                    &adam_workflow::stream_name(None),
+                    vec![Bytes::from(first)],
+                )
+                .await
+                .unwrap();
+            recorded.push(unknown);
+            recorded.push(cancelled);
+            let appended = adam_protocol::current_history::current_history_lines(&recorded, 8);
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+                appended[0]
+            );
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(30), stream.next())
+                    .await
+                    .is_err(),
+                "an incomplete physical line must remain buffered"
+            );
+            store
+                .stream_write(
+                    &id,
+                    &adam_workflow::stream_name(None),
+                    vec![Bytes::copy_from_slice(&bytes[split..])],
+                )
+                .await
+                .unwrap();
+            for expected in appended.into_iter().skip(1) {
+                assert_eq!(
+                    tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap(),
+                    expected
+                );
+            }
+            store
+                .create_event(
+                    Some(&id),
+                    adam_workflow::CreateEvent::new(
+                        None,
+                        adam_workflow::EventData::RunCompleted { output: None },
+                    ),
+                    adam_workflow::CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+                json!({"$eve":"stream.ended"})
+            );
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(!runtime.has_session_publication_baseline(&id).await.unwrap());
+            assert!(
+                runtime
+                    .get_session_lines(&id, Default::default())
+                    .await
+                    .is_err(),
+                "history follow cannot establish receipt authority"
+            );
+            drop(stream);
+            drop(session);
+            drop(runtime);
+            let reopened: SharedStore = if let Some(directory) = &directory {
+                Arc::new(
+                    SqliteStore::open(directory.path().join("snapshots.db"))
+                        .await
+                        .unwrap(),
+                )
+            } else {
+                store.clone()
+            };
+            let runtime = super::runtime(reopened);
+            let session = create_session(&id, runtime, Default::default());
+            let request = ChannelRequest::new(
+                http::Method::GET,
+                format!("https://example.com/eve/v1/session/{id}/stream?startIndex=5")
+                    .parse()
+                    .unwrap(),
+            );
+            let response =
+                adam_channel_eve::request::create_delivery_stream_response(&request, &session)
+                    .await;
+            assert_eq!(response.status, http::StatusCode::OK);
+            let ResponseBody::Stream(body) = response.body else {
+                panic!("expected reopened follow")
+            };
+            let mut actual = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                adam_protocol::ndjson::parse_ndjson_stream(body, std::convert::identity)
+                    .try_collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(actual.pop().unwrap(), json!({"$eve":"stream.ended"}));
+            assert_eq!(
+                actual,
+                adam_protocol::current_history::current_history_lines(&recorded, 5)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock watchdogs bound external history readers, outside durable workflow bodies"
+)]
+async fn recent_follow_keeps_an_inflight_tail_and_refuses_a_truncated_terminal_record() {
+    for (store, _directory) in stores().await {
+        let mut recorded = records();
+        seed_history(&store, "partial-follow", &recorded).await;
+        let later = json!({"type":"message.received","data":{"turnId":"t","message":"later 😀"}});
+        let bytes = adam_protocol::ndjson::encode_ndjson_line(&later);
+        let split = bytes.iter().position(|b| *b == 0xf0).unwrap() + 1;
+        store
+            .stream_write(
+                "partial-follow",
+                &adam_workflow::stream_name(None),
+                vec![Bytes::copy_from_slice(&bytes[..split])],
+            )
+            .await
+            .unwrap();
+        let runtime = runtime(store.clone());
+        let lines = runtime
+            .get_current_history_follow("partial-follow", Some(-2))
+            .await
+            .unwrap();
+        let mut stream = adam_protocol::ndjson::parse_ndjson_stream(lines, std::convert::identity);
+        for expected in adam_protocol::current_history::current_history_lines(&recorded, 6) {
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+                expected
+            );
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(30), stream.next())
+                .await
+                .is_err()
+        );
+        store
+            .stream_write(
+                "partial-follow",
+                &adam_workflow::stream_name(None),
+                vec![Bytes::copy_from_slice(&bytes[split..])],
+            )
+            .await
+            .unwrap();
+        recorded.push(later);
+        for expected in adam_protocol::current_history::current_history_lines(&recorded, 8) {
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+                expected
+            );
+        }
+        store
+            .stream_write(
+                "partial-follow",
+                &adam_workflow::stream_name(None),
+                vec![Bytes::from_static(b"{broken")],
+            )
+            .await
+            .unwrap();
+        store
+            .create_event(
+                Some("partial-follow"),
+                adam_workflow::CreateEvent::new(
+                    None,
+                    adam_workflow::EventData::RunCompleted { output: None },
+                ),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err(),
+            "a terminal partial record cannot become a successful end marker"
+        );
+        assert!(
+            !runtime
+                .has_session_publication_baseline("partial-follow")
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn retained_history_follow_preserves_recent_read_record_and_byte_budgets() {
+    for (store, _directory) in stores().await {
+        let many = vec![json!({"type":"unknown.future"}); 501];
+        seed_history(&store, "many-follow", &many).await;
+        let runtime = runtime(store.clone());
+        assert!(
+            runtime
+                .get_current_history_follow("many-follow", Some(-501))
+                .await
+                .is_err()
+        );
+        let mut large = records();
+        large[2]["data"]["message"] = json!("x".repeat(5 * 1024 * 1024));
+        seed_history(&store, "large-follow", &large).await;
+        assert!(
+            runtime
+                .get_current_history_follow("large-follow", Some(-8))
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .get_current_history_follow("large-follow", Some(-1))
+                .await
+                .is_ok(),
+            "an oversized earlier prefix cannot reject a bounded recent window"
+        );
+        assert!(
+            !runtime
+                .has_session_publication_baseline("many-follow")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !runtime
+                .has_session_publication_baseline("large-follow")
                 .await
                 .unwrap()
         );

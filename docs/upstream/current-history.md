@@ -28,10 +28,11 @@ truncating. Large records outside that window do not invalidate a recent read.
 This read does not create a delivery baseline, receipt identity, owner or execution
 authority. Existing route authorization, history retention and scheduler-created
 session restrictions still apply. Physical modern receipt cursors and legacy
-byte-chunk snapshot cursors retain their own meanings. Live profile-27 follow of
-old sessions remains unsupported; authoritative owner retirement and descendant
-read proofs are separate requirements. Public lineage never substitutes for
-access checks. Client and remote protocol guards remain unchanged.
+byte-chunk snapshot cursors retain their own meanings. Live profile-27 retained
+history uses the distinct observation path described below. General owner recovery
+and current client/remote interoperability remain separate requirements. Public
+lineage never substitutes for access checks. Client and remote protocol guards
+remain unchanged.
 
 The conversion follows Eve's pinned `6fcd4658` history reader, lifecycle cascade,
 operational fold and ancestry rules. The regression fixture records both the
@@ -480,3 +481,13 @@ Existing native step names, input shapes and order remain intact. New executions
 Verification covers real worker/SQLite execution, nested sign-ins and questions, held and partial-answer reopen, successful completion, cancellation, copied result/body/name/hook controls, repeated settlement, and exact native history-position lookup. This is a scoped producer increment. Ordinary direct-agent, background and remote producer families and broader history/client migration remain open; no whole-gap closure or deployed SDK claim follows from this increment.
 
 The final source passes 664 distinct cases: 622 Session/workflow cases, all 28 child-session cases, and 14 native history-snapshot cases. Two existing Session probes remain ignored and excluded. Strict owning Session/Subagents checks and Adam/CLI compilation pass. Focused development runs are retained and excluded from the final count.
+
+## Live retained-history current facts
+
+Retained pre-upgrade sessions support read-only current-profile live history as well as finite snapshots. An explicit Runtime history-follow method keeps this observation separate from modern receipt publication. Its default is unsupported; the native implementation rechecks history readability and refuses modern baselines on this retained-only path. Root authentication, ownership and scheduler restrictions still precede ordinary and descendant routes. Native modern get_session_lines and delivery ingress do not acquire a baseline from history observation.
+
+Every follow reconstructs the original immutable prefix before its requested decoded-record cursor. Unknown original records advance with the existing position marker. Physical byte chunks, including split UTF-8 and incomplete lines, never redefine source positions. Recent cursors are captured from complete original records and retain the existing 500-record/4MiB selected-window limits; a large older prefix does not reject a valid recent window. Public history remains evidence of recorded work and never grants execution, caller, credential, successor or recovery authority.
+
+A follow waits for new bytes while its actual durable source run is nonterminal, regardless of local worker availability. It wakes on relevant native store notices with the existing 500ms fallback poll. Once that exact source is durably terminal, the reader captures its final physical tail and drains only that prefix, including when the legacy owner omitted StreamClosed. Missing committed chunks and malformed final partial records fail instead of producing a successful ending. Explicit source-stream closure also ends the observation. Dropping or aborting one observer drops its own subscription without changing the owner or another observer. Existing stream lease and heartbeat behavior remain.
+
+Native memory/SQLite and actual HTTP response tests cover from-zero, midstream and recent cursors, live split writes, unknown-slot progress, independent abort, durable terminal-tail ending, malformed final data, partial recent tails, selected-window budgets and cold SQLite reconnect. Full owning protocol/history/route evidence remains the basis for saved-array validation, reasoning/tool/approval/sign-in/child/clear/compaction conversion, child origin and trace preservation. Component CLI packaging cannot establish a deployed SDK. No consumer/System/tenant/Hamster deployment is included.

@@ -1419,13 +1419,41 @@ pub async fn create_delivery_stream_response(
             );
         }
         Ok(false) => {
-            return delivery_rejection(
-                json_error(
-                    StatusCode::CONFLICT,
-                    "Session has no delivery publication baseline.",
-                ),
-                "DELIVERY_SESSION_UNSUPPORTED",
-            );
+            let start = match parse_start_index(request) {
+                Ok(start) => start,
+                Err(response) => return delivery_rejection(response, "DELIVERY_INVALID_INPUT"),
+            };
+            let lines = match session.get_current_history_follow(start).await {
+                Ok(lines) => lines,
+                Err(error)
+                    if matches!(
+                        error.downcast_ref::<adam_channel::delivery::DeliveryRuntimeError>(),
+                        Some(
+                            adam_channel::delivery::DeliveryRuntimeError::UnsupportedSession
+                                | adam_channel::delivery::DeliveryRuntimeError::UnsupportedProfile
+                        )
+                    ) =>
+                {
+                    return delivery_rejection(
+                        json_error(
+                            StatusCode::CONFLICT,
+                            "Session has no delivery publication baseline.",
+                        ),
+                        "DELIVERY_SESSION_UNSUPPORTED",
+                    );
+                }
+                Err(error) => return session_history_error_response(error.as_ref()),
+            };
+            return ChannelResponse::stream(
+                StatusCode::OK,
+                serialize_delivery_lines(lines, request.abort.clone(), None),
+            )
+            .with_header("cache-control", "no-store, no-transform")
+            .with_header("content-type", EVE_MESSAGE_STREAM_CONTENT_TYPE)
+            .with_header("x-accel-buffering", "no")
+            .with_header(EVE_SESSION_ID_HEADER, &session.id)
+            .with_header(EVE_STREAM_FORMAT_HEADER, EVE_MESSAGE_STREAM_FORMAT)
+            .with_header(EVE_STREAM_VERSION_HEADER, "27");
         }
         Err(error) => return session_history_error_response(error.as_ref()),
     }
