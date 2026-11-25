@@ -249,3 +249,48 @@ avoiding Serde's intermediate buffers for large private byte arrays. Other field
 orders and malformed inputs use the canonical deserializer. Native indices,
 ranges, source bytes, receipts and writer ownership are revalidated as before;
 there is no global state cache or new journal format.
+
+
+## Native task-owned sign-ins
+
+A root authored background workflow records its own authorization event before
+notifying the parent and acknowledging the existing report barrier. The parent
+checks its admitted native task, original body coordinates, completed owner
+marker and finite child event cut before invoking a known task's sign-in proxy.
+Copied openings and completions, missing attempt IDs and changed coordinates
+cannot introduce or retire that task's current prompt. The original provider
+callback and requester authorization still own token exchange and execution;
+notifications, public history and task IDs grant neither.
+
+A completed parent observation precedes current interaction publication. The
+interaction retains the exact attempt ID and task scope even after the parent
+turn settles. Current presentation carries the prompt, connection name,
+attempt ID and applicable principal audience; it does not copy bearer tokens,
+raw tool results or private principal claims. Existing native callback/reveal
+behavior remains separate from the incomplete current client/link contract.
+
+Task-view refresh can observe the owner's end before its queued authorization
+notification. The native terminal observation therefore also retains exact
+sign-in completion sources committed before its terminal marker, using the
+same finite event cut. Task-end publication applies those outcomes to known
+open interactions before withdrawing the remainder. Native authorization
+success, decline, timeout and failure retain their reported meanings; an
+unknown historical attempt is never introduced. Current facts and their private
+terminal delta commit together. A late duplicate notification does not settle
+an already settled interaction again.
+
+Real worker/SQLite controls cover a sign-in after the original turn, an idle
+cold reopen, copied notifications, the real native callback with a deterministic provider fixture, original Human
+execution, cancellation without an exchange, and a second stable cold prefix.
+Earlier fixture/compile/observation failures remain unqualified. A stop during
+an active parent notification exposed a separate unqualified usage-handoff
+failure; this increment does not claim that recovery path or an OS-process
+restart. Broader descendant, framework and provider-managed interactions,
+current links/clients/remotes and authoritative retirement remain open.
+
+The measured source-validation path avoids constructing a second private JSON
+value tree for canonical publication bindings. Core still folds and validates
+the entire terminal transition first. Canonical bytes come from the typed
+binding serializer; reordered or differently spaced sources retain the same
+semantic comparison. Typed default normalization and numeric semantics remain exact. Unknown, duplicate and noncanonical default claims keep
+their refusal behavior. There is no persistent/global cache or writer-fence bypass.

@@ -150,10 +150,11 @@ pub(crate) fn withdrawals(
                 continue;
             };
             if value["type"] == "interaction.opened" && value["scope"]["taskId"] == task {
-                open.insert(
-                    id.to_owned(),
-                    interaction_owner(state, id)?.ok_or_else(invalid)?,
-                );
+                let owner = match interaction_owner(state, id)? {
+                    Some(owner) => Some(owner),
+                    None => super::task_authorizations::interaction_owner(state, id)?,
+                };
+                open.insert(id.to_owned(), owner.ok_or_else(invalid)?);
             } else if value["type"] == "interaction.settled" {
                 open.remove(id);
             }

@@ -118,7 +118,7 @@ impl StepChildSessionRuntime {
             async move {
                 if modern && step.step_name == "acceptTaskAuthorizationEvent" {
                     let delivery:TaskAuthorizationEventDelivery=serde_json::from_value(_input["delivery"].clone()).map_err(|e|StepError::fatal(e.to_string()))?;
-                    if !crate::session::task_interactions::allows_answer(&step,&delivery).await.map_err(|e|StepError::fatal(e.to_string()))? {
+                    if !crate::session::task_interactions::allows_answer(&step,&delivery).await.map_err(|e|StepError::fatal(e.to_string()))? || !crate::session::task_authorizations::allows(&step,&delivery).await.map_err(|e|StepError::fatal(e.to_string()))? {
                         return Ok(serde_json::json!({"ok":SessionStateTransition::default(),"relayAdmission":null,"nativeStepId":step.step_id,"nativeTaskResolutionRefused":true}));
                     }
                 }
@@ -157,6 +157,8 @@ impl StepChildSessionRuntime {
                 &recorded,
             )
             .await?;
+            crate::session::task_authorizations::publish(&self.ctx, &original_input, &recorded)
+                .await?;
         }
         decode_envelope(recorded)
     }

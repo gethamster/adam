@@ -3,7 +3,7 @@ use super::*;
 use adam_model::mock::{MockModelResponse, MockModelToolCall};
 use serde_json::json;
 
-async fn lines(runtime: &Arc<SessionRuntime>, session: &str) -> Vec<JsonValue> {
+pub(crate) async fn lines(runtime: &Arc<SessionRuntime>, session: &str) -> Vec<JsonValue> {
     let tail = runtime.get_session_line_tail(session).await.unwrap();
     let mut reader = runtime
         .get_session_lines(session, Default::default())
@@ -15,7 +15,7 @@ async fn lines(runtime: &Arc<SessionRuntime>, session: &str) -> Vec<JsonValue> {
     }
     result
 }
-fn facts(lines: &[JsonValue]) -> Vec<&JsonValue> {
+pub(crate) fn facts(lines: &[JsonValue]) -> Vec<&JsonValue> {
     lines
         .iter()
         .flat_map(|line| line["facts"].as_array().unwrap())

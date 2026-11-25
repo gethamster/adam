@@ -993,6 +993,26 @@ impl BackgroundOwner {
                     own_event && matches!(event_type, "authorization.completed" | "input.resolved");
                 let reply_to = message.reply_to.clone();
                 if !self.view.status().is_terminal() || closes_prompt {
+                    if own_event
+                        && matches!(
+                            event.event,
+                            adam_protocol::SubagentAuthorizationEvent::AuthorizationRequired(_)
+                                | adam_protocol::SubagentAuthorizationEvent::AuthorizationCompleted(
+                                    _
+                                )
+                        )
+                    {
+                        let native = super::owner_inbox::workflow_tool_run_authorization_payload(
+                            &message, event,
+                        );
+                        self.ctx
+                            .step(
+                                "recordNativeTaskAuthorizationEvent",
+                                serde_json::json!({"taskId":task_id,"event":native}),
+                                |_step, input| async move { Ok(input) },
+                            )
+                            .await?;
+                    }
                     let answer_receipts = self
                         .answer_receipts
                         .iter()

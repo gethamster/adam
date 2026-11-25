@@ -36,6 +36,33 @@ pub(crate) struct SourceBinding {
     pub detail: SourceDetail,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransitionSource<'a> {
+    #[serde(rename = "terminal")]
+    _terminal: serde::de::IgnoredAny,
+    #[serde(borrow)]
+    source: &'a serde_json::value::RawValue,
+}
+
+// Core folding already validates the complete terminal transition. Compare its source against
+// the same canonical typed binding without allocating a second tree of private source values.
+fn transition_source_matches(
+    binding: &SourceBinding,
+    binding_bytes: &[u8],
+    transition: &[u8],
+) -> SessionResult<bool> {
+    let source: TransitionSource<'_> = serde_json::from_slice(transition).map_err(|_| invalid())?;
+    let canonical = serde_json::to_vec(binding)?;
+    if source.source.get().as_bytes() == binding_bytes && canonical.as_slice() == binding_bytes {
+        return Ok(true);
+    }
+    // Preserve field-order/whitespace acceptance and typed default/omission semantics.
+    let actual: JsonValue = serde_json::from_str(source.source.get()).map_err(|_| invalid())?;
+    let expected = serde_json::to_value(binding)?;
+    Ok(actual == expected)
+}
+
 pub(crate) struct DeliveryState {
     pub terminal: SessionTerminalState,
     pub records: Vec<SessionJournalRecord>,
@@ -165,9 +192,7 @@ impl DeliveryState {
                 for completed in &binding.completed {
                     verify_completed(run_id, completed, &steps, &events)?;
                 }
-                let transition: adam_workflow::store::SessionPublicationTransition =
-                    serde_json::from_slice(&record.transition).map_err(|_| invalid())?;
-                if transition.source != serde_json::to_value(&binding)? {
+                if !transition_source_matches(&binding, &record.binding, &record.transition)? {
                     return Err(invalid());
                 }
                 parsed_bindings.insert(
@@ -1477,6 +1502,116 @@ pub(crate) async fn ingress_aliases(
 #[cfg(test)]
 mod normalized_source_tests {
     use super::*;
+
+    #[test]
+    fn source_comparison_preserves_semantics_and_refuses_noncanonical_default_claims() {
+        let binding = SourceBinding {
+            schema: 1,
+            run_id: "run".into(),
+            publisher_step_id: "step".into(),
+            original_input: serde_json::json!({"input":"original"}),
+            completed: Vec::new(),
+            detail: SourceDetail::Normalized {
+                event: Box::new(adam_protocol::StreamEvent {
+                    body: adam_protocol::create_session_waiting_event("token"),
+                    meta: None,
+                }),
+                owner_turn: Some("turn".into()),
+                calls: None,
+            },
+        };
+        let canonical = serde_json::to_value(&binding).unwrap();
+        let mut changed = canonical.clone();
+        changed["original_input"] = serde_json::json!({"input":"changed"});
+        let mut default_claim = canonical.clone();
+        default_claim["detail"]["calls"] = JsonValue::Null;
+        assert_eq!(
+            serde_json::from_value::<SourceBinding>(default_claim.clone()).unwrap(),
+            binding
+        );
+        let mut extra = canonical.clone();
+        extra["unexpected"] = serde_json::json!(true);
+        for source in [canonical.clone(), changed, default_claim, extra] {
+            let expected = source == canonical;
+            let transition = adam_workflow::store::SessionPublicationTransition {
+                terminal: Default::default(),
+                source,
+            };
+            for bytes in [
+                serde_json::to_vec(&transition).unwrap(),
+                serde_json::to_vec_pretty(&transition).unwrap(),
+            ] {
+                assert_eq!(
+                    transition_source_matches(
+                        &binding,
+                        &serde_json::to_vec(&binding).unwrap(),
+                        &bytes
+                    )
+                    .unwrap(),
+                    expected
+                );
+            }
+        }
+        // Matching raw copies still cannot bypass a typed omitted-field normalization.
+        let mut nullable = canonical.clone();
+        nullable["detail"]["calls"] = JsonValue::Null;
+        let raw_binding = serde_json::to_vec(&nullable).unwrap();
+        let normalized: SourceBinding = serde_json::from_slice(&raw_binding).unwrap();
+        let transition = serde_json::to_vec(&adam_workflow::store::SessionPublicationTransition {
+            terminal: Default::default(),
+            source: nullable,
+        })
+        .unwrap();
+        assert!(!transition_source_matches(&normalized, &raw_binding, &transition).unwrap());
+        // Retain the former comparison's exact floating-point interpretation as well.
+        for number in [
+            0.0,
+            1.0,
+            0.1,
+            1.2345678901234567,
+            0.8455124082255701,
+            1e-300,
+            1e300,
+        ] {
+            let mut value = canonical.clone();
+            value["original_input"] = serde_json::json!({"number":number});
+            let raw_binding = serde_json::to_vec(&value).unwrap();
+            let normalized: SourceBinding = serde_json::from_slice(&raw_binding).unwrap();
+            for source in [value, serde_json::to_value(&normalized).unwrap()] {
+                let bytes =
+                    serde_json::to_vec(&adam_workflow::store::SessionPublicationTransition {
+                        terminal: Default::default(),
+                        source,
+                    })
+                    .unwrap();
+                let old: adam_workflow::store::SessionPublicationTransition =
+                    serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    transition_source_matches(&normalized, &raw_binding, &bytes).unwrap(),
+                    old.source == serde_json::to_value(&normalized).unwrap()
+                );
+            }
+        }
+        let mut fields = canonical.as_object().unwrap().clone();
+        let schema = fields.shift_remove("schema").unwrap();
+        fields.insert("schema".into(), schema);
+        let reordered=serde_json::to_vec(&serde_json::json!({"source":fields,"terminal":adam_workflow::store::SessionTerminalDelta::default()})).unwrap();
+        assert!(
+            transition_source_matches(&binding, &serde_json::to_vec(&binding).unwrap(), &reordered)
+                .unwrap()
+        );
+        for bytes in [
+            b"{}".as_slice(),
+            b"null",
+            b"{\"source\":{},\"terminal\":{},\"source\":{}}",
+            b"{\"source\":{},\"terminal\":{},\"unexpected\":true}",
+        ] {
+            assert!(
+                transition_source_matches(&binding, &serde_json::to_vec(&binding).unwrap(), bytes)
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn normalized_source_keeps_canonical_event_bytes() {

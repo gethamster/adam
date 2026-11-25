@@ -284,6 +284,10 @@ fn install_bundle_snapshot() {
             binding("tools/nested_person.rs", true),
         );
         bindings.insert(
+            "signin_background".into(),
+            binding("tools/signin_background.rs", true),
+        );
+        bindings.insert(
             "signin_person".into(),
             binding("tools/signin_person.rs", true),
         );
@@ -304,6 +308,7 @@ fn install_bundle_snapshot() {
                     workflow_ask::compiled_background_tool(),
                     workflow_ask::compiled_approval_tool(),
                     workflow_ask::compiled_signin_tool(),
+                    workflow_ask::compiled_background_signin_tool(),
                     workflow_ask::compiled_nested_tool(),
                     workflow_ask::compiled_task_wait(),
                     workflow_ask::compiled_wait_work(),
@@ -336,6 +341,12 @@ fn install_bundle_snapshot() {
             "ask_background".into(),
             adam_compiler::namespace::ModuleNamespace::default_export(
                 adam_definitions::Export::Tool(Arc::new(workflow_ask::background_tool())),
+            ),
+        );
+        modules.insert(
+            "signin_background".into(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Tool(Arc::new(workflow_ask::background_signin_tool())),
             ),
         );
         modules.insert(

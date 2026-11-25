@@ -83,8 +83,7 @@
   "unresolved": [
     "full signal/multiple-question and claimed-descendant combinations",
     "framework/agent/nested/provider-managed and task-reference production",
-    "full current client/remote interoperability and authoritative global retirement",
-    "original component publication for this source increment"
+    "full current client/remote interoperability and authoritative global retirement"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
@@ -93,6 +92,27 @@
   },
   "verification": "Scoped native task-owned current questions and standing approval publication for v27-delivery-line-facts; zero whole-gap credit. Twelve pinned current-family/transition primaries are Git-blob/SHA256 verified. A real worker-backed task question after its originating turn reproduces zero current introductions on unchanged canonical production before the fix. The actual root authored task owner records each own ask before forwarding. A parent observes the exact completed native source over a finite child event cut before introducing task-scoped interaction facts. Private lineage retains the original turn and optional task_id; older JSON omits the optional field unchanged. Direct Rust literals for SessionTerminalInteraction supply task_id. Public task IDs, source strings, cards, receipts, history and copied notifications are lookup data and grant no execution, caller, credential or retirement authority. Native one-shot delivery acknowledgement and native withdrawal are recorded before the task owner reports resolution or finishes. The parent verifies that immutable owner record before an existing proxy callback may retire a known prompt, then observes it in a completed parent step before current settlement. Forwarding to a controller is not this ACK. Known task termination withdraws its remaining known questions once; it does not infer global retirement or manufacture historical introductions. Current question presentation omits the original action/arguments and raw results, credentials and principal context. Two actual worker/SQLite controls prove opening after the originating turn, cold waiting and final-prefix reopens, verified Bob answering while Human remains executor, native cancellation and once-only settlement. Copied question and answer notifications through actual Session ingress neither introduce current facts nor retire the live prompt; the subsequent real answer still succeeds. Earlier fixture/driver failures and incomplete implementation probes are not behavioral or passing credit. The full Subagents run exposed an independent standing-approval publication failure on exact canonical a650c8a4. The actual harness still rechecks the retained compiled workflow, target, arguments and policy. Publication now uses the earlier private allowed-response receipt after partial answers and preserves its already-approved interaction instead of requiring another open interaction or duplicating settlement. The real partial/refused answer journey passes in the full19-case target; public approved facts confer no execution permission. Profiling the continued native approval journey identified Serde internally-tagged buffering of large private byte arrays. The same discriminator-first journal format now streams into existing strict types, with canonical parsing for reordered fields/errors. Differential coverage retains all four families, malformed/duplicate/unknown-field rejection and trailing-data refusal. Native index/range/source/receipt and writer checks remain unchanged, with no global cache, new format, timeout or stack increase. The previously filtered sibling-task caller/receipt-spawn case now passes in the full13-case native owning target; earlier failed packets are not retroactively certified. 571 distinct passing final cases: Workflow44, full actual Subagents19, Session464, unfiltered owning13, workflow ask-order1 (its internal scenarios), actual entry22, held approval1 and task receipts7. Two existing ignored Session probes are excluded; no final case is filtered. Strict owning production/tests and Adam/CLI compilation pass. Runtime and journey proof at687c08aa composes with final715823ed after only three cfg(test) identity-conversion fixes; byte-identical production prefix and exact three-line diff are recorded. Complete core44, production/core strict checks and consumer compilation run on final715823ed. No repeated focused cases are added to the distinct total. One bounded44GiB shared Cargo lane, default stacks and byte-verified gzip image retirement are retained. Full signal/multiple-question combinations, claimed descendants, framework/agent/nested/provider-managed current production, task references, current client/remote interoperability and authoritative global retirement remain open. No dependency/lock, vendored source, model/provider selection, service or release configuration change. Canonical main, original automatic component publication and a fresh actual Linux CLI are the requested endpoint; no manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15 and unfinished480.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "build_id": "43303d89e846894934af15f521bb656a3b6ead0f17067c04fed268241974728c",
+    "source": "524a010a30c6ef30335352951b636b03bed5c707",
+    "original_state": "superseded",
+    "own_publication": false,
+    "own_artifact": false,
+    "observer": "97718 completed1; never poll",
+    "manual_retry": false,
+    "carried_forward_source": "28bb353547fd96e9a67bafa9a5052e7fd6b9bd88",
+    "carried_publication": "pending original automatic a21fa4a3",
+    "at": "2026-11-24T23:16:02.410770+00:00",
+    "status": "superseded_without_individual_publication",
+    "packet_manifest_sha256": "803fe41ffd8d76196d4d2c26aab5354f9d67295154dfdcace2a9353dd0d1a8f9",
+    "packet_files": 9
+  },
+  "qualified_publication": {
+    "status": "qualified_carried_component_publication",
+    "accepted_source": "28bb353547fd96e9a67bafa9a5052e7fd6b9bd88",
+    "signed_generation": 8264,
+    "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-task-questions-forward-publication-verification.json",
+    "evidence_sha256": "d568e70c7f1e195cda41b7262ab888aec9ab80f2cf10c7093abaf80712bb202d",
+    "scope": "Original571-case source behavior proof plus105-case recovery delta; carried signed component publication and fresh Linux CLI. No full571-case rerun at descendant, own original-source publication or deployed SDK claim.",
+    "whole_gap_credit": 0
   }
 }

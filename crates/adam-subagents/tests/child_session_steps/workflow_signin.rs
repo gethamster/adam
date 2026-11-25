@@ -78,12 +78,53 @@ pub(super) fn compiled_tool() -> adam_compiler::manifest::CompiledToolDefinition
         ..super::compiled_tool()
     }
 }
+pub(super) fn background_compiled_tool() -> adam_compiler::manifest::CompiledToolDefinition {
+    adam_compiler::manifest::CompiledToolDefinition {
+        name: "signin_background".into(),
+        source_id: "signin_background".into(),
+        logical_path: "tools/signin_background.rs".into(),
+        behavior: None,
+        execution: Some(serde_json::from_value(json!("background")).unwrap()),
+        ..compiled_tool()
+    }
+}
+pub(super) fn background_tool() -> ToolDefinition {
+    tool_with_background(true)
+}
 pub(super) fn tool() -> ToolDefinition {
+    tool_with_background(false)
+}
+fn tool_with_background(background: bool) -> ToolDefinition {
+    let workflow = if background {
+        "workflow//session-channel//signin-background"
+    } else {
+        SIGNIN_WORKFLOW
+    };
     // Provider-owned refresh grants survive step context replacement; bearers do not.
     let grants = GRANTS.get_or_init(Grants::default).clone();
     let body: WorkflowToolExecuteFn = Arc::new(move |_, ctx| {
         let grants = grants.clone();
         Box::pin(async move {
+            if background {
+                let control = ctx.create_webhook(WebhookOptions::default())?;
+                control.get_conflict().await?;
+                ctx.step(
+                    "rememberSigninControl",
+                    json!({"session":ctx.session().id,"token":control.token()}),
+                    Arc::new(|value| {
+                        Box::pin(async move {
+                            CONTROLS.lock().unwrap().push((
+                                value["session"].as_str().unwrap().into(),
+                                value["token"].as_str().unwrap().into(),
+                            ));
+                            Ok(JsonValue::Null)
+                        })
+                    }),
+                )
+                .await?;
+                control.next().await?;
+                control.dispose();
+            }
             for name in ["workflow-first", "workflow-second"] {
                 let (original, grants) = (ctx.clone(), grants.clone());
                 ctx.step(
@@ -107,6 +148,17 @@ pub(super) fn tool() -> ToolDefinition {
                     }),
                 )
                 .await?;
+                if background {
+                    assert_eq!(
+                        ctx.session()
+                            .auth
+                            .current
+                            .as_ref()
+                            .map(|a| a.principal_id.as_str()),
+                        Some("human")
+                    );
+                    return Ok(ToolOutcome::Value(json!("background sign-in finished")));
+                }
             }
             let request = |prompt: &str| ToolInputRequest {
                 prompt: prompt.into(),
@@ -122,13 +174,20 @@ pub(super) fn tool() -> ToolDefinition {
             Ok(ToolOutcome::Value(json!({"first":a?,"second":b?})))
         })
     });
-    adam_session::tools::registry::register_workflow(SIGNIN_WORKFLOW, body.clone());
+    adam_session::tools::registry::register_workflow(workflow, body.clone());
     let mut tool = super::tool();
-    tool.execution = ToolExecution::Workflow {
-        workflow_id: SIGNIN_WORKFLOW.into(),
-        execute: body,
+    tool.execution = if background {
+        ToolExecution::Background {
+            workflow_id: workflow.into(),
+            execute: body,
+        }
+    } else {
+        ToolExecution::Workflow {
+            workflow_id: workflow.into(),
+            execute: body,
+        }
     };
-    tool.behavior = Some(CompiledToolBehavior {
+    tool.behavior = (!background).then(|| CompiledToolBehavior {
         handling: Some(CompiledToolHandling::WorkflowTool {
             workflow_id: SIGNIN_WORKFLOW.into(),
         }),
@@ -251,3 +310,6 @@ async fn workflow_signins_and_partial_questions_hold_one_receiving_turn_until_re
     quiesce(&engine).await;
     assert_eq!(prompts.lock().unwrap().len(), 2);
 }
+
+#[path = "workflow_signin/current_task.rs"]
+mod current_task;

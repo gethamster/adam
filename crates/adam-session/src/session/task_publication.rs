@@ -179,8 +179,9 @@ fn end_facts(
     state: &DeliveryState,
     before: usize,
     row: &CallRow,
-    summary: &JsonValue,
+    terminal: &JsonValue,
 ) -> SessionResult<Vec<JsonValue>> {
+    let summary = &terminal["summary"];
     let task = row.task_id.as_deref().ok_or_else(invalid)?;
     let outcome = match summary["outcome"].as_str() {
         Some("completed") => NativeCallOutcome::Completed,
@@ -189,6 +190,17 @@ fn end_facts(
         _ => return Err(invalid()),
     };
     let mut facts = super::super::task_interactions::withdrawals(state, task, before)?;
+    for fact in &mut facts {
+        let id = fact["data"]["interactionId"].as_str().ok_or_else(invalid)?;
+        if let Some(outcome) = super::super::task_authorizations::terminal_outcome(
+            state,
+            task,
+            id,
+            &terminal["authorizations"],
+        )? {
+            fact["data"]["outcome"] = json!(outcome);
+        }
+    }
     facts.extend([
         settled(row, outcome)?,
         task_fact(
@@ -249,7 +261,7 @@ pub(super) fn fold(
                 || source.output["childSource"]["input"] != *summary
                 || source.output["childSource"]["output"] != *summary
                 || row.outcome.is_some()
-                || facts != end_facts(state, state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?, row, summary)?
+                || facts != end_facts(state, state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?, row, &source.output)?
             {
                 return Err(invalid());
             }
@@ -414,7 +426,14 @@ async fn read_terminal(
         &steps,
         &events,
     )?;
-    Ok(json!({"summary":summary,"childSource":source}))
+    let authorizations =
+        super::super::task_authorizations::terminal_sources(step, entry, &source, &steps, &events)
+            .await?;
+    let mut observed = json!({"summary":summary,"childSource":source});
+    if !authorizations.is_empty() {
+        observed["authorizations"] = serde_json::to_value(authorizations)?;
+    }
+    Ok(observed)
 }
 pub(crate) async fn publish_ended(
     cursor: &SessionStateCursor,
@@ -482,7 +501,7 @@ pub(crate) async fn publish_ended(
                 if row.outcome.is_some() {
                     return Ok(());
                 }
-                let facts = end_facts(&state, state.records.len(), row, &source.output["summary"])?;
+                let facts = end_facts(&state, state.records.len(), row, &source.output)?;
                 let mut delta = SessionTerminalDelta::default();
                 for fact in &facts {
                     if fact["type"] != "interaction.settled" {

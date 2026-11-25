@@ -718,6 +718,12 @@ pub(super) fn compiled_signin_tool() -> adam_compiler::manifest::CompiledToolDef
 pub(super) fn signin_tool() -> ToolDefinition {
     workflow_signin::tool()
 }
+pub(super) fn compiled_background_signin_tool() -> adam_compiler::manifest::CompiledToolDefinition {
+    workflow_signin::background_compiled_tool()
+}
+pub(super) fn background_signin_tool() -> ToolDefinition {
+    workflow_signin::background_tool()
+}
 
 #[path = "task_wait.rs"]
 mod task_wait;

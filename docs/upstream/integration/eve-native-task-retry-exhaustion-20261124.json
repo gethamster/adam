@@ -37,8 +37,7 @@
   "unresolved": [
     "published terminal-outcome reconstruction and acknowledgement",
     "native retirement of open consent/runtime owners",
-    "maintenance-control recovery",
-    "original automatic component publication for this increment"
+    "maintenance-control recovery"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
@@ -47,6 +46,33 @@
   },
   "verification": "Scoped exhausted-turn-step-recovery P1 increment: eligible native Task owners now use the same failed-attempt recovery as Conversation owners; zero whole-gap credit. A test-only canonical-production RED exhausts four secret-bearing harness failures and returns a step error with no turn settlement. A prior fixture run was stopped after its unconditional follow-up asserted inside the workflow; that setup run is unqualified and retained, not behavioral RED. The original native failed step, STEP_RETRIES_EXHAUSTED status, exact input/attempt/private applied-state receipt, usage handoff, inline completion validation, current writer fence and strict finite terminal-history checks remain required. Recovery uses the actual owner mode. No public history, result, caller data, digest or error text grants replay, model admission or consent. Maintenance controls and custom step runners retain their existing refusal paths; open or malformed consent/runtime owners and already-published terminal outcomes still refuse recovery. The actual compiled-bundle in-memory Workflow/Session owner test exercises Task exhaustion and a stop during the final retry. Exhaustion emits one fixed TURN_FAILED and nonempty diagnostic ID; stop wins without failure. Both retain the original adapted input, admit a healthy next message and make exactly five harness invocations total without exposing the secret. Existing Conversation log correlation, completed-phase retention, foreign terminal and malformed-pending-owner tests remain passing. This is native owner evidence with a scripted harness boundary, not a live provider, worker/SQLite restart or deployed SDK journey. 105 distinct final passing cases: full turn-step74 and owner31, zero ignored or filtered. Strict owning production and both integration targets, Adam/CLI compilation, format and diff pass. All code and test bytes compiled at8ac1f605 are identical in final source after documentation only. Focused passes are included, not added. Failed and passing exact images are gzip byte-verified before raw retirement in one bounded44GiB shared lane, with default stacks and no timeout increase. Published terminal-outcome reconstruction/acknowledgement, native retirement of open consent/runtime work and maintenance-control recovery remain open. No dependency/lock, public wire/Core/private authority schema, model/provider selection or service/release configuration changes. Canonical main, original automatic component publication and fresh actual Linux CLI are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15 and unfinished480.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "28bb353547fd96e9a67bafa9a5052e7fd6b9bd88",
+    "original_build_id": "a21fa4a37a230ce61b91b99b3f36cf5c5e305993b217c2da569c6e5fc4c62b1f",
+    "signed_generation": 8264,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/28bb353547fd96e9a67bafa9a5052e7fd6b9bd88/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-24T23:13:45+00:00",
+      "queued": "2026-11-24T23:13:51+00:00",
+      "started": "2026-11-24T23:30:37+00:00",
+      "finished": "2026-11-24T23:34:28+00:00",
+      "independent_publication_observed": "2026-11-24T23:35:05.480744+00:00",
+      "fresh_cli_smoke": "2026-11-24T23:35:11.281895+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1286.281895,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-task-retry-exhaustion/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "a345095bc8e382007da38db895b2ce085b40952bf5ef075187814b7613cd51f5",
+    "packet_manifest_sha256": "026fe537890d73f3fba160393e3d2265e6ba46f00ff0638fc721b16f54d23972",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }
