@@ -690,8 +690,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The original imported coding instructions, investigation/review skills, gh/signed-commit and credential helpers, computer use and a bundled worker, with vendoring/sync and eval/build wiring. Native basic bash/files/search/agent primitives cover execution. Current Eve removed code apply_patch and bundled worker, moved GitHub to eve-git and computer use to separate extensions; those historical implementations must not be recreated. The current code extension still adds bounded workspace instructions and Connect-backed Vercel credential bootstrap, neither present in native framework tools. GitHub consumer gap is shared with #4439; optional JS asset packaging is not native runtime behavior. Confirmed remaining behavior: Provide the coding extension's bounded AGENTS.md/CLAUDE.md discovery from the actual sandbox root, inject as user project instructions and refresh with the intended turn memo scope. Native runtime/tools have no such project-file reader. Expose general gh/Git operations with command validation, exact approval/authorization, brokered credentials, repository policy and signed commits; native GitHub channel checkout and selfmod PR publisher cover narrower fixed callers. Offer configured turn-start credential delivery for app-scoped Vercel CLI access, with firewall broker or command delivery and explicit token/install failures. Native code tools have no coding extension/authenticate hook or equivalent credential delivery integration.",
+        "reason": "Explicit-base signed new-branch publication verified in docs/upstream/integration/eve-signed-new-branch-20261124.json. Broader owning Git/GitHub command acceptance remains open; zero whole-gap credit. The original imported coding instructions, investigation/review skills, gh/signed-commit and credential helpers, computer use and a bundled worker, with vendoring/sync and eval/build wiring. Native basic bash/files/search/agent primitives cover execution. Current Eve removed code apply_patch and bundled worker, moved GitHub to eve-git and computer use to separate extensions; those historical implementations must not be recreated. The current code extension still adds bounded workspace instructions and Connect-backed Vercel credential bootstrap, neither present in native framework tools. GitHub consumer gap is shared with #4439; optional JS asset packaging is not native runtime behavior. Confirmed remaining behavior: Provide the coding extension's bounded AGENTS.md/CLAUDE.md discovery from the actual sandbox root, inject as user project instructions and refresh with the intended turn memo scope. Native runtime/tools have no such project-file reader. Expose general gh/Git operations with command validation, exact approval/authorization, brokered credentials, repository policy and signed commits; native GitHub channel checkout and selfmod PR publisher cover narrower fixed callers. Offer configured turn-start credential delivery for app-scoped Vercel CLI access, with firewall broker or command delivery and explicit token/install failures. Native code tools have no coding extension/authenticate hook or equivalent credential delivery integration.",
         "evidence": [
+          "docs/upstream/integration/eve-signed-new-branch-20261124.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/framework.rs:52",
           "crates/adam-runtime/src/prompt.rs:1",
@@ -7977,8 +7978,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native GitHub channel checkout and selfmod signed publication exist, but neither exposes general model-callable gh/Git work. Current separately mountable eve-git owns command approval/authentication, repository/credential policy, signed commit helpers and PR guidance; code compatibility imports simply forward to it. Moving packages is not itself the gap: the general authenticated consumer and its policy hooks are missing. Confirmed remaining behavior: Expose general gh/Git operations with command validation, exact approval/authorization, brokered credentials, repository policy and signed commits; native GitHub channel checkout and selfmod PR publisher cover narrower fixed callers.",
+        "reason": "Explicit-base signed new-branch publication verified in docs/upstream/integration/eve-signed-new-branch-20261124.json. Broader owning Git/GitHub command acceptance remains open; zero whole-gap credit. Native GitHub channel checkout and selfmod signed publication exist, but neither exposes general model-callable gh/Git work. Current separately mountable eve-git owns command approval/authentication, repository/credential policy, signed commit helpers and PR guidance; code compatibility imports simply forward to it. Moving packages is not itself the gap: the general authenticated consumer and its policy hooks are missing. Confirmed remaining behavior: Expose general gh/Git operations with command validation, exact approval/authorization, brokered credentials, repository policy and signed commits; native GitHub channel checkout and selfmod PR publisher cover narrower fixed callers.",
         "evidence": [
+          "docs/upstream/integration/eve-signed-new-branch-20261124.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/mod.rs:1",
           "crates/adam-channel-github/src/checkout.rs:1",
@@ -13632,8 +13634,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The complete delta fixes registration of authenticated gh tools by supplying replayable empty-closure callback/schema descriptors and adds distribution/legacy-code regression tests. Current Eve has since refactored callback authoring but retains the gh tool. Adam does not have this GitHub shell extension, so the missing portable prerequisite is replay-safe per-session gh registration; the JavaScript closure stamping defect itself is not native. Confirmed remaining behavior: Replay-safe authenticated GitHub shell tool registered at session start.",
+        "reason": "Explicit-base signed new-branch publication verified in docs/upstream/integration/eve-signed-new-branch-20261124.json. Broader owning Git/GitHub command acceptance remains open; zero whole-gap credit. The complete delta fixes registration of authenticated gh tools by supplying replayable empty-closure callback/schema descriptors and adds distribution/legacy-code regression tests. Current Eve has since refactored callback authoring but retains the gh tool. Adam does not have this GitHub shell extension, so the missing portable prerequisite is replay-safe per-session gh registration; the JavaScript closure stamping defect itself is not native. Confirmed remaining behavior: Replay-safe authenticated GitHub shell tool registered at session start.",
         "evidence": [
+          "docs/upstream/integration/eve-signed-new-branch-20261124.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-self-modification/src/lib.rs:1",
           "https://github.com/vercel/eve/commit/1a735c64d5c40bc725e34cc8a7774f99eb6439ad",
@@ -16586,8 +16589,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The surviving current Git contract requires authorize on every command, app/user token selection, caller sign-in/401 reauthorization and placeholder credential delivery. Its template migration and error translations support that same contract. Native facade/framework extension modules have no gh/signed-commit extension; native channel GitHub APIs are different callers. Confirmed remaining behavior: No native Git extension exposes gh/git/signed-commit argv execution with caller/app token selection, mandatory per-command authorization and network placeholder leases.",
+        "reason": "Explicit-base signed new-branch publication verified in docs/upstream/integration/eve-signed-new-branch-20261124.json. Broader owning Git/GitHub command acceptance remains open; zero whole-gap credit. The surviving current Git contract requires authorize on every command, app/user token selection, caller sign-in/401 reauthorization and placeholder credential delivery. Its template migration and error translations support that same contract. Native facade/framework extension modules have no gh/signed-commit extension; native channel GitHub APIs are different callers. Confirmed remaining behavior: No native Git extension exposes gh/git/signed-commit argv execution with caller/app token selection, mandatory per-command authorization and network placeholder leases.",
         "evidence": [
+          "docs/upstream/integration/eve-signed-new-branch-20261124.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/mod.rs:1",
           "crates/adam-tools/src/framework.rs:60",
@@ -16820,8 +16824,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Current Git authorize receives parsed argv and actual app owner/repository scope; user declarations are not token scope. App discovery may request owner-wide tokens, HTTPS Git config supplies placeholders, and principalType is explicit. All source runtime/schema/export paths implement this extension contract; native has no corresponding extension. Confirmed remaining behavior: No native Git extension exposes gh/git/signed-commit argv execution with caller/app token selection, mandatory per-command authorization and network placeholder leases.",
+        "reason": "Explicit-base signed new-branch publication verified in docs/upstream/integration/eve-signed-new-branch-20261124.json. Broader owning Git/GitHub command acceptance remains open; zero whole-gap credit. Current Git authorize receives parsed argv and actual app owner/repository scope; user declarations are not token scope. App discovery may request owner-wide tokens, HTTPS Git config supplies placeholders, and principalType is explicit. All source runtime/schema/export paths implement this extension contract; native has no corresponding extension. Confirmed remaining behavior: No native Git extension exposes gh/git/signed-commit argv execution with caller/app token selection, mandatory per-command authorization and network placeholder leases.",
         "evidence": [
+          "docs/upstream/integration/eve-signed-new-branch-20261124.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/mod.rs:1",
           "crates/adam-tools/src/framework.rs:60",

@@ -19,7 +19,7 @@ const MAX_API_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BLOB_BYTES: usize = 25 * 1024 * 1024;
 const MAX_TOTAL_BLOB_BYTES: usize = 50 * 1024 * 1024;
-const PUBLISHED_WARNING: &str = "GitHub may already have published the signed commit. The local index and worktree were preserved; check the remote branch before retrying.";
+const PUBLISHED_WARNING: &str = "GitHub may already have published the branch or signed commit. The local index and worktree were preserved; check the remote branch before retrying.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -571,70 +571,8 @@ impl<'a> Api<'a> {
     }
 }
 
-/// Publishes an immutable private snapshot to an existing branch exactly once.
-/// The caller persists its operation-specific dispatch intent before allowing the mutation.
-pub(crate) async fn publish_private_snapshot<F, Fut>(
-    sandbox: &dyn SandboxSession,
-    options: &SignedCommitOptions,
-    before_publish: F,
-) -> Result<String, BoxError>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<(), BoxError>>,
-{
-    validate_input(&options.input)?;
-    if options.input.base.is_some() {
-        return Err(
-            "Mounted signed commits require an existing branch; --base is not supported.".into(),
-        );
-    }
-    let changes = staged_changes(sandbox, options, &options.working_directory).await?;
-    let api = Api::new(options)?;
-    let (owner, repo) = repository_parts(&options.input.repository)?;
-    let head = api
-        .head(owner, repo, &options.input.branch)
-        .await?
-        .ok_or("The signed-commit branch must already exist.")?;
-    // Comparing remote HEAD with the snapshotted local HEAD prevents applying an unrelated index.
-    let local = git(
-        sandbox,
-        options,
-        &options.working_directory,
-        &arguments(&["rev-parse", "HEAD"]),
-    )
-    .await?;
-    if local.exit_code != 0 || local.stdout.trim() != head {
-        return Err(
-            "The remote branch changed from the snapshotted local HEAD; no commit was published."
-                .into(),
-        );
-    }
-    let mut message = json!({"headline":options.input.headline});
-    if let Some(body) = &options.input.body {
-        message["body"] = Value::String(body.clone());
-    }
-    let payload = json!({"query":"mutation CreateCommitOnBranch($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
-        "variables":{"input":{"branch":{"repositoryNameWithOwner":options.input.repository,"branchName":options.input.branch},
-        "expectedHeadOid":head,"message":message,"fileChanges":changes}}});
-    before_publish().await?;
-    let response = api
-        .request(Method::POST, &["graphql"], Some(payload), false)
-        .await?
-        .ok_or(PUBLISHED_WARNING)?;
-    if response
-        .get("errors")
-        .and_then(Value::as_array)
-        .is_some_and(|errors| !errors.is_empty())
-    {
-        return Err(PUBLISHED_WARNING.into());
-    }
-    response
-        .pointer("/data/createCommitOnBranch/commit/oid")
-        .and_then(Value::as_str)
-        .filter(|sha| oid(sha))
-        .map(str::to_ascii_lowercase)
-        .ok_or_else(|| PUBLISHED_WARNING.into())
-}
+mod private_publication;
+pub(crate) use private_publication::publish_private_snapshot;
 
 /// Fetches only into the immutable private repository, never the shared source metadata.
 pub(crate) async fn fetch_private_publication(

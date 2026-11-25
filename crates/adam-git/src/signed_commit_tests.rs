@@ -611,3 +611,6 @@ async fn private_publication_requires_durable_intent_before_any_remote_mutation(
     assert_eq!(fixture.head(), fixture.old);
     assert_eq!(fixture.index(), index);
 }
+
+#[path = "signed_commit_tests/new_branch.rs"]
+mod new_branch;

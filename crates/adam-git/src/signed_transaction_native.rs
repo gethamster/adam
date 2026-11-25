@@ -56,6 +56,7 @@ async fn native_private_signed_snapshot_publishes_once_and_preserves_drift_with_
  {
     for (source_relative, mode) in [
         ("", "success"),
+        ("", "new-branch"),
         ("", "drift"),
         ("", "lost-response"),
         ("", "unknown-repair"),
@@ -63,6 +64,7 @@ async fn native_private_signed_snapshot_publishes_once_and_preserves_drift_with_
         ("", "hidden-skip"),
         ("", "corrupt-object"),
         ("repos/selected", "success"),
+        ("repos/selected", "new-branch"),
         ("repos/selected", "drift"),
         ("repos/selected", "lost-response"),
         ("repos/selected", "unknown-repair"),
@@ -178,7 +180,7 @@ with open('/workspace/repos/selected/.git/config','a') as out: out.write('[remot
         let signed_input = crate::signed_commit::SignedCommitInput {
             repository: "acme/widgets".into(),
             branch: "main".into(),
-            base: None,
+            base: (mode == "new-branch").then(|| "source-base".into()),
             headline: "Authorized staged fixture".into(),
             body: None,
         };
@@ -243,9 +245,19 @@ open(path,'wb').write(zlib.compress(raw))
         }
         transaction.snapshot(&CancelToken::new()).await.unwrap();
         let server = MockServer::start().await;
+        let original = old.clone();
         Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"object":{"sha":old}})))
-            .expect(1)
+            .respond_with(move |request: &wiremock::Request| {
+                if mode == "new-branch" && request.url.path().ends_with("heads%2Fmain") {
+                    ResponseTemplate::new(404)
+                } else {
+                    if mode == "new-branch" {
+                        assert!(request.url.path().ends_with("heads%2Fsource-base"));
+                    }
+                    ResponseTemplate::new(200).set_body_json(json!({"object":{"sha":original}}))
+                }
+            })
+            .expect(if mode == "new-branch" { 2 } else { 1 })
             .mount(&server)
             .await;
         let published = accepted.clone();
@@ -256,6 +268,13 @@ open(path,'wb').write(zlib.compress(raw))
                     "Bearer synthetic-private-host-token"
                 );
                 let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                if request.url.path().ends_with("/git/refs") {
+                    assert_eq!(mode, "new-branch");
+                    assert_eq!(body, json!({"ref":"refs/heads/main","sha":old}));
+                    return ResponseTemplate::new(201).set_body_json(
+                        json!({"ref":"refs/heads/main","object":{"type":"commit","sha":old}}),
+                    );
+                }
                 assert_eq!(body["variables"]["input"]["expectedHeadOid"], old);
                 assert_eq!(
                     body["variables"]["input"]["branch"]["repositoryNameWithOwner"],
@@ -275,7 +294,7 @@ open(path,'wb').write(zlib.compress(raw))
                     json!({"data":{"createCommitOnBranch":{"commit":{"oid":published}}}}),
                 )
             })
-            .expect(1)
+            .expect(if mode == "new-branch" { 2 } else { 1 })
             .mount(&server)
             .await;
         let options = crate::signed_commit::SignedCommitOptions {
@@ -444,7 +463,7 @@ open(path,'wb').write(zlib.compress(raw))
                 .iter()
                 .filter(|request| request.method.as_str() == "POST")
                 .count(),
-            1
+            if mode == "new-branch" { 2 } else { 1 }
         );
         handle.close().await.unwrap();
         parent

@@ -54,25 +54,29 @@ async fn wait_interaction(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_workflow_signins_publish_current_attempts_and_preserve_their_turn_across_reopen()
 {
-    scenario(false, false, false).await;
+    scenario(false, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_blocking_signin_withdraws_only_its_original_owned_attempt() {
-    scenario(true, false, false).await;
+    scenario(true, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_workflow_signins_publish_current_attempts_and_preserve_parent_ownership() {
-    scenario(false, true, false).await;
+    scenario(false, true, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_nested_signin_withdraws_its_original_parent_attempt() {
-    scenario(true, true, false).await;
+    scenario(true, true, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_question_response_with_both_answers_waits_for_actual_completion() {
-    scenario(false, true, true).await;
+    scenario(false, true, true, false).await;
 }
-async fn scenario(cancel: bool, nested: bool, together: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_nested_answer_survives_parent_owner_sqlite_reopen() {
+    scenario(false, true, false, true).await;
+}
+async fn scenario(cancel: bool, nested: bool, together: bool, partial_reopen: bool) {
     let _serial = SERIAL.lock().await;
     let adapter = channel();
     reset_provider();
@@ -366,7 +370,7 @@ async fn scenario(cancel: bool, nested: bool, together: bool) {
     set_default_child_session_runtime(adam_subagents::runtime::SubagentChildRuntime::new(
         SubagentTierConfig::new(engine.clone(), RuntimeCompiledArtifactsSource::bundled()),
     ));
-    install_default_model_resolver(Arc::new(MockResolver(model)));
+    install_default_model_resolver(Arc::new(MockResolver(model.clone())));
     assert_eq!(lines(&runtime, &id).await, parked);
     let worker = engine.spawn_worker();
     callback(&engine, &second).await;
@@ -405,13 +409,14 @@ async fn scenario(cancel: bool, nested: bool, together: bool) {
     if nested {
         controls::refuse_copied_question_answers(&engine, &runtime, &id, &a, &b).await;
     }
-    let final_response = if together {
-        controls::current_answers(
+    let (engine, runtime, worker, final_response) = if together {
+        let response = controls::current_answers(
             &runtime,
             &id,
             &[(&a, "first answer"), (&b, "second answer")],
         )
-        .await
+        .await;
+        (engine, runtime, worker, response)
     } else {
         let first_response = controls::current_answer(&runtime, &id, &a, "first answer").await;
         let partial = wait_events(&runtime, &id, |all| {
@@ -445,7 +450,27 @@ async fn scenario(cancel: bool, nested: bool, together: bool) {
                 .collect::<Vec<_>>(),
             vec![b.as_str()]
         );
-        controls::current_answer(&runtime, &id, &b, "second answer").await
+        let (engine, runtime, worker) = if partial_reopen {
+            worker.shutdown().await;
+            let parked = lines(&runtime, &id).await;
+            drop(runtime);
+            drop(engine);
+            let (engine, runtime) = harness_with_store(Arc::new(
+                adam_workflow::SqliteStore::open(&database).await.unwrap(),
+            ))
+            .await;
+            set_default_child_session_runtime(adam_subagents::runtime::SubagentChildRuntime::new(
+                SubagentTierConfig::new(engine.clone(), RuntimeCompiledArtifactsSource::bundled()),
+            ));
+            install_default_model_resolver(Arc::new(MockResolver(model.clone())));
+            assert_eq!(lines(&runtime, &id).await, parked);
+            let worker = engine.spawn_worker();
+            (engine, runtime, worker)
+        } else {
+            (engine, runtime, worker)
+        };
+        let response = controls::current_answer(&runtime, &id, &b, "second answer").await;
+        (engine, runtime, worker, response)
     };
     wait_events(&runtime, &id, |all| {
         all.iter().any(|e| e["type"] == "turn.completed")

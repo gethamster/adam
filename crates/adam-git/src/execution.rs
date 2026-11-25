@@ -199,10 +199,8 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         .is_some_and(|command| command == "gh-signed-commit")
     {
         let signed = crate::signed_commit::parse_signed_commit_args(&argv[1..])?;
-        if signed.base.is_some() {
-            return Err(
-                "Mounted signed commits require an existing branch; --base is unavailable.".into(),
-            );
+        if signed.base.as_ref() == Some(&signed.branch) {
+            return Err("Signed-commit base must differ from its new branch.".into());
         }
         if target
             .repository
@@ -846,7 +844,7 @@ async fn run_authorized(
     let result = result.map_err(|error| {
         if signed.as_ref().is_some_and(|(_,transaction)|transaction.publication_requested())
             && !crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {
-            return "The signed commit may already have been published. Local state was preserved or repaired; inspect the remote branch before making a new call.".into();
+            return "The branch or signed commit may already have been published. Local state was preserved or repaired; inspect the remote branch before making a new call.".into();
         }
         if pr_dispatch.as_ref().is_some_and(|dispatch| dispatch.requested())
             && !crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {

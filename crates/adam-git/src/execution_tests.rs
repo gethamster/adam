@@ -222,3 +222,19 @@ fn mounted_pull_binds_target_and_preserves_original_argv() {
     input.repository = Some("acme/other".into());
     assert!(validate_command(&input).is_err());
 }
+
+#[test]
+fn mounted_new_branch_binds_base_and_repository_in_the_authorized_argv() {
+    let mut input = crate::GitHubShellInput {
+        command:"gh-signed-commit --repo acme/widgets --branch topic/new --base main -m 'Publish staged work'".into(),
+        description:"Publish a new branch from the authorized base".into(), repository:None, working_directory:None,
+    };
+    let command = crate::execution::validate_command(&input).unwrap();
+    assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
+    let signed = command.signed.unwrap();
+    assert_eq!(signed.base.as_deref(), Some("main"));
+    assert_eq!(signed.branch, "topic/new");
+    assert!(command.argv.windows(2).any(|v| v == ["--base", "main"]));
+    input.repository = Some("foreign/private".into());
+    assert!(crate::execution::validate_command(&input).is_err());
+}
