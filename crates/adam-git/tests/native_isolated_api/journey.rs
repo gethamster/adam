@@ -15,6 +15,7 @@ pub struct Journey {
     pub signed_commit: Arc<AtomicBool>,
     pub pull_requests: Arc<AtomicBool>,
     pub issues: Arc<AtomicBool>,
+    pub repository_mutations: Arc<AtomicBool>,
     pub pr_approval: Arc<AtomicBool>,
     pub remote_refs: Arc<AtomicBool>,
     pub fetch: Arc<AtomicBool>,
@@ -120,7 +121,9 @@ impl Journey {
         let state = self.clone();
         let result =
             std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
-                if state.pull.load(Ordering::SeqCst) {
+                if state.repository_mutations.load(Ordering::SeqCst) {
+                    state.run_repository_mutations(context, bundle).await;
+                } else if state.pull.load(Ordering::SeqCst) {
                     if state.pr_approval.load(Ordering::SeqCst) {
                         state.run_pr_approval(context, bundle).await;
                     } else {

@@ -69,6 +69,19 @@ Create an issue with `gh issue create --repo owner/name --title 'Title' --body '
 
 Issue commands use the same private execution directory, agent-wide approval, credential redaction and cleanup as PR commands. Create uses the existing private dispatch intent before its first request. A completed inline call cannot be admitted again; sign-in or a rejected credential never retries a dispatched create. Inspect remote state before making a new deliberate call after an uncertain result. Local HEAD, index and workspace files stay unchanged.
 
+## Editing, commenting, closing and reopening
+
+The mounted tool accepts `gh issue` and `gh pr` with one numeric item and an explicit `--repo owner/name` for these operations:
+
+- `edit 123 --title 'New title' --body 'New body'` changes either or both supplied fields.
+- `comment 123 --body 'Comment text'` adds one literal comment.
+- `close 123` closes the item.
+- `reopen 123` reopens it.
+
+These commands follow the [GitHub CLI issue edit](https://cli.github.com/manual/gh_issue_edit) and [PR comment](https://cli.github.com/manual/gh_pr_comment) contracts with a narrower explicit input surface. Text must be nonempty and literal. Multiple items, branch/URL selectors, body files, attachments, labels/assignees/projects, editor/browser actions, comment editing/deletion and branch deletion are unavailable. Close/reopen accept no extra options; leave a comment through its own separately authorized call.
+
+Every repository mutation passes its final canonical arguments, original caller and actual token scope to the configured authorizer before leasing credentials. Agent-wide approval, isolated execution, redaction and positive cleanup remain the same. Edit, comment, close and reopen use the original private create-dispatch namespace and exact invocation coordinates before their first command; an older intent therefore still prevents replay or retargeting. A credential refusal or uncertain response cannot automatically resend that mutation. Local repository state stays unchanged.
+
 ## Signed commits
 
 Use `gh-signed-commit --repo owner/name --branch branch -m headline` through the mounted `gh` tool to publish the staged index of the sandbox workspace root or selected `workingDirectory` checkout. `-b` supplies a body. The local target branch must already be selected. Without `--base`, its remote branch must also exist and have the same HEAD. To create a missing remote branch, add an explicit `--base base-branch`; that base must exist remotely and its checked head must equal the private local snapshot HEAD. A target that already exists with `--base` refuses before mutation. The tool does not create or switch the local branch, discover a default base, or publish an unrelated index. If the tool's `repository` input is supplied, it must match `--repo`. The mounted path supports ordinary v2/v3 indexes whose tracked files are non-executable regular files. It does not support linked worktrees, gitfiles, packed refs, split or sparse indexes, executable tracked files, symlinks, submodules, alternate object stores, or Git metadata outside the workspace.

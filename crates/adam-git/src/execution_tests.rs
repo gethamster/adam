@@ -10,7 +10,7 @@ fn mounted_pr_command_uses_actual_explicit_repository_and_final_argv() {
         };
     let command = validate_command(&input).unwrap();
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
-    assert!(command.creates_repository_object);
+    assert!(command.mutates_repository_object);
     assert!(command.argv.contains(&"--title=-title".into()));
     input.repository = Some("acme/other".into());
     assert!(validate_command(&input).is_err());
@@ -109,7 +109,7 @@ fn remote_refs_bind_the_actual_url_before_any_credential_selection() {
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
     assert!(command.executable == Executable::Git);
     assert!(command.signed.is_none());
-    assert!(!command.creates_repository_object);
+    assert!(!command.mutates_repository_object);
     assert_eq!(
         command.argv,
         [
@@ -160,7 +160,7 @@ fn mounted_fetch_binds_literal_target_before_any_credential_or_sandbox_effect() 
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
     assert!(command.fetch.is_some());
     assert!(command.executable == Executable::Git);
-    assert!(!command.creates_repository_object);
+    assert!(!command.mutates_repository_object);
     input.repository = Some("acme/other".into());
     assert!(validate_command(&input).is_err());
     input.repository = Some("acme".into());
@@ -255,7 +255,7 @@ fn mounted_issue_commands_bind_the_explicit_repository_and_create_dispatch() {
         let parsed = validate_command(&input).expect("explicit issue command must be supported");
         assert_eq!(parsed.target.repository.as_deref(), Some("acme/widgets"));
         assert_eq!(
-            parsed.creates_repository_object,
+            parsed.mutates_repository_object,
             command.starts_with("gh issue create")
         );
         assert!(parsed.repository_command);
@@ -273,5 +273,35 @@ fn mounted_issue_commands_bind_the_explicit_repository_and_create_dispatch() {
         assert!(validate_command(&input).is_ok());
         input.working_directory = Some("nested".into());
         assert!(selected_source(&input, false, "/workspace").is_err());
+    }
+}
+
+#[test]
+fn mounted_repository_mutations_bind_one_item_and_original_dispatch() {
+    for resource in ["issue", "pr"] {
+        for action in [
+            "edit 12 --title '-new title' --body 'New body'",
+            "comment 12 --body 'Literal comment'",
+            "close 12",
+            "reopen 12",
+        ] {
+            let mut input = GitHubShellInput {
+                command: format!("gh {resource} {action} --repo acme/widgets"),
+                description: "Apply one caller-approved repository change".into(),
+                repository: None,
+                working_directory: None,
+            };
+            let command =
+                validate_command(&input).expect("explicit repository mutation must be supported");
+            assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
+            assert!(
+                command.mutates_repository_object,
+                "all mutations require once-only dispatch"
+            );
+            assert_eq!(command.argv[3], "12");
+            assert!(command.argv.contains(&"--repo=acme/widgets".into()));
+            input.repository = Some("other/private".into());
+            assert!(validate_command(&input).is_err());
+        }
     }
 }

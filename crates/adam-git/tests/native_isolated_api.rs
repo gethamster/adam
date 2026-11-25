@@ -156,6 +156,18 @@ async fn native_mounted_issue_commands_keep_approval_caller_repository_and_dispa
     qualify_with_state(state, true).await;
 }
 
+#[path = "native_isolated_api/repository_mutations.rs"]
+mod repository_mutations;
+
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; synthetic token cannot mutate GitHub items"]
+async fn native_mounted_repository_mutations_keep_approval_caller_repository_and_dispatch_boundaries()
+ {
+    let state = journey::Journey::default();
+    state.repository_mutations.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
 #[tokio::test]
 #[ignore = "requires task-owned Docker daemon and immutable ADAM_GIT_SMOKE_IMAGE"]
 async fn native_compiled_api_cancellation_and_failed_close_retain_real_journal_admission() {
@@ -258,6 +270,7 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
             .unwrap(),
     );
     let signed = state.signed_commit.load(Ordering::SeqCst)
+        || state.repository_mutations.load(Ordering::SeqCst)
         || state.pull_requests.load(Ordering::SeqCst)
         || state.pr_approval.load(Ordering::SeqCst)
         || state.remote_refs.load(Ordering::SeqCst)

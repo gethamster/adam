@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 pub(crate) struct RepositoryCommand {
     pub argv: Vec<String>,
     pub repository: String,
-    pub creates: bool,
+    pub mutates: bool,
 }
 
 pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
@@ -15,19 +15,24 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
     if argv.len() < 3
         || argv[0] != "gh"
         || !matches!(resource, "pr" | "issue")
-        || !matches!(action, "list" | "view" | "create")
+        || !matches!(
+            action,
+            "list" | "view" | "create" | "edit" | "comment" | "close" | "reopen"
+        )
     {
-        return Err("Supported issue and pull-request commands are list, view, and create.".into());
+        return Err("Supported issue and pull-request commands are list, view, create, edit, comment, close, and reopen.".into());
     }
     let mut index = 3;
-    let number = if action == "view" {
+    let number = if !matches!(action, "list" | "create") {
         let number = argv
             .get(index)
-            .ok_or("View requires a positive numeric issue or pull-request number.")?;
+            .ok_or("This command requires one positive numeric issue or pull-request number.")?;
         if number.parse::<u64>().ok().filter(|n| *n > 0).is_none()
             || !number.bytes().all(|b| b.is_ascii_digit())
         {
-            return Err("View requires a positive numeric issue or pull-request number.".into());
+            return Err(
+                "This command requires one positive numeric issue or pull-request number.".into(),
+            );
         }
         index += 1;
         Some(number.clone())
@@ -55,6 +60,8 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                     matches!(flag, "--title" | "--body")
                         || (pull_request && matches!(flag, "--head" | "--base"))
                 }
+                "edit" => matches!(flag, "--title" | "--body"),
+                "comment" => flag == "--body",
                 _ => false,
             };
         if !allowed {
@@ -83,8 +90,11 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                 .into(),
         );
     }
-    if action == "create" {
-        for flag in ["--head", "--base"].into_iter().filter(|_| pull_request) {
+    if matches!(action, "create" | "edit" | "comment") {
+        for flag in ["--head", "--base"]
+            .into_iter()
+            .filter(|_| pull_request && action == "create")
+        {
             if !values
                 .get(flag)
                 .is_some_and(|value| crate::signed_commit::valid_ref(value))
@@ -95,17 +105,33 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                 );
             }
         }
-        for flag in ["--title", "--body"] {
-            if !values.get(flag).is_some_and(|value| {
-                !value.trim().is_empty()
-                    && !value
-                        .chars()
-                        .any(|c| c.is_control() && c != '\n' && c != '\t')
-            }) {
-                return Err("Create requires explicit nonempty --title and --body text.".into());
+        let required: &[&str] = match action {
+            "create" => &["--title", "--body"],
+            "comment" => &["--body"],
+            _ => &[],
+        };
+        if required.iter().any(|flag| !values.contains_key(*flag))
+            || (action == "edit"
+                && !values.contains_key("--title")
+                && !values.contains_key("--body"))
+        {
+            return Err("Supply literal title/body for create, body for comment, or at least one title/body field for edit.".into());
+        }
+        for value in ["--title", "--body"]
+            .into_iter()
+            .filter_map(|flag| values.get(flag))
+        {
+            if value.trim().is_empty()
+                || value
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t')
+            {
+                return Err(
+                    "Repository title and body values must be nonempty literal text.".into(),
+                );
             }
         }
-    } else {
+    } else if matches!(action, "list" | "view") {
         let fields = values
             .get("--json")
             .ok_or("List and view require explicit --json fields.")?;
@@ -146,7 +172,7 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
     Ok(RepositoryCommand {
         argv,
         repository,
-        creates: action == "create",
+        mutates: !matches!(action, "list" | "view"),
     })
 }
 
@@ -170,7 +196,7 @@ mod tests {
         assert!(
             check("gh pr create --repo acme/widgets --head feature --base main --title t --body b")
                 .unwrap()
-                .creates
+                .mutates
         );
     }
     #[test]
@@ -207,8 +233,51 @@ mod tests {
         assert!(
             check("gh issue create --repo acme/widgets --title t --body b")
                 .unwrap()
-                .creates
+                .mutates
         );
+    }
+    #[test]
+    fn mutations_require_one_numeric_item_and_single_literal_action() {
+        for resource in ["issue", "pr"] {
+            for action in [
+                "edit 3 --title '-literal'",
+                "edit 3 --body 'Body\nparagraph'",
+                "comment 3 --body 'Literal comment'",
+                "close 3",
+                "reopen 3",
+            ] {
+                let parsed = check(&format!("gh {resource} {action} --repo acme/widgets")).unwrap();
+                assert!(parsed.mutates);
+                assert_eq!(parsed.argv[3], "3");
+            }
+            for action in [
+                "edit 3",
+                "edit 3 4 --title t",
+                "edit topic --title t",
+                "edit 3 --title ''",
+                "edit 3 --body-file /proc/self/environ",
+                "edit 3 --attach /private/file",
+                "edit 3 --add-assignee @me",
+                "comment 3",
+                "comment 3 --body ''",
+                "comment 3 --body-file /private/file",
+                "comment 3 --body b --edit-last",
+                "comment 3 --body b --delete-last",
+                "close 3 --delete-branch",
+                "close 3 --comment b",
+                "close 3 --reason duplicate",
+                "reopen 3 --comment b",
+                "reopen 3 --web",
+                "reopen 0",
+            ] {
+                assert!(
+                    check(&format!("gh {resource} {action} --repo acme/widgets")).is_err(),
+                    "{resource} {action}"
+                );
+            }
+            assert!(check(&format!("gh {resource} close 3")).is_err());
+            assert!(check(&format!("gh {resource} edit https://github.com/foreign/repo/issues/3 --repo acme/widgets --title t")).is_err());
+        }
     }
     #[test]
     fn refuses_implicit_targets_files_push_fork_and_unbounded_reads() {

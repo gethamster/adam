@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "source_commit": "832e3fd729a54104a15e33e7ec5114282055fa69",
+  "gap_keys": [
+    "brokered-github-shell"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "distinct_passed": 103,
+  "fresh_passed": 103,
+  "reused_passed": 0,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-brokered-repository-mutations/qualification-receipt.json",
+  "worker_receipt_sha256": "236fd3fb2782c52d852747f877e8690e2d7b45f6680628dd4c22efd931a39970",
+  "artifact_manifest_sha256": "40f6a1620eaa630b72d224ac62f9897cbdb9288d88ee6144e9748846709b9b37",
+  "source_manifest_sha256": "343eb9d7900476d1a24ad7f5bbbc73958013d957d864d0c2f13caf0c35ad0d01",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-brokered-repository-mutations/source/source.patch",
+  "source_patch_sha256": "9d927b2bb11cbf011d53b61d7dc1f70bd10584487a1f58499bae4ca8d879e4e9",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-brokered-repository-mutations-verification.json",
+  "root_verification_sha256": "f1a5a906502ee5f97fd0f687d307b0f031653dd13cc99263a86f8f7958290a03",
+  "acceptance_and_limits": [
+    "## Explicit single-item issue and PR mutations\n\nThe mounted native Git tool accepts issue and PR edit/comment/close/reopen against one positive numeric item in an exact owner/name repository. Edit requires at least one nonempty literal title/body; comment requires literal body. Close and reopen accept no additional effect options. Multiple items, branch/URL selectors, local files, attachments, templates, editor/browser actions, label/assignee/project changes, comment editing/deletion and branch deletion are refused before credentialed execution.\n\nThe configured authorizer receives the actual original caller, selected token/scope and canonical arguments for every command. Agent-wide approval remains required. Every repository mutation now reserves the existing private dispatch intent before its first command, using the original pr-dispatch namespace, session/tool/call coordinates and record format. Old create intents therefore still prevent another dispatch or retarget. Credential errors, uncertain responses and sign-in do not replay an acknowledged native call. Trusted tooling, private empty cwd/home/config, conditional credential overlays, output redaction, exact resource cleanup and private journal acknowledgement remain unchanged. Repository reads continue to avoid mutation intent.\n\nThe canonical test-only RED rejects valid single-item mutations as unsupported. Final proof composes100 complete Git library cases with three actual mounted Docker journeys using the retained immutable image: prior PR create/read, prior issue create/read, and all eight new mutation forms. Four existing ignored library probes and13 unrelated filtered integration cases are excluded. Native controls verify agent-wide request approval for all eight forms, wrong-repository policy refusal without token/sandbox access, authorizer denial without credential install or command, eight actual synthetic credential refusals, original requester/scope/final arguments, exact close/ACK, no token in serialized context, and no additional token/authorizer/lease/command work when an acknowledged mutation is admitted again. The fixture also verifies unchanged source HEAD/index/worktree and cleanup of its owned sandbox/runtime. No real GitHub item is changed or message posted.\n\nOne candidate aggregate failed only because the fixture expected nine token-provider calls. The first allowed command correctly reuses the valid original-caller token from the authorizer-denied call; each subsequent actual credential rejection evicts it. The corrected expected count is eight, while the authorizer still observes nine commands and only eight commands/leases execute. This test-only expectation and explanatory comment are the sole source difference after the100-case library gate. Production/library bytes are identical, final owning/native strict lint and the three native cases compile the corrected source, and earlier failed/superseded images remain excluded. No cache or admission policy was relaxed.\n\nStrict owning Git library/native-target lint, Adam/CLI compilation, formatting, diff and ledger checks pass. No dependency/lock, public wire/private authority schema or product model/provider change. This is source/native synthetic-refusal proof, not successful authenticated GitHub writes, OS-process restart or a deployed SDK. Broader Git/gh variants, push/clone and general local mutation remain open; zero whole-gap credit. Canonical main and original automatic component publication with fresh Linux CLI are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment. Counts170 whole gaps and13 P1 remain.\n",
+    "103 distinct composed cases:100 full Git library cases and three selected actual mounted journeys; four existing ignored library probes and13 unrelated filtered integration cases excluded.",
+    "All eight issue/PR edit/comment/close/reopen forms reach real isolated tooling with synthetic token refusal. Agent-wide approval, authorizer denial, original caller/token scope/canonical arguments, positive cleanup, unchanged checkout and completed-call no-replay pass.",
+    "The sole final source bridge changes a fixture token-cache count from9 to8 and adds its explanation. Owning production and all library inputs are identical; no product cache or admission behavior was changed. The earlier failed aggregate is retained and excluded.",
+    "No live GitHub changes, positive authenticated mutations or deployed SDK claim. Broader Git/gh variants, push/clone and general local mutation remain open.",
+    "Original pr-dispatch path, coordinate encoding and on-disk intent format are unchanged; no public wire/private authority schema, dependency/lock or product model/provider change.",
+    "Canonical main and original automatic component publication with fresh Linux CLI packaging are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment."
+  ],
+  "external_evidence": [
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-brokered-repository-mutations-images-1",
+      "manifest_sha256": "efa3a5d4b1f8758b3c25a54e17e42965f3e5b6eb64d490a25be5f6f81a56db65"
+    }
+  ],
+  "runtime_source_composition": {
+    "tested_runtime_source": "832e3fd729a54104a15e33e7ec5114282055fa69",
+    "final_source": "832e3fd729a54104a15e33e7ec5114282055fa69",
+    "only_changed_paths": [],
+    "owning_production_and_library_inputs_identical": true,
+    "library_compiled_head": "3d577a0c3d46fb450385bb32318a9c199c45ca74",
+    "library_only_changed_path": "crates/adam-git/tests/native_isolated_api/repository_mutations.rs"
+  },
+  "unresolved": [
+    "original automatic component publication",
+    "remaining general Git/GitHub command P1 acceptance"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

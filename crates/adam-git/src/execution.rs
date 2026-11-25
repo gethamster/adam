@@ -183,7 +183,7 @@ pub(crate) struct ValidatedCommand {
     fetch: Option<crate::git_fetch_input::GitFetchCommand>,
     pull: Option<crate::git_pull_input::GitPullCommand>,
     repository_command: bool,
-    creates_repository_object: bool,
+    mutates_repository_object: bool,
 }
 
 pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedCommand, BoxError> {
@@ -191,7 +191,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
     let mut actual_argv = argv.clone();
     let mut executable = Executable::Gh;
     let mut repository_command = false;
-    let mut creates_repository_object = false;
+    let mut mutates_repository_object = false;
     let mut fetch = None;
     let mut pull = None;
     let signed_input = if argv
@@ -264,7 +264,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         target = crate::declared_target(Some(&command.repository))?;
         actual_argv = command.argv;
         repository_command = true;
-        creates_repository_object = command.creates;
+        mutates_repository_object = command.mutates;
         None
     } else {
         crate::api_input::validate_api_command(&argv)?;
@@ -278,7 +278,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         fetch,
         pull,
         repository_command,
-        creates_repository_object,
+        mutates_repository_object,
     })
 }
 
@@ -311,7 +311,7 @@ pub async fn execute(
         fetch,
         pull,
         repository_command,
-        creates_repository_object,
+        mutates_repository_object,
     } = validate_command(&input).map_err(ToolError::Other)?;
     config.validate().map_err(ToolError::Other)?;
     let github = config
@@ -349,8 +349,8 @@ pub async fn execute(
         operation.clone().close().await.map_err(ToolError::Other)?;
         return Err(ToolError::Other(error));
     }
-    let pr_dispatch = if creates_repository_object {
-        let dispatch = crate::pr_dispatch::RepositoryCreateDispatch::new(
+    let pr_dispatch = if mutates_repository_object {
+        let dispatch = crate::pr_dispatch::RepositoryMutationDispatch::new(
             operation.handle.clone(),
             &ctx.session().id,
             ctx.tool_name(),
@@ -680,7 +680,7 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 struct AuthorizedCommand {
     fetch: Option<Arc<crate::fetch_transaction::FetchTransaction>>,
     pull: Option<Arc<crate::pull_transaction::PullTransaction>>,
-    pr_dispatch: Option<crate::pr_dispatch::RepositoryCreateDispatch>,
+    pr_dispatch: Option<crate::pr_dispatch::RepositoryMutationDispatch>,
     executable: Executable,
     sandbox: Arc<dyn SandboxSession>,
     prepared: PreparedCommand,

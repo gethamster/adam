@@ -1,4 +1,4 @@
-//! Retain a create call's dispatch intent in provider-private, exact-parent control storage.
+//! Retain a mutation call's dispatch intent in provider-private, exact-parent control storage.
 use adam_definitions::{
     BoxError,
     sandbox::{SandboxCredentialCommandSession, SandboxRunOptions},
@@ -8,13 +8,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-pub(crate) struct RepositoryCreateDispatch {
+pub(crate) struct RepositoryMutationDispatch {
     handle: Arc<dyn SandboxCredentialCommandSession>,
     path: String,
     requested: AtomicBool,
 }
 
-impl RepositoryCreateDispatch {
+impl RepositoryMutationDispatch {
     pub fn new(
         handle: Arc<dyn SandboxCredentialCommandSession>,
         session: &str,
@@ -24,7 +24,7 @@ impl RepositoryCreateDispatch {
         fn coordinate(value: &str) -> Result<String, BoxError> {
             if value.is_empty() || value.len() > 120 {
                 return Err(
-                    "GitHub create invocation identity exceeds its supported bound.".into(),
+                    "GitHub mutation invocation identity exceeds its supported bound.".into(),
                 );
             }
             Ok(value
@@ -33,6 +33,7 @@ impl RepositoryCreateDispatch {
                 .map(|byte| format!("{byte:02x}"))
                 .collect())
         }
+        // Existing create intents keep their original namespace and coordinate encoding.
         let path = format!(
             "{}/pr-dispatch/{}/{}/{}",
             handle.control_path(),
@@ -74,10 +75,10 @@ impl RepositoryCreateDispatch {
             })
             .await
             .map_err(
-                |_| "Could not confirm the private GitHub create dispatch record; no new request was started.",
+                |_| "Could not confirm the private GitHub mutation dispatch record; no new request was started.",
             )?;
         if result.exit_code != 0 {
-            return Err("This GitHub create call may already have started. Inspect remote state before making a new call; its original dispatch will not repeat.".into());
+            return Err("This GitHub mutation call may already have started. Inspect remote state before making a new call; its original dispatch will not repeat.".into());
         }
         Ok(())
     }
