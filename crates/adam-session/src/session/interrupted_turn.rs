@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 #[path = "interrupted_turn_history.rs"]
 mod history;
+#[path = "interrupted_turn_questions.rs"]
+mod questions;
 
 const MESSAGE: &str = "This turn failed before it finished. Send another message to continue.";
 
@@ -212,10 +214,11 @@ async fn settle(
     )?;
     session = crate::inline_completion::authorization::fold(log, &session).await?;
     let pending = validated_pending_state(&session)?;
-    // Open calls/consent require their own native retirement. This bounded increment refuses
-    // that incomplete case rather than replacing a held owner with an invented failure.
+    let mut emission = retained.fields.session_state.emission_state.clone();
+    emission.turn_id = adam_harness::active_turn_id::active_turn_id(&emission);
+    // Runtime effects and credential/approval owners remain fenced. Only the exact native
+    // local question publication may use the existing withdrawal path below.
     if pending.has_pending_authorization
-        || pending.has_pending_input_batch
         || pending
             .pending_coordination_call_ids
             .as_ref()
@@ -223,6 +226,16 @@ async fn settle(
     {
         return Err(SessionError::UnsupportedCheckpoint);
     }
+    let retire_questions = if pending.has_pending_input_batch {
+        let requester = container
+            .get(&adam_context::keys::AUTH_KEY)
+            .and_then(|auth| auth.as_ref())
+            .filter(|auth| auth.principal_type != "anonymous");
+        questions::verify(&session, &emission, writable.run_id(), requester)?;
+        true
+    } else {
+        false
+    };
     let ctx = share(container);
     let projection = adam_context::session_provider::derive_session(&ctx, session.state.as_ref())
         .map_err(SessionError::Other)?;
@@ -246,11 +259,32 @@ async fn settle(
         },
         super::event_sink::HookTurnCancellation::Ineligible,
     );
-    let mut emission = retained.fields.session_state.emission_state.clone();
-    emission.turn_id = adam_harness::active_turn_id::active_turn_id(&emission);
     history::ensure_unsettled(writable, &session.session_id, &emission).await?;
     if abort.is_some_and(adam_definitions::context::CancelToken::is_cancelled) {
         return Ok(retained.clone());
+    }
+    if retire_questions {
+        session = adam_harness::clear_context::retire_cancelled_questions(
+            &session,
+            &emission.turn_id,
+            &sink.handle_event,
+        )
+        .await?;
+        if validated_pending_state(&session)?.has_pending_input_batch {
+            return Err(SessionError::UnsupportedCheckpoint);
+        }
+        let projection =
+            adam_context::session_provider::derive_session(&ctx, session.state.as_ref())
+                .map_err(SessionError::Other)?;
+        ctx.lock()
+            .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
+        if abort.is_some_and(adam_definitions::context::CancelToken::is_cancelled) {
+            let mut cancelled = retained.clone();
+            cancelled.fields.session_state =
+                crate::durable_session_store::create_durable_session_state(&session);
+            cancelled.fields.serialized_context = serialize_context(&ctx.lock())?;
+            return Ok(cancelled);
+        }
     }
     let id = adam_harness::error::create_error_id();
     tracing::error!(error_name="Error",error_id=%id,session_id=%session.session_id,turn_id=%emission.turn_id,"turn failed after native step retries");

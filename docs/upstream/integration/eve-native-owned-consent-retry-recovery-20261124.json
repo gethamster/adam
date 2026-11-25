@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "source_commit": "562de032bb3a357d51ae6bc8913a3a76ccb2c0f2",
+  "gap_keys": [
+    "exhausted-turn-step-recovery"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "distinct_passed": 580,
+  "fresh_passed": 580,
+  "reused_passed": 0,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-owned-consent-retry-recovery/qualification-receipt.json",
+  "worker_receipt_sha256": "d671e8c3ee0707a5b0af593800919019440ff16dd68c2e984c3e6b3f130f6087",
+  "artifact_manifest_sha256": "75afd684c18def95665397e7f5239e4750c8182d13b1de95dbad422d83e3bbe3",
+  "source_manifest_sha256": "396a36851934587d84085d74ad2c4db0680af08197b56e2d36eb2006e22f5d08",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-owned-consent-retry-recovery/source/source.patch",
+  "source_patch_sha256": "3c3e6edf12250ed2df97c0ee8d8214699f667f079bd959919d384a052e68ea78",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-owned-consent-retry-recovery-verification.json",
+  "root_verification_sha256": "57658c85a187a64ab1dce7147ea73c4d0ceb6242bb5805005048196fa9ef1b3f",
+  "acceptance_and_limits": [
+    "## Owned questions after native retry exhaustion\n\nA native turn that exhausted its recorded step retries may withdraw its own current local questions before publishing the existing fixed TURN_FAILED result and accepting the next message. Eligibility still requires the exact private failed-attempt/applied-input receipt, usage and inline-completion validation, original full caller, actual current writer and finite native absence of an owning terminal outcome. No public prompt, history, result or worker status grants recovery or replay authority.\n\nThe selected pending batches must retain the current complete native shape, actual original turn/sequence/step coordinates, exact request IDs, captured local prompt origins and verified publication cuts in the owning Session run. Every request is a Question and its full requester equals the original retained native caller. Unknown fields, historical singleton fallback, missing/foreign publication or origin, copied requester identity, credentials, approvals, coordination, proxy requests, active agent handles and retained workflow work cannot take this path. Existing malformed-owner and unknown-effect refusal remain.\n\nWithdrawal uses the existing native cancellation projection for questions, including its ignored resolution and closed prompt tombstones; it grants no answer, approval or credential. The current writer and terminal-history guard run before mutation. A stop accepted during withdrawal retains the committed cleanup as cancellation and emits no contradictory failure. A withdrawal callback failure remains unproven, keeps recovery refused and cannot admit another model call. Completed model phases and the original adapted input do not replay, and the next healthy message uses the same native owner.\n\nEvidence uses the real native Workflow/Session retry owner with a scripted harness boundary, native prompt publication and private state/cut capture. It covers anonymous/authenticated callers, same-principal copied subject, nine refusal controls, a stop during withdrawal and an uncertain callback after its publication. It does not claim a live provider, worker/SQLite restart or deployed SDK/current-profile journey. General approval/sign-in/runtime retirement, controls and already-published terminal reconstruction remain open exhausted-turn P1 work. Canonical main and the original automatic component publication plus fresh CLI packaging are the endpoint. No build retry or SDK-consumer/System/tenant/Hamster deployment.\n",
+    "Native Workflow/Session owner with scripted harness boundary; no live provider, worker/SQLite restart, current-profile or deployed SDK claim.",
+    "Only exact current locally owned questions may withdraw. Approval, credential, proxy, runtime, maintenance-control and published terminal recovery remain open.",
+    "580 fresh final passed cases, two existing ignored Session probes excluded; development/filtered runs excluded.",
+    "Canonical main and original automatic component publication with fresh Linux CLI packaging are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment."
+  ],
+  "external_evidence": [
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-owned-consent-retry-recovery-images-1",
+      "manifest_sha256": "6b8a83e95f695c3c7823fe753b22a4295e914bb305b4e75ffd17e225f87a0b3c"
+    },
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-owned-consent-retry-recovery-images-2",
+      "manifest_sha256": "853d227e2dce3810bc036105b6b4c41f76953bf5f319871a16dc62d67c6aa9ab"
+    }
+  ],
+  "runtime_source_composition": {
+    "tested_runtime_source": "d3a888ab98afe6a70878937f46d4023626a67f48",
+    "final_source": "562de032bb3a357d51ae6bc8913a3a76ccb2c0f2",
+    "only_changed_paths": [
+      "docs/PARITY.md",
+      "docs/concepts/execution-model-and-durability.md"
+    ],
+    "production_and_test_bytes_identical": true
+  },
+  "unresolved": [
+    "original automatic component publication",
+    "remaining exhausted-turn P1 acceptance"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

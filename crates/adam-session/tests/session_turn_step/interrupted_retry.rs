@@ -8,6 +8,9 @@ use adam_session::session_inbox::SessionInbox;
 use adam_workflow::WorkflowError;
 use futures::FutureExt;
 
+#[path = "interrupted_retry/consent.rs"]
+mod consent;
+
 type FailureLogs = Arc<Mutex<Vec<std::collections::BTreeMap<String, String>>>>;
 struct FailureCapture(FailureLogs);
 struct FailureVisitor<'a>(&'a mut std::collections::BTreeMap<String, String>);
@@ -41,6 +44,20 @@ impl tracing::Subscriber for FailureCapture {
 
 struct Children;
 impl ChildSessionRuntime for Children {}
+
+#[derive(Clone, Default)]
+struct RecoveryOptions {
+    retirement: RetirementCallback,
+    auth: Option<SessionAuthContext>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum RetirementCallback {
+    #[default]
+    None,
+    Cancel,
+    Fail,
+}
 
 async fn owner(harness: HarnessStepRunner, calls_per_step: u32) -> JsonValue {
     owner_with_followup(harness, calls_per_step, false).await
@@ -77,9 +94,35 @@ async fn owner_mode(
     cancel_before: Option<usize>,
     mode: RunMode,
 ) -> JsonValue {
+    owner_mode_with_recovery_options(
+        harness,
+        calls_per_step,
+        followup,
+        cancel_before,
+        mode,
+        RecoveryOptions::default(),
+    )
+    .await
+}
+
+async fn owner_mode_with_recovery_options(
+    harness: HarnessStepRunner,
+    calls_per_step: u32,
+    followup: bool,
+    cancel_before: Option<usize>,
+    mode: RunMode,
+    options: RecoveryOptions,
+) -> JsonValue {
     let world = support::World::new();
     let engine = world.engine.clone();
-    let context = serialized_context(mode).await;
+    let mut context = serialized_context(mode).await;
+    if let Some(auth) = options.auth {
+        context.insert(
+            adam_context::keys::AUTH_KEY.name().into(),
+            serde_json::to_value(Some(auth)).unwrap(),
+        );
+    }
+    let retirement = options.retirement;
     let mut session = stub_session();
     session.session_id = "session-1".into();
     session = set_harness_emission_state(&session, &emission(0, true, 0, "turn_0"));
@@ -91,6 +134,7 @@ async fn owner_mode(
             inbox.claim_session_hook("retry-owner").await.map_err(|e|WorkflowError::failed(e.to_string()))?;
             let mut cursor=SessionStateCursor::new(inbox.clone(),ctx.writable(None),context,state);
             let mut deps=TurnStepDependencies::new(ctx.writable(None));
+            if !matches!(retirement,RetirementCallback::None) {deps.extensions=consent::retirement_extension(engine.clone(),inbox.clone(),retirement);}
             let invocation=Arc::new(AtomicUsize::new(0));
             let live_inbox=inbox.clone();
             deps.harness_step=Some(Arc::new(move|call|{

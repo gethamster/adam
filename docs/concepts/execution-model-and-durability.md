@@ -78,9 +78,17 @@ can settle an eligible turn with a fixed `TURN_FAILED` message and a diagnostic
 ID. The accepted input and completed model phases remain available for the next
 message. A concurrent stop takes precedence and cancels without that failure.
 Recovery requires the original private applied-state receipt and current native
-write ownership. It refuses maintenance controls, open consent or runtime work,
-and an already-published terminal outcome whose completion cannot be recovered
-safely; it never treats these as permission to run another model call.
+write ownership. A complete current local question batch can be withdrawn only
+when its full caller, prompt origins and native publication owners match that
+failed attempt. Withdrawal uses the existing ignored resolution and closed
+prompt records. A stop during withdrawal preserves the committed cleanup
+without publishing turn failure; an uncertain withdrawal callback refuses
+further model admission.
+
+Recovery still refuses maintenance controls, approval or sign-in owners, proxy
+requests, runtime work, malformed or historical consent records, and an
+already-published terminal outcome whose completion cannot be recovered safely.
+These conditions never grant permission to run another model call.
 
 Steering can interrupt pending model generation before assistant output begins.
 An executing tool finishes safely, then the batch yields before another model
