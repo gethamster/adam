@@ -1,0 +1,23 @@
+{
+  "status": "candidate_disproved_no_implementation_change",
+  "canonical_source": "342806b7418b15dcb99e9d6af63f543313cb50c5",
+  "diagnostic_source": "ee76759a08167d97926521b440129979c1c686ba",
+  "test_only_paths": [
+    "crates/adam-session/tests/session_turn_step/interrupted_retry.rs",
+    "crates/adam-session/tests/session_turn_step/interrupted_retry/runtime_state.rs"
+  ],
+  "probe_cases_passed": 2,
+  "fresh_fix_case_credit": 0,
+  "whole_gap_credit": 0,
+  "finding": "Both malformed private stores already refuse recovery before an invented terminal outcome; known empty stores recover turn-locally and the next healthy message succeeds. No production change needed.",
+  "limits": [
+    "Native Workflow/Session owner with scripted harness boundary only.",
+    "No claim that valid open runtime owners can retire, replay or grant model admission.",
+    "No provider/SQLite/OS-process restart/deployed SDK claim.",
+    "These are diagnostic cases, excluded from fix qualification and whole-gap counts."
+  ],
+  "source_bundle_sha256": "9e7c433163c98d12cb1541cbacbdbde4f5b648677061ad10a56b322510e9c702",
+  "evidence_directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-exhausted-runtime-state",
+  "manifest_sha256": "39a7ace696ff4ebc27ccb5755e8ede7accd55cb8377ddb522246a42b8587392b",
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8"
+}

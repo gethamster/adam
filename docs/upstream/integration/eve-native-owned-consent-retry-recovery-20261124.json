@@ -54,5 +54,15 @@
   },
   "cli_component_publication": {
     "status": "pending_original_automatic_build"
+  },
+  "qualified_descendant_delivery": {
+    "status": "qualified_native_scope_and_signed_descendant_delivery",
+    "published_source_commit": "342806b7418b15dcb99e9d6af63f543313cb50c5",
+    "signed_generation": 8458,
+    "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-owned-question-delivered-descendant-verification.json",
+    "evidence_sha256": "a16f53e91530c47d70cf0fb5290b39a42fcc41303c7082f0526caad9fdac74d3",
+    "whole_gap_credit": 0,
+    "own_publication_claimed": false,
+    "original_build_status": "running_at_last_observation"
   }
 }
