@@ -46,6 +46,12 @@ pub struct CancelledTurnSettleResult {
     pub usage: Option<TokenUsage>,
 }
 
+struct NativeCancelledTurnSettlement {
+    transition: SessionStateTransition,
+    usage: Option<TokenUsage>,
+    turn_id: String,
+}
+
 /// Settles the cancelled turn of one session inside a journaled step (`settleCancelledTurnStep`,
 /// a `"use step"` function in eve). The settlement rehydrates the full context, compiled bundle
 /// included, and writes the session stream: neither may run in the workflow body, where a
@@ -75,54 +81,61 @@ pub(crate) async fn settle_cancelled_turn_for_owner_step(
 ) -> SessionResult<CancelledTurnSettleResult> {
     let writable = session_writable.clone();
     let completion_log = crate::inline_completion::CompletionLog::for_workflow(ctx);
-    let value = ctx
-        .step(
-            "settleCancelledTurn",
-            settlement_input(serialized_context, session_state, held_signin_turn_id),
-            move |step, input| {
-                let writable = writable.clone();
-                let completion_log = completion_log.clone();
-                async move {
-                    let writable = step
-                        .bind_writable(&writable)
-                        .map_err(adam_workflow::StepError::from)?;
-                    let fatal = |error: String| adam_workflow::StepError::fatal(error);
-                    let serialized_context: JsonObject = input
-                        .get("serializedContext")
-                        .cloned()
-                        .map(serde_json::from_value)
-                        .transpose()
-                        .map_err(|error| fatal(error.to_string()))?
-                        .unwrap_or_default();
-                    let session_state: DurableSessionState = input
-                        .get("sessionState")
-                        .cloned()
-                        .map(serde_json::from_value)
-                        .transpose()
-                        .map_err(|error| fatal(error.to_string()))?
-                        .ok_or_else(|| {
-                            fatal("settleCancelledTurn requires a session state.".into())
-                        })?;
-                    let settled = settle_cancelled_turn_with_log(
-                        &serialized_context,
-                        &session_state,
-                        &writable,
-                        Some(&completion_log),
-                        input
-                            .get("heldSignInTurnId")
-                            .and_then(adam_protocol::JsonValue::as_str),
-                    )
-                    .await
-                    .map_err(|error| fatal(error.to_string()))?;
-                    Ok(serde_json::json!({
-                        "serializedContext": settled.transition.serialized_context,
-                        "sessionState": settled.transition.session_state,
-                        "usage": settled.usage,
-                    }))
-                }
+    let input = settlement_input(serialized_context, session_state, held_signin_turn_id);
+    let pending = ctx.step("settleCancelledTurn", input.clone(), move |step, input| {
+        let writable = writable.clone();
+        let completion_log = completion_log.clone();
+        async move {
+            let writable = step
+                .bind_writable(&writable)
+                .map_err(adam_workflow::StepError::from)?;
+            let fatal = |error: String| adam_workflow::StepError::fatal(error);
+            let serialized_context: JsonObject = input
+                .get("serializedContext")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| fatal(error.to_string()))?
+                .unwrap_or_default();
+            let session_state: DurableSessionState = input
+                .get("sessionState")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| fatal(error.to_string()))?
+                .ok_or_else(|| fatal("settleCancelledTurn requires a session state.".into()))?;
+            let settled = settle_cancelled_turn_with_log(
+                &serialized_context,
+                &session_state,
+                &writable,
+                Some(&completion_log),
+                input
+                    .get("heldSignInTurnId")
+                    .and_then(adam_protocol::JsonValue::as_str),
+            )
+            .await
+            .map_err(|error| fatal(error.to_string()))?;
+            Ok(serde_json::json!({
+                "serializedContext": settled.transition.serialized_context,
+                "sessionState": settled.transition.session_state,
+                "usage": settled.usage,
+                "nativeTurnId": settled.turn_id,
+            }))
+        }
+    });
+    let step_id = pending.step_id().to_owned();
+    let value = pending.await?;
+    if crate::session::delivery_publication::enabled(serialized_context) {
+        crate::session::cancelled_publication::publish(
+            ctx,
+            adam_workflow::store::SessionCompletedSource {
+                step_id,
+                input,
+                output: value.clone(),
             },
         )
         .await?;
+    }
     let field = |name: &str| value.get(name).cloned().filter(|value| !value.is_null());
     Ok(CancelledTurnSettleResult {
         transition: SessionStateTransition {
@@ -159,14 +172,18 @@ pub async fn settle_cancelled_turn(
     session_state: &DurableSessionState,
     session_writable: &RunWritable,
 ) -> SessionResult<CancelledTurnSettleResult> {
-    settle_cancelled_turn_with_log(
+    let settled = settle_cancelled_turn_with_log(
         serialized_context,
         session_state,
         session_writable,
         None,
         None,
     )
-    .await
+    .await?;
+    Ok(CancelledTurnSettleResult {
+        transition: settled.transition,
+        usage: settled.usage,
+    })
 }
 
 async fn settle_cancelled_turn_with_log(
@@ -175,7 +192,7 @@ async fn settle_cancelled_turn_with_log(
     session_writable: &RunWritable,
     completion_log: Option<&crate::inline_completion::CompletionLog>,
     held_signin_turn_id: Option<&str>,
-) -> SessionResult<CancelledTurnSettleResult> {
+) -> SessionResult<NativeCancelledTurnSettlement> {
     let durable_session = read_durable_session(session_state)?;
     let container = deserialize_context(serialized_context.clone()).await?;
     let adapter = container
@@ -410,12 +427,13 @@ async fn settle_cancelled_turn_with_log(
     // notification owns advancing the watermark; keep this settlement's state unchanged.
     let usage =
         get_turn_usage_state(session.state.as_ref()).map(|_| take_session_usage_delta(&session).0);
-    Ok(CancelledTurnSettleResult {
+    Ok(NativeCancelledTurnSettlement {
         transition: SessionStateTransition {
             serialized_context: Some(serialize_context(&ctx.lock())?),
             session_state: Some(create_durable_session_state(&session)),
         },
         usage,
+        turn_id: owning_turn_id,
     })
 }
 

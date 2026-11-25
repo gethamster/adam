@@ -104,10 +104,14 @@ fn completed_turn_sources(
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
-        let binding: SourceBinding =
-            serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
-        accounted.extend(binding.completed.into_iter().map(|source| source.step_id));
-        if let SourceDetail::Normalized { owner_turn, .. } = binding.detail {
+        let binding = state.source_binding(record)?;
+        accounted.extend(
+            binding
+                .completed
+                .iter()
+                .map(|source| source.step_id.clone()),
+        );
+        if let SourceDetail::Normalized { owner_turn, .. } = &binding.detail {
             let Some(native) = state.steps.iter().find(|step| {
                 step.run_id == *run_id
                     && step.step_id == binding.publisher_step_id
@@ -120,7 +124,7 @@ fn completed_turn_sources(
             source_owners
                 .entry(native.step_id.clone())
                 .or_default()
-                .insert(owner_turn);
+                .insert(owner_turn.clone());
         }
     }
     let mut sources = Vec::new();
@@ -189,25 +193,26 @@ fn normalized(
             if record.key.step_id != source.step_id || record.receipt.committed_attempt != attempt {
                 continue;
             }
-            let binding: SourceBinding =
-                serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
-            match binding.detail {
+            let binding = state.source_binding(record)?;
+            match &binding.detail {
                 SourceDetail::Normalized {
                     event, owner_turn, ..
                 } => {
                     if owner.is_none_or(|owner| owner_turn.as_deref() == Some(owner)) {
-                        events.push(*event);
+                        events.push(event.as_ref().clone());
                     }
                 }
                 SourceDetail::Maintenance { decision } => {
-                    if maintenance.replace(decision).is_some() {
+                    if maintenance.replace(decision.clone()).is_some() {
                         return Err(invalid());
                     }
                 }
-                SourceDetail::SkippedCarriers { origins, .. } => skipped.extend(origins),
+                SourceDetail::SkippedCarriers { origins, .. } => {
+                    skipped.extend(origins.iter().cloned())
+                }
                 SourceDetail::Decisions {
                     decisions: incoming,
-                } => decisions.extend(incoming),
+                } => decisions.extend(incoming.iter().cloned()),
                 SourceDetail::Transition
                 | SourceDetail::WorkflowStarted { .. }
                 | SourceDetail::WorkflowEnded { .. }
@@ -996,7 +1001,7 @@ fn is_conversational_relay_intake(
     Ok(true)
 }
 
-fn pause_relay_intakes(
+pub(super) fn pause_relay_intakes(
     state: &DeliveryState,
     owner: &str,
     delta: &mut SessionTerminalDelta,

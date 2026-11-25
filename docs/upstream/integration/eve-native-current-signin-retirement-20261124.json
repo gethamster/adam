@@ -50,6 +50,33 @@
   },
   "verification": "Scoped P1 current task sign-in retirement prerequisite for persistent-session-turn-contract and v27-delivery-line-facts; zero whole-gap credit. Private reveal retains the original challenge, exact attempt and full verified principal checks. A current committed interaction settlement only excludes its exact attempt from private disclosure, including a task outcome whose legacy completion has not arrived. Public facts cannot supply a challenge, principal, bearer, callback, execution or provider grant. One modern physical tail is captured after the finite legacy snapshot. The recent500-line/4MiB current window is fully validated within the existing five-second lookup deadline, stops exactly at that captured tail, ignores preview progress and unknown fact types and rejects malformed settlement records, read errors, invalid/truncated snapshots and exceeded budgets. Only explicit unsupported current profile/session retains the native legacy path. All candidate attempts share one current window; a current-settled newest prompt does not hide an older active own sibling. Current facts cannot reopen a retired ID. 574 distinct final passing cases all compiled at the same runtime revision: complete Channel354, Subagents21, Teams120 and Telegram79, zero ignored/filtered. Deterministic public Runtime controls cover every settlement outcome, older active sibling, unknown/progress records, physical window offsets, live follow beyond captured tail, unavailable/malformed/truncated/oversized reads and explicit legacy compatibility. Actual worker/SQLite compiled-workflow journeys prove private lookup remains active after the parent turn and idle cold reopen, copied notifications preserve the live prompt, native callback or cancellation retires it, and a second cold lookup remains retired. The provider is deterministic; no live platform/IdP or deployed SDK claim. Canonical-production test-only RED exposes a private prompt despite a current settlement; only a cfg(test) module declaration and its fixture differ from the accepted base. A candidate test-only RED exposes the older-sibling selection defect and the final collection filters all candidates through one current cut. Initial full Channel353 and Subagents21 passes are superseded by fresh final354/21 and excluded from final counts; both REDs remain unqualified. Four final images and all earlier images are gzip byte-verified before raw retirement. Strict three channel libraries/unit targets, Subagents production/native target, Adam/CLI compilation, format/diff and frozen-review digest pass. All production/test bytes are identical after documentation-only final composition. One bounded44GiB shared compile lane, default stacks and unchanged deadlines; no dependency/lock, public Rust signature, wire/Core/private authority format, product model/provider or service/release configuration changes. This recent observation is not an authoritative global retirement index and makes no claim about settlements outside its window, complete current link/client/remote interoperability or broader owner families. Active-parent-notification cold recovery, OS-process restart and live provider proof remain open. Endpoint is canonical main, original automatic component publication and fresh actual Linux CLI; no manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15, unfinished480.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "442fb62d66d5bce9fa5ebe59a86b8d82f900f048",
+    "original_build_id": "5b81a0821fdf4fee27f2f83664e42fe7ed31d3e1228e736cac63dd8c10fb1766",
+    "signed_generation": 8301,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/442fb62d66d5bce9fa5ebe59a86b8d82f900f048/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-25T01:03:23+00:00",
+      "queued": "2026-11-25T01:03:29+00:00",
+      "started": "2026-11-25T01:05:21+00:00",
+      "finished": "2026-11-25T01:08:50+00:00",
+      "independent_publication_observed": "2026-11-25T01:09:24.130366+00:00",
+      "fresh_cli_smoke": "2026-11-25T01:09:29.253747+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 366.253747,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-current-signin-retirement/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "e8a0686ddf2878b5c3a7dafab17329ab805325299ecc272fcd4ea3c8b56120df",
+    "packet_manifest_sha256": "cf8bf3574892d816990b1fe7dca5c88f020b5dc9e33be6de3aeabda28c1f6355",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

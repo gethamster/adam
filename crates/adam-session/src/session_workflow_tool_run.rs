@@ -804,6 +804,20 @@ async fn handle_workflow_tool_run_request(
             Ok(())
         }
         WorkflowToolRequest::Authorization { event } => {
+            if crate::session::delivery_publication::enabled(cursor.serialized_context())
+                && !crate::session::workflow_authorizations::admit(ctx, message).await?
+            {
+                return Ok(());
+            }
+            // An own blocking report may acknowledge credentials only while its actual run
+            // remains recorded. Historical native markers cannot revive a cancelled owner.
+            if crate::session::delivery_publication::enabled(cursor.serialized_context())
+                && event.child_session_id == message.from.run_id
+                && event.call_id == message.from.call_id
+                && recorded_request_run(cursor.session_state(), message)?.is_none()
+            {
+                return Ok(());
+            }
             // A scoped child resolution uses the same admitted run namespace as its request.
             if matches!(
                 event.event,

@@ -8,6 +8,7 @@
 // admission and the durable turn step.
 pub mod accepted_deployment;
 pub mod admission;
+pub(crate) mod cancelled_publication;
 #[path = "compaction_identity.rs"]
 pub(crate) mod compaction_identity;
 pub(crate) mod delivery_publication;
@@ -48,6 +49,7 @@ pub(crate) mod turn_step_checkpoint;
 pub(crate) mod turn_step_progress;
 pub mod turn_step_result;
 pub mod turn_step_types;
+pub(crate) mod workflow_authorizations;
 
 use adam_context::keys::RuntimeModelReference;
 use adam_harness::messages::validate_harness_model_messages;

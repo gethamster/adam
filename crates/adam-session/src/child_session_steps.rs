@@ -160,6 +160,10 @@ impl StepChildSessionRuntime {
             crate::session::task_authorizations::publish(&self.ctx, &original_input, &recorded)
                 .await?;
         }
+        if modern && name == "runProxySubagentEvent" && recorded.get("ok").is_some() {
+            crate::session::workflow_authorizations::publish(&self.ctx, &original_input, &recorded)
+                .await?;
+        }
         decode_envelope(recorded)
     }
 }

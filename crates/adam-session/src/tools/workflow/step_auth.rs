@@ -251,24 +251,41 @@ impl WorkflowBodyAuthorization {
                 })
             }
         };
+        let event = SubagentAuthorizationEventHookPayload {
+            input_source: None,
+            call_id: self.from.call_id.clone(),
+            child_session_id: self.from.run_id.clone(),
+            event,
+            kind: Default::default(),
+            subagent_name: self.from.tool_name.clone(),
+        };
         let request = WorkflowToolRequest::Authorization {
-            event: SubagentAuthorizationEventHookPayload {
-                input_source: None,
-                call_id: self.from.call_id.clone(),
-                child_session_id: self.from.run_id.clone(),
-                event,
-                kind: Default::default(),
-                subagent_name: self.from.tool_name.clone(),
-            },
+            event: event.clone(),
         };
         let acknowledged = self.ctx.create_hook(HookOptions::default());
+        let native =
+            serde_json::json!({"from":self.from,"replyTo":acknowledged.token(),"event":event});
         let message = serde_json::json!({
             "kind": "request",
             "from": self.from,
             "replyTo": acknowledged.token(),
             "request": request,
         });
-        let delivered = send_authorization_report(&self.ctx, &self.owner_inbox, message).await;
+        let delivered = async {
+            if self.from.execution == adam_protocol::WorkflowToolExecution::Blocking
+                && self.from.task_id.is_none()
+            {
+                self.ctx
+                    .step(
+                        "recordNativeWorkflowAuthorizationEvent",
+                        native,
+                        |_step, input| async move { Ok(input) },
+                    )
+                    .await?;
+            }
+            send_authorization_report(&self.ctx, &self.owner_inbox, message).await
+        }
+        .await;
         let result = match delivered {
             Err(_) => Err(owner_report_error()),
             Ok(()) => futures::select_biased! {

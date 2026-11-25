@@ -345,3 +345,52 @@ idle cold reopen, copied-notification refusal, native completion or cancellation
 and a second stable cold lookup. Provider callbacks remain the token authority.
 Live platforms/providers, active-parent-notification recovery, OS-process restart
 and a deployed SDK are not claimed.
+
+## Native blocking-workflow sign-ins
+
+An own sign-in from a compiled blocking workflow retains its original receiving
+call and turn. Before forwarding, the child commits the authorization event with
+its original private acknowledgement. The parent verifies the admitted workflow
+input, actual started run, original body coordinates, exact attempt and completed
+child event at a finite journal cut before proxying or acknowledging it. Copied
+reports, missing attempts and foreign coordinates cannot introduce or retire the
+known prompt. A removed own workflow cannot use historical evidence to receive a
+credential acknowledgement.
+
+Current introduction and completion follow the actual completed native proxy
+and checked admission. Opening the prompt atomically pauses the original turn
+and settles its conversational delivery awaiting input. The presentation contains
+the sign-in name, prompt, attempt and audience IDs. Bearers, callback URLs and
+private principal claims stay outside current facts. Callback token validation,
+provider completion and the original execution caller retain their existing
+owners.
+
+Cancellation retirement follows the completed native `settleCancelledTurn` step,
+including its recorded native turn and before/after state. Its known current turn
+and non-task interactions retire together; existing call/model closure records
+interrupted receiving work. Independently owned task prompts remain independent.
+An applied public cancellation receipt cannot establish a child or provider
+terminal outcome. Historical settlement outputs without a recorded native owner
+do not acquire retrospective facts.
+
+Real worker/SQLite checks run a compiled workflow through two provider-fixture
+sign-ins, partial questions, a held-call cold reopen and a stable final reopen.
+The exact current call and turn remain open until native settlement. Four copied
+or malformed reports refuse before effects. Exact-turn cancellation withdraws the
+original attempt, interrupts its current call, cancels its current turn, performs
+no provider completion and remains retired after cold reopen. The complete
+owning suites also cover approval, steering, task and nested-child behavior.
+
+This increment covers the root authored blocking-workflow producer. Broader
+agent/nested/provider-managed current sign-in producers, current client/remote
+interoperability, historical owner reconstruction and authoritative global
+retirement remain open. Deterministic provider fixtures and SQLite close/reopen
+do not establish a live external provider or OS-process restart. Component source
+and standalone CLI publication do not establish a deployed SDK consumer or tenant.
+
+The final scoped checks pass645 distinct cases, with two existing fresh-process
+library probes ignored and no filtered cases. Native multi-task settling also
+reuses source bindings already typed and validated within the same immutable
+native read; fallback decoding and full source checks remain. The earlier owning
+aggregate and isolated candidate timeout are retained outside qualification.
+The final complete13-case owning suite passes at the original deadlines.

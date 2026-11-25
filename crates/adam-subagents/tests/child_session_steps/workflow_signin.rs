@@ -313,3 +313,6 @@ async fn workflow_signins_and_partial_questions_hold_one_receiving_turn_until_re
 
 #[path = "workflow_signin/current_task.rs"]
 mod current_task;
+
+#[path = "workflow_signin/current_blocking.rs"]
+mod current_blocking;
