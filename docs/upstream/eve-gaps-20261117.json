@@ -1896,6 +1896,13 @@
           "root_failure_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-terminal-remote-boundaries-publication-failure.json",
           "root_failure_verification_sha256": "5facbd1934dc251a85c91bb3af77933b6c17794076bdf5f204305182e4cb071e"
         }
+      },
+      "nondelegated_protocol_candidate_audit": {
+        "status": "candidate_rejected_before_delivery",
+        "evidence": "docs/upstream/integration/eve-remote-role-scope-audit-20261124.json",
+        "reason": "The pinned upstream contract parses protocolVersion only when callback is present. Ordinary nondelegated creates are separate; field presence alone is not remote delegation. The proposed global refusal would change supported behavior. Its expected409 RED was invalid acceptance, although the candidate passed210 own cases.",
+        "whole_gap_credit": 0,
+        "production_change_delivered": false
       }
     },
     {
@@ -2221,6 +2228,13 @@
           "root_failure_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-terminal-remote-boundaries-publication-failure.json",
           "root_failure_verification_sha256": "5facbd1934dc251a85c91bb3af77933b6c17794076bdf5f204305182e4cb071e"
         }
+      },
+      "nondelegated_protocol_candidate_audit": {
+        "status": "candidate_rejected_before_delivery",
+        "evidence": "docs/upstream/integration/eve-remote-role-scope-audit-20261124.json",
+        "reason": "The pinned upstream contract parses protocolVersion only when callback is present. Ordinary nondelegated creates are separate; field presence alone is not remote delegation. The proposed global refusal would change supported behavior. Its expected409 RED was invalid acceptance, although the candidate passed210 own cases.",
+        "whole_gap_credit": 0,
+        "production_change_delivered": false
       }
     },
     {

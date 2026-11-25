@@ -59,6 +59,12 @@ creating or dispatching work, preserves the hook's dispatch auth, and passes his
 native create and fixed-session sends. An invalid import fails the hook request before runtime
 admission. Browser request fields do not supply this server-resolved history.
 
+## Delegated remote protocol scope
+
+Remote-version negotiation belongs to delegated creates with a callback. The native receiver preserves its supported unversioned callback path and refuses explicit numeric remote protocol declarations or version-marked callback URLs before forwarding, authored `on_message`, operation lookup or session creation. It advertises no implemented protocol2/3 receiver version.
+
+Ordinary nondelegated creates use a separate input contract; a `protocolVersion` field alone does not make a request delegated. A supplied `callback: null` remains malformed and returns400. Full protocol2/3 negotiation requires the matching caller, callback and authenticated-answer implementation together.
+
 ## Routes
 
 The default eve channel inspects the agent, creates sessions, accepts callbacks and task input,

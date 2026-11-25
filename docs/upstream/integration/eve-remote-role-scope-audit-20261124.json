@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "status": "candidate_rejected_before_delivery",
+  "canonical_source": "b3caf78dedf0bc4679073d283f70862ae02a509b",
+  "candidate_source": "848e21a513c8aa2736ae58ce56eeebbeb3b18370",
+  "whole_gap_credit": 0,
+  "production_change_delivered": false,
+  "candidate_passed_cases": 210,
+  "qualifying_fix_case_credit": 0,
+  "rejection": "The pinned upstream contract parses protocolVersion only when callback is present. Ordinary nondelegated creates are separate; field presence alone is not remote delegation. The proposed global refusal would change supported behavior. Its expected409 RED was invalid acceptance, although the candidate passed210 own cases.",
+  "primary_source": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/remote-protocol-next-plan/current/eve-channel/request.ts",
+  "primary_source_sha256": "df50400843759fa180db38d4c0f40083c2ab7770a979c3cbdf0a0bca6a3b4c15",
+  "pinned_eve_source": "6fcd4658b00d009177bb6bda352ccecf8cc7b685",
+  "source_scope": "request.ts104-106; existing remote-protocol-next-plan and scope-correction receipt",
+  "correct_contract": "Keep validation contextual to delegated callback creates. Missing/unsupported delegated versions and marked callbacks retain existing native refusal. Ordinary nondelegated requests remain separate. Null callback was already malformed400. Full2/3 negotiated callbacks/answers and paired consumer migration remain open.",
+  "candidate_source_bundle_sha256": "89a66e31def95333339361cd5ca5706ccab5d30bb9742293858156a1cedadf3d",
+  "limits": [
+    "Native controlled HTTP/runtime route tests only; not a shipped fix, protocol2/3 implementation or SDK deployment.",
+    "Two inspection subprocess cases repeat owning cases and are excluded from210 candidate cases.",
+    "All candidate/failure/source/image evidence is retained; canonical main remains unchanged."
+  ],
+  "hamster_deployment": "excluded_by_user",
+  "artifact_manifest_sha256": "af63d8e9e649f1f77e5d4fefc45322aa6d8099cd4824bc2db3bfc9cc8e8d88c5",
+  "evidence_directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-remote-version-without-callback",
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8"
+}
