@@ -51,5 +51,16 @@
   },
   "cli_component_publication": {
     "status": "pending_original_automatic_build"
+  },
+  "qualified_descendant_delivery": {
+    "status": "qualified_native_scope_and_signed_descendant_delivery",
+    "published_source_commit": "b05b8012cc5615f7f5b818e9e478cd67cbfa9af4",
+    "signed_generation": 8461,
+    "composition": "All owning Git production, tool instructions, library/native fixture sources and managed recipe are byte-identical in the published descendant. The descendant separately adds typed parent capability forwarding in the remote-subagent path. No fresh Git test count or deployed SDK claim.",
+    "own_publication_claimed": false,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-brokered-mutations-delivered-descendant-verification.json",
+    "verification_sha256": "34d3dc2f7b620195822faf6ead23431d924080e2847849e7af5cfc9dc9bb1177"
   }
 }

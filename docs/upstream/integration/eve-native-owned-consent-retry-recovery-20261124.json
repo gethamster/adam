@@ -64,5 +64,12 @@
     "whole_gap_credit": 0,
     "own_publication_claimed": false,
     "original_build_status": "running_at_last_observation"
+  },
+  "original_build_observation": {
+    "state": "succeeded_r2_only_no_own_signed_point",
+    "observer_retired": true,
+    "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-owned-consent-retry-recovery/observer-retirement.json",
+    "manifest_sha256": "ffb2783abc86a2ad2f4221e9862d4c5f961520c1a42a0e05cc5d50e508482d83",
+    "remote_build_cancelled_or_retried": false
   }
 }
