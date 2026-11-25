@@ -171,7 +171,10 @@ pub(crate) fn withdrawals(
         .collect()
 }
 
-fn retained_request(state: &DeliveryState, id: &str) -> SessionResult<Option<NativeRelayRequest>> {
+pub(super) fn retained_request(
+    state: &DeliveryState,
+    id: &str,
+) -> SessionResult<Option<NativeRelayRequest>> {
     let mut found = None;
     for record in &state.records {
         let SessionJournalRecord::Publication(record) = record else {

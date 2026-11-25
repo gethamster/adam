@@ -424,10 +424,43 @@ The candidate copied-parent test exposes one false legacy authorized notice with
 zero provider completions before the caller check is fixed. The final complete
 owning suites and strict/consumer/format checks pass at unchanged deadlines.
 
-Current settlement after an actual partial nested question answer remains missing.
-Its stronger candidate test, executable and source are retained outside this
-sign-in qualification. Current response-result completion for that path remains
-open, along with broader producer families, remote/current-client interoperation,
-historical reconstruction and global retirement. This increment does not close
-the whole same-turn P1. Native fixtures and standalone CLI publication do not
-establish a live provider, OS-process restart or deployed SDK consumer or tenant.
+This sign-in packet preserves the stronger failed partial-question candidate,
+which is repaired by the following native acknowledgment increment. Broader
+producer families, remote/current-client interoperation, historical reconstruction
+and global retirement remain separate work. Native fixtures and standalone CLI
+publication do not establish a live provider, OS-process restart or deployed SDK
+consumer or tenant.
+
+## Native nested question acknowledgments
+
+An incoming nested question resolution is checked in the recorded workflow
+namespace before the legacy proxy may retire its request. Its original descriptor,
+recorded blocking body and complete input identity, live claimed local child and
+actual completed child `routeProxiedDeliver` acknowledgment must agree. Copied
+answer text, child identity, parent call and response request identity refuse
+before effects. Presentation events do not supply acknowledgment authority.
+
+Current interaction settlement also verifies the actual parent forwarding source
+and original receiving turn. Forwarding alone cannot settle the response receipt
+or publish a remaining-question pause. The child acknowledgment retires exactly
+its original interaction and response. A typed `Respond` carrying several answers
+waits for every submitted answer's acknowledgment before returning its open
+siblings; the last answer waits for actual parent completion. A legacy `Send`
+does not gain response-only completion. Callback, credential and execution
+principals stay with their original native owners.
+
+All648 complete affected cases pass, with two existing library probes ignored
+and zero filtered cases, plus strict owning lint, Adam/CLI compilation and format.
+Real worker/SQLite journeys cover direct and nested workflows, two sign-ins,
+partial typed answers, one response containing both answers, cancellation, held
+cold reopen and stable final reopen. A partial result returns only the second
+question; the final result is completed with no interactions, one original turn
+and receiving call, and one answered fact per question. Current facts exclude
+credentials and private callback data. Failed canonical, source-namespace and
+premature-result diagnostics remain preserved and excluded from the final count.
+
+This completes the native same-turn human-wait acceptance journey. Whole-gap
+closure awaits the original automatic component publication and fresh CLI
+verification; broader current-fact production and remote/retired-owner contracts
+retain their own open gaps. No SDK-consumer, System, tenant or Hamster deployment
+is included.

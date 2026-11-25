@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "source_commit": "66db137ff044604f4daff472d9f4e1ce8ebc3ff1",
+  "gap_keys": [
+    "same-turn-workflow-human-wait",
+    "persistent-session-turn-contract",
+    "v27-delivery-line-facts"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-nested-question-acks/qualification-receipt.json",
+  "worker_receipt_sha256": "165627d5da67bfc9e5025bd2c3df8a8f57f112c4f5b971dc36796fd6d1215067",
+  "artifact_manifest_sha256": "521f3c2126ad225ff92c2a92faa2cb9a5db602dc6c1249123e84b5eb5f5be99b",
+  "source_manifest_sha256": "4c81f765fbd97ab0f0a446cff35beb8b2c26a7719a80d52c13a0d25a68396bfe",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-nested-question-acks/source/source.patch",
+  "source_patch_sha256": "72b5a9a7546b5c3e6fc5068ad8b70ddfd42cc26088f8c4b30e0dad30ff3a9949",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-question-acks-verification.json",
+  "root_verification_sha256": "6c0b303c8587b4b1d6c3d2d0b4ec4ad527f773c51c330286d9aee1c35049a626",
+  "acceptance_and_limits": [
+    "Scoped native same-turn question acknowledgment increment. Canonical production with only native fixture changes reproduces the missing current settlement after an actual nested answer. The original question descriptor, recorded blocking workflow body and full input identity, live claimed local child and exact child native routeProxiedDeliver acknowledgment must all match. Public resolved cards do not confer acknowledgment, callback, credential or execution authority.",
+    "Incoming authorization sources are compared in the same recorded workflow namespace as original admissions. The guard refuses copied answer text, child identity, parent call and request identity before the legacy proxy can retire a live question. Current settlement additionally verifies the actual completed parent forwarding source, original receiving turn and open interaction. Native child source verification retains existing full origin, authenticated response, request and completion checks.",
+    "Forwarding remains transport evidence and cannot settle a response receipt or publish a remaining-question pause. Verified child acknowledgment settles exactly its original current interaction and response. Typed Respond receipts wait for all answers carried by that native receipt before returning the remaining open siblings. The last answer waits for actual parent completion. Legacy Send does not acquire premature response-only settlement.",
+    "648 distinct final passing cases across complete affected Session library, Subagents native children, nested delegation, workflow body/run, cancellation and turn/coordination/workflow owner suites. Two existing library probes ignored and excluded; zero filtered. Worker/SQLite fixtures exercise direct and actual nested workflows, two deterministic provider sign-ins, partial typed answers and a combined two-answer Respond, held and final cold reopen, exact cancellation and copied notices. Partial result returns only the remaining question; final result is Completed without interactions, with one original turn and receiving call and exactly one answered fact per question. Existing forged-sign-in and private data exclusion controls remain passing.",
+    "The first acknowledgment-only candidate passed the legacy response journey. Typed controls exposed a raw-versus-parent namespace refusal, then a receipt that settled on forwarding and still returned the answered question. Both failures and exact images remain retained and unqualified. Earlier focused passes and initial strict collapsible-if failure are excluded from final counts. All final gates compile identical production and test bytes; only documentation follows. Strict owning lint, facade/CLI compilation, format/diff and frozen review digest pass. All images are gzip byte-verified before raw retirement and bounded external packet references are verified.",
+    "One bounded44GiB shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, product model/provider, service or release configuration change. Broader current fact producers, remote interoperability, historical owner reconstruction, active-parent-notification cold recovery, global retirement, live external provider and OS restart remain separate unqualified work. Native tests and a standalone CLI archive do not establish a deployed SDK consumer. Endpoint remains canonical main, original automatic component publication and fresh Linux CLI; no manual build retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain168 whole closures and15 P1 until the same-turn acceptance and original publication are qualified."
+  ],
+  "external_evidence": [
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-nested-question-development-images-1",
+      "manifest_sha256": "0be7dca8360ec59c93d3daa1dc1bc04b8d4fc6914dbf5cb3e8b69e1f7a3e9ceb",
+      "files": 6,
+      "bytes": 235894426
+    },
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-nested-question-final-images-1",
+      "manifest_sha256": "a89c06be6c56d35aa94c3fcabc81015830f0067bc305fa907099427231a4143e",
+      "files": 3,
+      "bytes": 116462647
+    },
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-nested-question-final-images-2",
+      "manifest_sha256": "a9bbf80d01c15dd7bcbd03eebfdc2b06f265cf1b2bffec1fd85e37043f04a20f",
+      "files": 5,
+      "bytes": 121115746
+    },
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-nested-question-focused-images-1",
+      "manifest_sha256": "c9658514a7e378acd1d642caa331e3e87500a8a3658aff7fd9ef59436724f2da",
+      "files": 3,
+      "bytes": 118063406
+    }
+  ],
+  "composed_evidence": [],
+  "runtime_source_composition": {
+    "tested_runtime_source": "d7bc7964607d7150778a18ff3c62b1cffc3e7be2",
+    "final_source": "66db137ff044604f4daff472d9f4e1ce8ebc3ff1",
+    "only_changed_paths": [
+      "docs/PARITY.md",
+      "docs/upstream/current-history.md"
+    ],
+    "production_and_test_bytes_identical": true
+  },
+  "aggregate_owning_suite_qualified": true,
+  "filtered_cases": 0,
+  "unresolved": [
+    "broader native producer families and current clients/remote",
+    "historical owner reconstruction and global retirement",
+    "active-parent-notification cold recovery",
+    "live provider, OS restart and deployed SDK",
+    "original automatic component publication for this increment"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Scoped native same-turn question acknowledgment increment. Canonical production with only native fixture changes reproduces the missing current settlement after an actual nested answer. The original question descriptor, recorded blocking workflow body and full input identity, live claimed local child and exact child native routeProxiedDeliver acknowledgment must all match. Public resolved cards do not confer acknowledgment, callback, credential or execution authority. Incoming authorization sources are compared in the same recorded workflow namespace as original admissions. The guard refuses copied answer text, child identity, parent call and request identity before the legacy proxy can retire a live question. Current settlement additionally verifies the actual completed parent forwarding source, original receiving turn and open interaction. Native child source verification retains existing full origin, authenticated response, request and completion checks. Forwarding remains transport evidence and cannot settle a response receipt or publish a remaining-question pause. Verified child acknowledgment settles exactly its original current interaction and response. Typed Respond receipts wait for all answers carried by that native receipt before returning the remaining open siblings. The last answer waits for actual parent completion. Legacy Send does not acquire premature response-only settlement. 648 distinct final passing cases across complete affected Session library, Subagents native children, nested delegation, workflow body/run, cancellation and turn/coordination/workflow owner suites. Two existing library probes ignored and excluded; zero filtered. Worker/SQLite fixtures exercise direct and actual nested workflows, two deterministic provider sign-ins, partial typed answers and a combined two-answer Respond, held and final cold reopen, exact cancellation and copied notices. Partial result returns only the remaining question; final result is Completed without interactions, with one original turn and receiving call and exactly one answered fact per question. Existing forged-sign-in and private data exclusion controls remain passing. The first acknowledgment-only candidate passed the legacy response journey. Typed controls exposed a raw-versus-parent namespace refusal, then a receipt that settled on forwarding and still returned the answered question. Both failures and exact images remain retained and unqualified. Earlier focused passes and initial strict collapsible-if failure are excluded from final counts. All final gates compile identical production and test bytes; only documentation follows. Strict owning lint, facade/CLI compilation, format/diff and frozen review digest pass. All images are gzip byte-verified before raw retirement and bounded external packet references are verified. One bounded44GiB shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, product model/provider, service or release configuration change. Broader current fact producers, remote interoperability, historical owner reconstruction, active-parent-notification cold recovery, global retirement, live external provider and OS restart remain separate unqualified work. Native tests and a standalone CLI archive do not establish a deployed SDK consumer. Endpoint remains canonical main, original automatic component publication and fresh Linux CLI; no manual build retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain168 whole closures and15 P1 until the same-turn acceptance and original publication are qualified.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

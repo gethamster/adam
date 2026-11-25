@@ -113,6 +113,7 @@ impl StepChildSessionRuntime {
         let inner = Arc::clone(&self.inner);
         let op = Arc::new(op);
         let original_input = input.clone();
+        let parent_snapshot = original.clone();
         let recorded = self.ctx.step(name, input, move |step, _input| {
             let (inner, op, original) = (inner.clone(), op.clone(), original.clone());
             async move {
@@ -161,6 +162,13 @@ impl StepChildSessionRuntime {
                 .await?;
         }
         if modern && name == "runProxySubagentEvent" && recorded.get("ok").is_some() {
+            crate::session::nested_question_answers::publish(
+                &self.ctx,
+                &parent_snapshot,
+                &original_input,
+                &recorded,
+            )
+            .await?;
             crate::session::workflow_authorizations::publish(&self.ctx, &original_input, &recorded)
                 .await?;
         }

@@ -2271,13 +2271,17 @@ pub(crate) async fn verify_relay_source(
     source: &adam_workflow::store::SessionCompletedSource,
     expected_names: &[&str],
 ) -> SessionResult<Vec<adam_workflow::Event>> {
-    let native = step
-        .engine
-        .store()
-        .get_step(&step.run_id, &source.step_id)
-        .await?;
-    let events =
-        adam_workflow::store::load_all_events(step.engine.store().as_ref(), &step.run_id).await?;
+    verify_relay_source_for_run(step.engine.store(), &step.run_id, source, expected_names).await
+}
+
+pub(crate) async fn verify_relay_source_for_run(
+    store: &adam_workflow::SharedStore,
+    run_id: &str,
+    source: &adam_workflow::store::SessionCompletedSource,
+    expected_names: &[&str],
+) -> SessionResult<Vec<adam_workflow::Event>> {
+    let native = store.get_step(run_id, &source.step_id).await?;
+    let events = adam_workflow::store::load_all_events(store.as_ref(), run_id).await?;
     if !expected_names.contains(&native.step_name.as_str())
         || source
             .output
@@ -2287,7 +2291,7 @@ pub(crate) async fn verify_relay_source(
     {
         return Err(invalid());
     }
-    verify_completed(&step.run_id, source, &[native], &events)?;
+    verify_completed(run_id, source, &[native], &events)?;
     Ok(events)
 }
 

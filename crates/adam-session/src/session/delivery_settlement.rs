@@ -1192,8 +1192,21 @@ pub(crate) async fn verified_relay_routing(
     step: &adam_workflow::StepCtx,
     source: &SessionCompletedSource,
 ) -> SessionResult<Option<crate::child_session_runtime::NativeRelayRouting>> {
-    let events =
-        super::delivery_state::verify_relay_source(step, source, &["routeProxiedDeliver"]).await?;
+    verified_relay_routing_for_run(step.engine.store(), &step.run_id, source).await
+}
+
+pub(crate) async fn verified_relay_routing_for_run(
+    store: &adam_workflow::SharedStore,
+    run_id: &str,
+    source: &SessionCompletedSource,
+) -> SessionResult<Option<crate::child_session_runtime::NativeRelayRouting>> {
+    let events = super::delivery_state::verify_relay_source_for_run(
+        store,
+        run_id,
+        source,
+        &["routeProxiedDeliver"],
+    )
+    .await?;
     let mut routing: crate::child_session_runtime::NativeRelayRouting = serde_json::from_value(
         source
             .output
@@ -1201,15 +1214,15 @@ pub(crate) async fn verified_relay_routing(
             .cloned()
             .ok_or_else(invalid)?,
     )?;
-    if routing.session_id != step.run_id || routing.inherited_auth.len() > 1 {
+    if routing.session_id != run_id || routing.inherited_auth.len() > 1 {
         return Err(invalid());
     }
-    let native_steps = step.engine.store().list_steps(&step.run_id).await?;
+    let native_steps = store.list_steps(run_id).await?;
     // This is the original completed publication's parent, not an equal child turn counter
     // or whichever turn happens to be live when a standing prompt is answered.
     for answer in &routing.answers {
         let Some(original) = super::delivery_state::native_relay_parent(
-            &step.run_id,
+            run_id,
             &answer.request,
             &native_steps,
             &events,
@@ -1225,12 +1238,8 @@ pub(crate) async fn verified_relay_routing(
     }
     let mut remaining = Vec::new();
     for request in &routing.remaining {
-        let original = super::delivery_state::native_relay_parent(
-            &step.run_id,
-            request,
-            &native_steps,
-            &events,
-        )?;
+        let original =
+            super::delivery_state::native_relay_parent(run_id, request, &native_steps, &events)?;
         if request.request.kind == adam_protocol::InputRequestKind::Question
             && !routing.parent_turn_id.is_empty()
             && original.as_ref() == Some(&routing.parent_turn_id)
@@ -1263,7 +1272,7 @@ pub(crate) async fn verified_relay_routing(
                 .find(|event| event.event_id == source.receipt().receipt_id)
                 .ok_or_else(invalid)?;
             source.validate_native_response(
-                &step.run_id,
+                run_id,
                 event,
                 routing.inherited_auth.first(),
                 &answer.request.request,
@@ -1420,8 +1429,16 @@ pub(crate) async fn publish_relay_answer_facts(
             }
         }
     }
-    let waiting =
-        live && !routing.remaining.is_empty() && !routing.has_parent_work && !routing.cancelled;
+    // Forwarding proves transport only. The actual child acknowledgment owns response
+    // settlement and the resulting pause, including the remaining open interactions.
+    let forwarded = routing.answers.iter().any(|answer| {
+        answer.disposition == crate::child_session_runtime::NativeRelayAnswerDisposition::Forwarded
+    });
+    let waiting = live
+        && !forwarded
+        && !routing.remaining.is_empty()
+        && !routing.has_parent_work
+        && !routing.cancelled;
     if waiting {
         let owner = owner.as_ref().ok_or_else(invalid)?;
         let mut awaiting = Vec::new();
@@ -1439,7 +1456,8 @@ pub(crate) async fn publish_relay_answer_facts(
             Some(owner),
         )?);
     }
-    if !routing.has_parent_work
+    if !forwarded
+        && !routing.has_parent_work
         && !routing.cancelled
         && (waiting || routing.parent_turn_id.is_empty())
     {

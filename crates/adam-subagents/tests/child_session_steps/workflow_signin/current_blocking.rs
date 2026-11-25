@@ -54,21 +54,25 @@ async fn wait_interaction(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_workflow_signins_publish_current_attempts_and_preserve_their_turn_across_reopen()
 {
-    scenario(false, false).await;
+    scenario(false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_blocking_signin_withdraws_only_its_original_owned_attempt() {
-    scenario(true, false).await;
+    scenario(true, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_workflow_signins_publish_current_attempts_and_preserve_parent_ownership() {
-    scenario(false, true).await;
+    scenario(false, true, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_nested_signin_withdraws_its_original_parent_attempt() {
-    scenario(true, true).await;
+    scenario(true, true, false).await;
 }
-async fn scenario(cancel: bool, nested: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_question_response_with_both_answers_waits_for_actual_completion() {
+    scenario(false, true, true).await;
+}
+async fn scenario(cancel: bool, nested: bool, together: bool) {
     let _serial = SERIAL.lock().await;
     let adapter = channel();
     reset_provider();
@@ -376,7 +380,7 @@ async fn scenario(cancel: bool, nested: bool) {
     .await;
     let a = question(&asking, "Workflow first question");
     let b = question(&asking, "Workflow second question");
-    if nested {
+    {
         wait_open(&runtime, &id, &json!(a))
             .await
             .expect("nested first question has no current introduction");
@@ -398,14 +402,51 @@ async fn scenario(cancel: bool, nested: bool) {
                 .any(|f| f["type"] == "turn.settled")
         );
     }
-    answer(&runtime, &id, &a, "first answer").await;
-    let partial = wait_events(&runtime, &id, |all| {
-        all.iter().any(|e| e["type"] == "input.resolved")
-    })
-    .await;
-    assert!(!partial.iter().any(|e| e["type"] == "turn.completed"));
-    assert_eq!(count.load(Ordering::SeqCst), if nested { 2 } else { 1 });
-    answer(&runtime, &id, &b, "second answer").await;
+    if nested {
+        controls::refuse_copied_question_answers(&engine, &runtime, &id, &a, &b).await;
+    }
+    let final_response = if together {
+        controls::current_answers(
+            &runtime,
+            &id,
+            &[(&a, "first answer"), (&b, "second answer")],
+        )
+        .await
+    } else {
+        let first_response = controls::current_answer(&runtime, &id, &a, "first answer").await;
+        let partial = wait_events(&runtime, &id, |all| {
+            all.iter().any(|e| e["type"] == "input.resolved")
+        })
+        .await;
+        assert!(!partial.iter().any(|e| e["type"] == "turn.completed"));
+        assert_eq!(count.load(Ordering::SeqCst), if nested { 2 } else { 1 });
+        let current = wait_interaction(&runtime, &id, &json!(a), "interaction.settled").await;
+        if current.is_err() {
+            controls::dump_question_sources(&engine, &runtime).await;
+        }
+        let current = current.expect("actual answer has no current settlement");
+        assert!(!facts(&current).iter().any(|f| {
+            f["type"] == "interaction.settled" && f["data"]["interactionId"] == b
+                || f["type"] == "turn.settled"
+        }));
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            first_response.result::<JsonValue>(Default::default()),
+        )
+        .await
+        .expect("partial response did not settle")
+        .unwrap();
+        assert_eq!(result.status, adam_protocol::RequestStatus::AwaitingInput);
+        assert_eq!(
+            result
+                .interactions
+                .iter()
+                .map(|i| i.interaction_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![b.as_str()]
+        );
+        controls::current_answer(&runtime, &id, &b, "second answer").await
+    };
     wait_events(&runtime, &id, |all| {
         all.iter().any(|e| e["type"] == "turn.completed")
     })
@@ -421,6 +462,18 @@ async fn scenario(cancel: bool, nested: bool) {
     })
     .await
     .unwrap();
+    {
+        let response = final_response;
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            response.result::<JsonValue>(Default::default()),
+        )
+        .await
+        .expect("final nested response did not finish")
+        .unwrap();
+        assert_eq!(result.status, adam_protocol::RequestStatus::Completed);
+        assert!(result.interactions.is_empty());
+    }
     assert_eq!(
         facts(&final_lines)
             .iter()
@@ -462,6 +515,17 @@ async fn scenario(cancel: bool, nested: bool) {
             1
         );
     }
+    for question in [&a, &b] {
+        assert_eq!(
+            facts(&final_lines)
+                .iter()
+                .filter(|f| f["type"] == "interaction.settled"
+                    && f["data"]["interactionId"] == *question
+                    && f["data"]["outcome"] == "answered")
+                .count(),
+            1
+        );
+    }
     assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 2);
     assert_eq!(count.load(Ordering::SeqCst), if nested { 4 } else { 2 });
     let public = serde_json::to_string(&final_lines).unwrap();
@@ -481,295 +545,6 @@ async fn scenario(cancel: bool, nested: bool) {
     assert_eq!(lines(&runtime, &id).await, final_lines);
 }
 
-async fn refuse_copied_reports(
-    engine: &Arc<Engine>,
-    runtime: &Arc<SessionRuntime>,
-    id: &str,
-    call: &JsonValue,
-    required: &JsonValue,
-    nested: bool,
-) {
-    let runs = engine
-        .store()
-        .list_runs(adam_workflow::ListRunsParams {
-            limit: 100,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let run = runs
-        .data
-        .iter()
-        .find(|r| {
-            r.input["callId"] == *call
-                && r.input["taskId"].is_null()
-                && r.input["session"]["id"] == id
-        })
-        .unwrap();
-    let input: adam_session::tools::workflow::WorkflowToolRunInput =
-        serde_json::from_value(run.input.clone()).unwrap();
-    let from = adam_session::tools::workflow::body::create_workflow_body_ref(&input, &run.run_id);
-    let base = if nested {
-        engine
-            .store()
-            .list_steps(id)
-            .await
-            .unwrap()
-            .iter()
-            .find(|s| {
-                s.step_name == "admitNativeNestedWorkflowAuthorization"
-                    && s.output.as_ref().is_some_and(|o| o["kind"] == "admitted")
-            })
-            .unwrap()
-            .output
-            .as_ref()
-            .unwrap()["hookPayload"]
-            .clone()
-    } else {
-        json!({"callId":from.call_id,"childSessionId":run.run_id,"subagentName":from.tool_name})
-    };
-    let mut invented = required.clone();
-    invented["attemptId"] = json!("copied-blocking-signin");
-    invented["description"] = json!("COPIED OPENING");
-    let complete = json!({"name":required["name"],"attemptId":required["attemptId"],"turnId":from.turn_id,"sequence":from.sequence,"stepIndex":from.step_index,"outcome":"authorized"});
-    let mut missing = complete.clone();
-    missing.as_object_mut().unwrap().remove("attemptId");
-    let mut wrong = complete.clone();
-    wrong["turnId"] = json!("copied-turn");
-    let mut reports = Vec::new();
-    for (kind, data) in [
-        ("authorization.required", invented),
-        ("authorization.completed", complete.clone()),
-        ("authorization.completed", missing),
-        ("authorization.completed", wrong),
-    ] {
-        let mut event = base.clone();
-        event["event"] = json!({"type":kind,"data":data});
-        reports.push((event, from.clone()));
-    }
-    if nested {
-        let mut child = base.clone();
-        child["childSessionId"] = json!("copied-child-session");
-        reports.push((child, from.clone()));
-        let mut name = base.clone();
-        name["subagentName"] = json!("copied-child-name");
-        reports.push((name, from.clone()));
-        let mut parent_run = from.clone();
-        parent_run.run_id = "copied-parent-run".into();
-        reports.push((base.clone(), parent_run));
-        let mut parent_call = from.clone();
-        parent_call.call_id = "copied-parent-call".into();
-        let mut outcome = base.clone();
-        outcome["event"] = json!({"type":"authorization.completed","data":complete});
-        reports.push((outcome, parent_call));
-    }
-    let refusal_count = reports.len();
-    for (event, from) in reports {
-        let event = serde_json::from_value(event).unwrap();
-        let message = adam_protocol::WorkflowToolRunMessage::Request(
-            adam_protocol::WorkflowToolRunRequestMessage {
-                from,
-                input_source: None,
-                request_owner: None,
-                request_coordinates: None,
-                reply_to: "copied-private-ack".into(),
-                request: adam_protocol::WorkflowToolRequest::Authorization { event },
-            },
-        );
-        engine
-            .resume_hook(&input.owner.inbox, serde_json::to_value(message).unwrap())
-            .await
-            .unwrap();
-    }
-    let refused = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if engine
-                .store()
-                .list_steps(id)
-                .await
-                .unwrap()
-                .iter()
-                .filter(|s| {
-                    s.step_name
-                        == if nested {
-                            "admitNativeNestedWorkflowAuthorization"
-                        } else {
-                            "admitNativeWorkflowAuthorization"
-                        }
-                        && s.status == adam_workflow::StepStatus::Completed
-                        && s.output.as_ref().is_some_and(|o| o["kind"] == "refused")
-                })
-                .count()
-                >= refusal_count
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    let notices = events(runtime, id).await;
-    assert!(
-        refused.is_ok(),
-        "copied child coordinates or parent identity bypassed native admission; required={}, completed={}",
-        notices
-            .iter()
-            .filter(|e| e["type"] == "authorization.required")
-            .count(),
-        notices
-            .iter()
-            .filter(|e| e["type"] == "authorization.completed")
-            .count()
-    );
-    let current = lines(runtime, id).await;
-    assert_eq!(
-        facts(&current)
-            .iter()
-            .filter(|f| f["type"] == "interaction.opened")
-            .count(),
-        1
-    );
-    assert!(
-        !facts(&current)
-            .iter()
-            .any(|f| f["type"] == "interaction.settled" || f["type"] == "turn.settled")
-    );
-    let legacy = events(runtime, id).await;
-    assert_eq!(
-        legacy
-            .iter()
-            .filter(|e| e["type"] == "authorization.required")
-            .count(),
-        1
-    );
-    assert!(
-        !legacy
-            .iter()
-            .any(|e| e["type"] == "authorization.completed")
-    );
-    assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 0);
-}
-
-fn signin_source_summary(value: &JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Object(object) => JsonValue::Object(
-            object
-                .iter()
-                .filter(|(key, _)| {
-                    matches!(
-                        key.as_str(),
-                        "type"
-                            | "callId"
-                            | "childSessionId"
-                            | "subagentName"
-                            | "turnId"
-                            | "sequence"
-                            | "stepIndex"
-                            | "attemptId"
-                            | "name"
-                            | "from"
-                            | "execution"
-                            | "taskId"
-                            | "runId"
-                            | "kind"
-                            | "request"
-                            | "inputSource"
-                            | "requestOwner"
-                            | "requestCoordinates"
-                            | "event"
-                            | "hookPayload"
-                            | "toolName"
-                            | "sessionId"
-                            | "parentSessionId"
-                            | "caller"
-                            | "ok"
-                            | "owner"
-                            | "ownerId"
-                            | "parentTurnId"
-                            | "agentId"
-                            | "turnCaller"
-                    )
-                })
-                .map(|(key, value)| (key.clone(), signin_source_summary(value)))
-                .collect(),
-        ),
-        JsonValue::Array(values) => {
-            JsonValue::Array(values.iter().take(32).map(signin_source_summary).collect())
-        }
-        other => other.clone(),
-    }
-}
-
-async fn refuse_retired_nested_report(
-    engine: &Arc<Engine>,
-    runtime: &Arc<SessionRuntime>,
-    id: &str,
-    attempt: &JsonValue,
-) {
-    let steps = engine.store().list_steps(id).await.unwrap();
-    let refused = |s: &&adam_workflow::Step| {
-        s.step_name == "admitNativeNestedWorkflowAuthorization"
-            && s.output.as_ref().is_some_and(|o| o["kind"] == "refused")
-    };
-    let count = steps.iter().filter(refused).count();
-    let source = steps
-        .iter()
-        .find(|s| {
-            s.step_name == "admitNativeNestedWorkflowAuthorization"
-                && s.output.as_ref().is_some_and(|o| {
-                    o["kind"] == "admitted"
-                        && o["hookPayload"]["event"]["type"] == "authorization.required"
-                })
-        })
-        .unwrap();
-    let mut report: adam_protocol::WorkflowToolRunRequestMessage =
-        serde_json::from_value(source.input["message"].clone()).unwrap();
-    report.reply_to = "copied-retired-ack".into();
-    let run = engine.store().get_run(&report.from.run_id).await.unwrap();
-    let input: adam_session::tools::workflow::WorkflowToolRunInput =
-        serde_json::from_value(run.input).unwrap();
-    engine
-        .resume_hook(
-            &input.owner.inbox,
-            serde_json::to_value(adam_protocol::WorkflowToolRunMessage::Request(report)).unwrap(),
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if engine
-                .store()
-                .list_steps(id)
-                .await
-                .unwrap()
-                .iter()
-                .filter(refused)
-                .count()
-                > count
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let snapshot = lines(runtime, id).await;
-    let current = facts(&snapshot);
-    assert_eq!(
-        current
-            .iter()
-            .filter(|f| f["type"] == "interaction.opened" && f["data"]["interactionId"] == *attempt)
-            .count(),
-        1
-    );
-    assert_eq!(current.iter().filter(|f|f["type"]=="interaction.settled" && f["data"]["interactionId"]==*attempt).count(),1);
-    assert_eq!(
-        events(runtime, id)
-            .await
-            .iter()
-            .filter(|e| e["type"] == "authorization.required" && e["data"]["attemptId"] == *attempt)
-            .count(),
-        1
-    );
-}
+#[path = "current_blocking/controls.rs"]
+mod controls;
+use controls::{refuse_copied_reports, refuse_retired_nested_report, signin_source_summary};

@@ -805,6 +805,16 @@ async fn handle_workflow_tool_run_request(
         }
         WorkflowToolRequest::Authorization { event } => {
             if crate::session::delivery_publication::enabled(cursor.serialized_context()) {
+                if !crate::session::nested_question_answers::admit(
+                    ctx,
+                    cursor.session_state(),
+                    message,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+
                 let nested = crate::session::nested_workflow_authorizations::admit(
                     ctx,
                     cursor.session_state(),
