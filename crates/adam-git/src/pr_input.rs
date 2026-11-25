@@ -1,31 +1,33 @@
-//! Explicit pull-request commands never discover repositories, read files, or push branches.
+//! Explicit issue and pull-request commands never discover repositories or read local files.
 use adam_definitions::BoxError;
 use std::collections::BTreeMap;
 
-pub(crate) struct PullRequestCommand {
+pub(crate) struct RepositoryCommand {
     pub argv: Vec<String>,
     pub repository: String,
     pub creates: bool,
 }
 
-pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> {
+pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
     let action = argv.get(2).map(String::as_str).unwrap_or_default();
+    let resource = argv.get(1).map(String::as_str).unwrap_or_default();
+    let pull_request = resource == "pr";
     if argv.len() < 3
         || argv[0] != "gh"
-        || argv[1] != "pr"
+        || !matches!(resource, "pr" | "issue")
         || !matches!(action, "list" | "view" | "create")
     {
-        return Err("Supported pull-request commands are gh pr list, view, and create.".into());
+        return Err("Supported issue and pull-request commands are list, view, and create.".into());
     }
     let mut index = 3;
     let number = if action == "view" {
         let number = argv
             .get(index)
-            .ok_or("PR view requires a positive numeric pull-request number.")?;
+            .ok_or("View requires a positive numeric issue or pull-request number.")?;
         if number.parse::<u64>().ok().filter(|n| *n > 0).is_none()
             || !number.bytes().all(|b| b.is_ascii_digit())
         {
-            return Err("PR view requires a positive numeric pull-request number.".into());
+            return Err("View requires a positive numeric issue or pull-request number.".into());
         }
         index += 1;
         Some(number.clone())
@@ -40,7 +42,7 @@ pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> 
             .map_or((argv[index].as_str(), None), |(flag, value)| {
                 (flag, Some(value))
             });
-        if action == "create" && flag == "--draft" && inline.is_none() && !draft {
+        if pull_request && action == "create" && flag == "--draft" && inline.is_none() && !draft {
             draft = true;
             index += 1;
             continue;
@@ -49,11 +51,14 @@ pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> 
             || match action {
                 "list" => matches!(flag, "--json" | "--limit" | "--state"),
                 "view" => flag == "--json",
-                "create" => matches!(flag, "--head" | "--base" | "--title" | "--body"),
+                "create" => {
+                    matches!(flag, "--title" | "--body")
+                        || (pull_request && matches!(flag, "--head" | "--base"))
+                }
                 _ => false,
             };
         if !allowed {
-            return Err("Unsupported pull-request option; repository discovery, files, editors, templates, host overrides, and automatic push/fork are disabled.".into());
+            return Err("Unsupported repository command option; discovery, files, editors, templates, host overrides, and automatic push/fork are disabled.".into());
         }
         let value = if let Some(value) = inline {
             value
@@ -61,25 +66,25 @@ pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> 
             index += 1;
             argv.get(index)
                 .map(String::as_str)
-                .ok_or("Pull-request option requires a value.")?
+                .ok_or("Repository command option requires a value.")?
         };
         if values.insert(flag.to_owned(), value.to_owned()).is_some() {
-            return Err("Repeated pull-request options are not supported.".into());
+            return Err("Repeated repository command options are not supported.".into());
         }
         index += 1;
     }
     let repository = values
         .get("--repo")
-        .ok_or("Pull-request commands require explicit --repo owner/name.")?;
+        .ok_or("Repository commands require explicit --repo owner/name.")?;
     let target = crate::declared_target(Some(repository))?;
     if target.repository.as_deref() != Some(repository.as_str()) {
         return Err(
-            "Pull-request --repo requires exact owner/name without a host, URL, or .git suffix."
+            "Repository command --repo requires exact owner/name without a host, URL, or .git suffix."
                 .into(),
         );
     }
     if action == "create" {
-        for flag in ["--head", "--base"] {
+        for flag in ["--head", "--base"].into_iter().filter(|_| pull_request) {
             if !values
                 .get(flag)
                 .is_some_and(|value| crate::signed_commit::valid_ref(value))
@@ -97,27 +102,18 @@ pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> 
                         .chars()
                         .any(|c| c.is_control() && c != '\n' && c != '\t')
             }) {
-                return Err("PR create requires explicit nonempty --title and --body text.".into());
+                return Err("Create requires explicit nonempty --title and --body text.".into());
             }
         }
     } else {
         let fields = values
             .get("--json")
-            .ok_or("PR list and view require explicit --json fields.")?;
+            .ok_or("List and view require explicit --json fields.")?;
         if fields.split(',').any(|field| {
-            !matches!(
-                field,
-                "number"
-                    | "title"
-                    | "url"
-                    | "state"
-                    | "isDraft"
-                    | "baseRefName"
-                    | "headRefName"
-                    | "body"
-            )
+            !matches!(field, "number" | "title" | "url" | "state" | "body")
+                && !(pull_request && matches!(field, "isDraft" | "baseRefName" | "headRefName"))
         }) {
-            return Err("Unsupported PR JSON field; use number,title,url,state,isDraft,baseRefName,headRefName,body.".into());
+            return Err("Unsupported JSON field; use number,title,url,state,body; PR commands also allow isDraft,baseRefName,headRefName.".into());
         }
         if values.get("--limit").is_some_and(|limit| {
             limit
@@ -126,17 +122,17 @@ pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> 
                 .filter(|n| (1..=100).contains(n))
                 .is_none()
         }) {
-            return Err("PR list limit must be between 1 and 100.".into());
+            return Err("List limit must be between 1 and 100.".into());
         }
-        if values
-            .get("--state")
-            .is_some_and(|state| !matches!(state.as_str(), "open" | "closed" | "merged" | "all"))
-        {
-            return Err("Unsupported PR list state.".into());
+        if values.get("--state").is_some_and(|state| {
+            !(matches!(state.as_str(), "open" | "closed" | "all")
+                || (pull_request && state == "merged"))
+        }) {
+            return Err("Unsupported list state.".into());
         }
     }
     let repository = repository.clone();
-    let mut argv = vec!["gh".into(), "pr".into(), action.into()];
+    let mut argv = vec!["gh".into(), resource.into(), action.into()];
     argv.extend(number);
     // Inline values prevent title/body text beginning with '-' from becoming options.
     argv.extend(
@@ -147,7 +143,7 @@ pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> 
     if draft {
         argv.push("--draft".into());
     }
-    Ok(PullRequestCommand {
+    Ok(RepositoryCommand {
         argv,
         repository,
         creates: action == "create",
@@ -157,7 +153,7 @@ pub(crate) fn validate(argv: &[String]) -> Result<PullRequestCommand, BoxError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn check(command: &str) -> Result<PullRequestCommand, BoxError> {
+    fn check(command: &str) -> Result<RepositoryCommand, BoxError> {
         validate(&crate::parse_command(command)?)
     }
     #[test]
@@ -173,6 +169,43 @@ mod tests {
         }
         assert!(
             check("gh pr create --repo acme/widgets --head feature --base main --title t --body b")
+                .unwrap()
+                .creates
+        );
+    }
+    #[test]
+    fn explicit_issue_commands_keep_resource_specific_options_and_literal_text() {
+        for command in [
+            "gh issue list --repo acme/widgets --json number,title --state all --limit 100",
+            "gh issue view 12 --repo=acme/widgets --json=number,url,body",
+            "gh issue create --repo acme/widgets --title '-title' --body 'Body\nparagraph'",
+        ] {
+            let command = check(command).unwrap();
+            assert_eq!(command.argv[1], "issue");
+            assert_eq!(command.repository, "acme/widgets");
+            assert!(command.argv.contains(&"--repo=acme/widgets".into()));
+        }
+        for command in [
+            "gh issue list --json number",
+            "gh issue list --repo acme/widgets --json number --limit 101",
+            "gh issue list --repo acme/widgets --json number --state merged",
+            "gh issue list --repo acme/widgets --json isDraft",
+            "gh issue view https://github.com/other/repo/issues/1 --repo acme/widgets --json number",
+            "gh issue view 0 --repo acme/widgets --json number",
+            "gh issue create --repo acme/widgets --title t --body-file /proc/self/environ",
+            "gh issue create --repo acme/widgets --title t --body b --template bug",
+            "gh issue create --repo acme/widgets --title t --body b --draft",
+            "gh issue create --repo acme/widgets --title t --body b --head feature",
+            "gh issue create --repo acme/widgets --title t --body b --web",
+            "gh issue create --repo acme/widgets --title t",
+            "gh issue list --repo other.example/acme/widgets --json number",
+            "gh issue list --repo acme/widgets --repo acme/other --json number",
+            "gh issue list --repo acme/widgets --json number --jq .",
+        ] {
+            assert!(check(command).is_err(), "{command}");
+        }
+        assert!(
+            check("gh issue create --repo acme/widgets --title t --body b")
                 .unwrap()
                 .creates
         );

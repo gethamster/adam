@@ -8,13 +8,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-pub(crate) struct PullRequestDispatch {
+pub(crate) struct RepositoryCreateDispatch {
     handle: Arc<dyn SandboxCredentialCommandSession>,
     path: String,
     requested: AtomicBool,
 }
 
-impl PullRequestDispatch {
+impl RepositoryCreateDispatch {
     pub fn new(
         handle: Arc<dyn SandboxCredentialCommandSession>,
         session: &str,
@@ -23,7 +23,9 @@ impl PullRequestDispatch {
     ) -> Result<Self, BoxError> {
         fn coordinate(value: &str) -> Result<String, BoxError> {
             if value.is_empty() || value.len() > 120 {
-                return Err("Pull-request invocation identity exceeds its supported bound.".into());
+                return Err(
+                    "GitHub create invocation identity exceeds its supported bound.".into(),
+                );
             }
             Ok(value
                 .as_bytes()
@@ -72,10 +74,10 @@ impl PullRequestDispatch {
             })
             .await
             .map_err(
-                |_| "Could not confirm the private PR dispatch record; no new request was started.",
+                |_| "Could not confirm the private GitHub create dispatch record; no new request was started.",
             )?;
         if result.exit_code != 0 {
-            return Err("This PR create call may already have started. Inspect remote state before making a new call; its original dispatch will not repeat.".into());
+            return Err("This GitHub create call may already have started. Inspect remote state before making a new call; its original dispatch will not repeat.".into());
         }
         Ok(())
     }

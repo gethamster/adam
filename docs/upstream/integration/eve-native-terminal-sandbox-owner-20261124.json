@@ -42,7 +42,6 @@
     "production_and_test_bytes_identical": true
   },
   "unresolved": [
-    "original automatic component publication",
     "remaining terminal lifecycle and stable-upsert P1 acceptance"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -51,6 +50,33 @@
     "runtime_sdk_deployed": false
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "76891389ea28e24fc84920296caa9684486b8470",
+    "original_build_id": "0502d1c928599deeed81ff911bcdc27862d30b6b07478d775417bbedd88b281a",
+    "signed_generation": 8455,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/76891389ea28e24fc84920296caa9684486b8470/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-25T07:13:55+00:00",
+      "queued": "2026-11-25T07:14:00+00:00",
+      "started": "2026-11-25T07:17:45+00:00",
+      "finished": "2026-11-25T07:21:26+00:00",
+      "independent_publication_observed": "2026-11-25T07:21:54.513937+00:00",
+      "fresh_cli_smoke": "2026-11-25T07:21:59.355176+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 484.355176,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-terminal-sandbox-owner/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "61918cf6058690f20e97f84ecb5a5b8be73c6c63379f33a8ea7e3d00353cc2a1",
+    "packet_manifest_sha256": "6a77d93ead51b3afacc2669a72e89d12396f82056471b56a9f7940096ba6a809",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

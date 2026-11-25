@@ -182,16 +182,16 @@ pub(crate) struct ValidatedCommand {
     signed: Option<crate::signed_commit::SignedCommitInput>,
     fetch: Option<crate::git_fetch_input::GitFetchCommand>,
     pull: Option<crate::git_pull_input::GitPullCommand>,
-    pull_request: bool,
-    creates_pull_request: bool,
+    repository_command: bool,
+    creates_repository_object: bool,
 }
 
 pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedCommand, BoxError> {
     let (argv, mut target) = validate_input(input)?;
     let mut actual_argv = argv.clone();
     let mut executable = Executable::Gh;
-    let mut pull_request = false;
-    let mut creates_pull_request = false;
+    let mut repository_command = false;
+    let mut creates_repository_object = false;
     let mut fetch = None;
     let mut pull = None;
     let signed_input = if argv
@@ -246,7 +246,10 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         actual_argv = canonical;
         executable = Executable::Git;
         None
-    } else if argv.get(1).is_some_and(|value| value == "pr") {
+    } else if argv
+        .get(1)
+        .is_some_and(|value| matches!(value.as_str(), "pr" | "issue"))
+    {
         let command = crate::pr_input::validate(&argv)?;
         if target
             .repository
@@ -255,13 +258,13 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
             || target.owner.is_some() && target.repository.is_none()
         {
             return Err(
-                "The declared repository must match pull-request --repo owner/name.".into(),
+                "The declared repository must match repository command --repo owner/name.".into(),
             );
         }
         target = crate::declared_target(Some(&command.repository))?;
         actual_argv = command.argv;
-        pull_request = true;
-        creates_pull_request = command.creates;
+        repository_command = true;
+        creates_repository_object = command.creates;
         None
     } else {
         crate::api_input::validate_api_command(&argv)?;
@@ -274,8 +277,8 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         signed: signed_input,
         fetch,
         pull,
-        pull_request,
-        creates_pull_request,
+        repository_command,
+        creates_repository_object,
     })
 }
 
@@ -307,8 +310,8 @@ pub async fn execute(
         signed: signed_input,
         fetch,
         pull,
-        pull_request,
-        creates_pull_request,
+        repository_command,
+        creates_repository_object,
     } = validate_command(&input).map_err(ToolError::Other)?;
     config.validate().map_err(ToolError::Other)?;
     let github = config
@@ -334,7 +337,7 @@ pub async fn execute(
         completion,
         &ctx.session().id,
         ctx.tool_name(),
-        pull_request || executable == Executable::Git,
+        repository_command || executable == Executable::Git,
     )
     .await
     .map_err(ToolError::Other)?;
@@ -346,8 +349,8 @@ pub async fn execute(
         operation.clone().close().await.map_err(ToolError::Other)?;
         return Err(ToolError::Other(error));
     }
-    let pr_dispatch = if creates_pull_request {
-        let dispatch = crate::pr_dispatch::PullRequestDispatch::new(
+    let pr_dispatch = if creates_repository_object {
+        let dispatch = crate::pr_dispatch::RepositoryCreateDispatch::new(
             operation.handle.clone(),
             &ctx.session().id,
             ctx.tool_name(),
@@ -677,7 +680,7 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 struct AuthorizedCommand {
     fetch: Option<Arc<crate::fetch_transaction::FetchTransaction>>,
     pull: Option<Arc<crate::pull_transaction::PullTransaction>>,
-    pr_dispatch: Option<crate::pr_dispatch::PullRequestDispatch>,
+    pr_dispatch: Option<crate::pr_dispatch::RepositoryCreateDispatch>,
     executable: Executable,
     sandbox: Arc<dyn SandboxSession>,
     prepared: PreparedCommand,

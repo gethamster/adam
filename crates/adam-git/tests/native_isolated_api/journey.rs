@@ -14,6 +14,7 @@ pub struct Journey {
     pub repository_allowlist: Arc<AtomicBool>,
     pub signed_commit: Arc<AtomicBool>,
     pub pull_requests: Arc<AtomicBool>,
+    pub issues: Arc<AtomicBool>,
     pub pr_approval: Arc<AtomicBool>,
     pub remote_refs: Arc<AtomicBool>,
     pub fetch: Arc<AtomicBool>,

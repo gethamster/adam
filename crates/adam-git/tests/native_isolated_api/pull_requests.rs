@@ -1,4 +1,4 @@
-//! Real mounted PR CLI refusal and policy evaluation through the harness tool projection.
+//! Real mounted issue and PR CLI refusal and policy evaluation through the harness tool projection.
 use super::*;
 use adam_context::SharedContext;
 use adam_definitions::approval::{Approval, ApprovalStatus};
@@ -14,7 +14,17 @@ impl journey::Journey {
         prepare_tools(&context, &bundle).await;
         let tools = build_dynamic_tools(&*context.lock()).unwrap();
         let definition = tools.iter().find(|tool| tool.name == "gh").unwrap().clone();
-        let create = json!({"command":"gh pr create --repo acme/widgets --head source-proof --base main --title 'Native fixture' --body 'Synthetic token must refuse'", "description":"Open an explicitly targeted PR", "repository":"acme/widgets"});
+        let resource = if self.issues.load(Ordering::SeqCst) {
+            "issue"
+        } else {
+            "pr"
+        };
+        let branches = if resource == "pr" {
+            " --head source-proof --base main"
+        } else {
+            ""
+        };
+        let create = json!({"command":format!("gh {resource} create --repo acme/widgets{branches} --title 'Native fixture' --body 'Synthetic token must refuse'"), "description":"Open an explicitly targeted repository item", "repository":"acme/widgets"});
         let guarded = adam_harness::agent_approval::with_agent_approval_on_tool(
             definition.clone(),
             Some(Approval::always().request_policy()),
@@ -29,8 +39,8 @@ impl journey::Journey {
         .unwrap();
         for input in [
             create.clone(),
-            json!({"command":"gh pr list --repo acme/widgets --json number,title", "description":"List PRs"}),
-            json!({"command":"gh pr view 1 --repo acme/widgets --json number", "description":"View PR"}),
+            json!({"command":format!("gh {resource} list --repo acme/widgets --json number,title"), "description":"List PRs"}),
+            json!({"command":format!("gh {resource} view 1 --repo acme/widgets --json number"), "description":"View PR"}),
         ] {
             assert_eq!(
                 resolve_tool_approval(&set, "gh", "pr-policy", &input, None)
@@ -47,13 +57,13 @@ impl journey::Journey {
         let lease = journal
             .begin(InlineCompletionCall {
                 tool_name: "gh".into(),
-                tool_call_id: "pr-create".into(),
+                tool_call_id: "requires-sign-in".into(),
             })
             .await
             .unwrap();
         let required = gh(
             create.clone(),
-            options("pr-create", Some(lease), CancelToken::new()),
+            options("requires-sign-in", Some(lease), CancelToken::new()),
         )
         .await
         .err()
@@ -69,16 +79,16 @@ impl journey::Journey {
         journal.check_admission().await.unwrap();
         self.require_sign_in.store(false, Ordering::SeqCst);
         for (id, input, allowed) in [
-            ("pr-create", create.clone(), false),
+            ("create-denied", create.clone(), false),
             ("pr-create", create.clone(), true),
             (
                 "pr-list",
-                json!({"command":"gh pr list --repo acme/widgets --json number,title --limit 5", "description":"Inspect explicit PRs"}),
+                json!({"command":format!("gh {resource} list --repo acme/widgets --json number,title --limit 5"), "description":"Inspect explicit PRs"}),
                 true,
             ),
             (
                 "pr-view",
-                json!({"command":"gh pr view 1 --repo acme/widgets --json number,url", "description":"Inspect one explicit PR"}),
+                json!({"command":format!("gh {resource} view 1 --repo acme/widgets --json number,url"), "description":"Inspect one explicit PR"}),
                 true,
             ),
         ] {
@@ -114,25 +124,19 @@ impl journey::Journey {
             self.counts.installs.load(Ordering::SeqCst),
             self.counts.commands.load(Ordering::SeqCst),
         );
-        let lease = journal
+        let Err(error) = journal
             .begin(InlineCompletionCall {
                 tool_name: "gh".into(),
                 tool_call_id: "pr-create".into(),
             })
             .await
-            .unwrap();
-        let mut changed = create;
-        changed["command"] = json!(
-            "gh pr create --repo acme/widgets --head source-proof --base main --title 'Changed same call' --body 'Must not reuse dispatch'"
+        else {
+            panic!("the acknowledged create call must not be admitted again");
+        };
+        assert!(
+            error.to_string().contains("cannot be executed again"),
+            "{error}"
         );
-        let error = gh(
-            changed,
-            options("pr-create", Some(lease), CancelToken::new()),
-        )
-        .await
-        .err()
-        .expect("same create call must not repeat");
-        assert!(error.to_string().contains("will not repeat"), "{error}");
         assert_eq!(
             before,
             (
@@ -151,12 +155,13 @@ impl journey::Journey {
             assert_eq!(request.scope, GitHubCredentialScope::User);
             assert_eq!(request.repository(), None);
             assert!(request.argv.contains(&"--repo=acme/widgets".into()));
+            assert_eq!(request.argv[1], resource);
         }
         assert_eq!(requests[0].1, 0);
         assert_eq!(requests[0].2, 0);
         assert_eq!(self.counts.installs.load(Ordering::SeqCst), 3);
         assert_eq!(self.counts.commands.load(Ordering::SeqCst), 3);
-        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 6);
+        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 5);
         assert!(
             !serde_json::to_string(&adam_context::serialize_context(&context.lock()).unwrap())
                 .unwrap()

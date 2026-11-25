@@ -10,7 +10,7 @@ fn mounted_pr_command_uses_actual_explicit_repository_and_final_argv() {
         };
     let command = validate_command(&input).unwrap();
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
-    assert!(command.creates_pull_request);
+    assert!(command.creates_repository_object);
     assert!(command.argv.contains(&"--title=-title".into()));
     input.repository = Some("acme/other".into());
     assert!(validate_command(&input).is_err());
@@ -109,7 +109,7 @@ fn remote_refs_bind_the_actual_url_before_any_credential_selection() {
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
     assert!(command.executable == Executable::Git);
     assert!(command.signed.is_none());
-    assert!(!command.creates_pull_request);
+    assert!(!command.creates_repository_object);
     assert_eq!(
         command.argv,
         [
@@ -160,7 +160,7 @@ fn mounted_fetch_binds_literal_target_before_any_credential_or_sandbox_effect() 
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
     assert!(command.fetch.is_some());
     assert!(command.executable == Executable::Git);
-    assert!(!command.creates_pull_request);
+    assert!(!command.creates_repository_object);
     input.repository = Some("acme/other".into());
     assert!(validate_command(&input).is_err());
     input.repository = Some("acme".into());
@@ -237,4 +237,41 @@ fn mounted_new_branch_binds_base_and_repository_in_the_authorized_argv() {
     assert!(command.argv.windows(2).any(|v| v == ["--base", "main"]));
     input.repository = Some("foreign/private".into());
     assert!(crate::execution::validate_command(&input).is_err());
+}
+
+#[test]
+fn mounted_issue_commands_bind_the_explicit_repository_and_create_dispatch() {
+    for command in [
+        "gh issue list --repo acme/widgets --json number,title --limit 5 --state all",
+        "gh issue view 12 --repo acme/widgets --json number,url,body",
+        "gh issue create --repo acme/widgets --title '-literal title' --body 'Literal body'",
+    ] {
+        let mut input = GitHubShellInput {
+            command: command.into(),
+            description: "Use an explicit issue target".into(),
+            repository: None,
+            working_directory: None,
+        };
+        let parsed = validate_command(&input).expect("explicit issue command must be supported");
+        assert_eq!(parsed.target.repository.as_deref(), Some("acme/widgets"));
+        assert_eq!(
+            parsed.creates_repository_object,
+            command.starts_with("gh issue create")
+        );
+        assert!(parsed.repository_command);
+        assert!(parsed.argv.contains(&"--repo=acme/widgets".into()));
+        assert!(
+            selected_source(&input, false, "/workspace")
+                .unwrap()
+                .is_empty()
+        );
+        input.repository = Some("acme/other".into());
+        assert!(validate_command(&input).is_err());
+        input.repository = Some("acme".into());
+        assert!(validate_command(&input).is_err());
+        input.repository = Some("acme/widgets".into());
+        assert!(validate_command(&input).is_ok());
+        input.working_directory = Some("nested".into());
+        assert!(selected_source(&input, false, "/workspace").is_err());
+    }
 }

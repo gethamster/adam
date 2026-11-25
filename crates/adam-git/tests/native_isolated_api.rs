@@ -148,6 +148,15 @@ async fn native_mounted_explicit_pr_commands_keep_approval_caller_repository_and
 }
 
 #[tokio::test]
+#[ignore = "requires task-owned Docker/image; synthetic token cannot create a GitHub issue"]
+async fn native_mounted_issue_commands_keep_approval_caller_repository_and_dispatch_boundaries() {
+    let state = journey::Journey::default();
+    state.issues.store(true, Ordering::SeqCst);
+    state.pull_requests.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
+#[tokio::test]
 #[ignore = "requires task-owned Docker daemon and immutable ADAM_GIT_SMOKE_IMAGE"]
 async fn native_compiled_api_cancellation_and_failed_close_retain_real_journal_admission() {
     qualify(false).await;
