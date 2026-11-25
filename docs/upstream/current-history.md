@@ -294,3 +294,29 @@ the entire terminal transition first. Canonical bytes come from the typed
 binding serializer; reordered or differently spaced sources retain the same
 semantic comparison. Typed default normalization and numeric semantics remain exact. Unknown, duplicate and noncanonical default claims keep
 their refusal behavior. There is no persistent/global cache or writer-fence bypass.
+
+
+## Private channel sign-in reveals
+
+The shared recent pending-authorization lookup retires every known prompt when
+its exact Session fails or completes in the captured window. A later requirement
+in that window cannot reopen a private link in the ended Session. A foreign Session failure does not retire its prompts,
+and a turn completion, failure or cancellation does not end a live background
+task's sign-in. The finite captured snapshot, five-second timeout, event budget,
+complete parse and exact connection/attempt completion rules still apply.
+
+Telegram's signed group callback compares the verified presser's full identity
+with the original pending challenge: authenticator, issuer, principal ID and
+principal type, as well as the separate principal ID field. The button's user ID
+alone cannot select another requester's private prompt. An older matching own
+attempt remains available when a different requester has a newer one. Missing
+identity bindings and approval-candidate prompts cannot authorize this reveal.
+Teams retains its existing full-identity check and exact attempt selection.
+These checks reveal presentation only; provider callbacks remain the token
+exchange authority. Current fact audience IDs do not grant private disclosure.
+
+Native Channel and actual Teams/Telegram route controls cover terminal retirement,
+late requirements, foreign Session failure, turn-only settlement and identity
+mismatches. Telegram uses a signed webhook fixture and local Bot API; Teams uses
+its configured verifier and local Connector fixture. Live platform/provider,
+current-client/remote and active-model cold recovery remain separate work.

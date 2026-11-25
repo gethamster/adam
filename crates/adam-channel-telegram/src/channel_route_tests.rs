@@ -906,6 +906,8 @@ async fn sends_authorization_privately_after_the_requester_taps_its_group_callba
                 "sequence": 0,
                 "stepIndex": 0,
                 "turnId": "t1",
+                "principalId": "telegram:-1001:U1",
+                "principalIdentity": {"authenticator":"telegram-webhook","issuer":"telegram:-1001","principalId":"telegram:-1001:U1","principalType":"user"},
             },
         }))
         .unwrap(),

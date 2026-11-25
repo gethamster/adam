@@ -64,6 +64,35 @@ async fn authorization_reveal_keeps_interleaved_active_attempts_and_names_separa
             true,
         ),
         (vec![required.clone(), completed("notion", "first")], false),
+        (
+            vec![required.clone(), json!({"type":"session.completed"})],
+            false,
+        ),
+        (
+            vec![
+                required.clone(),
+                json!({"type":"session.failed","data":{"code":"FAILED","message":"failed","sessionId":"session-1"}}),
+            ],
+            false,
+        ),
+        (
+            vec![json!({"type":"session.completed"}), required.clone()],
+            false,
+        ),
+        (
+            vec![
+                required.clone(),
+                json!({"type":"turn.completed","data":{"sequence":0,"turnId":"turn"}}),
+            ],
+            true,
+        ),
+        (
+            vec![
+                required.clone(),
+                json!({"type":"session.failed","data":{"code":"FAILED","message":"failed","sessionId":"other-session"}}),
+            ],
+            true,
+        ),
     ] {
         let server = connector("act1").await;
         let channel = teams_channel(TeamsChannelConfig {

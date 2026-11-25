@@ -63,11 +63,19 @@ pub async fn dispatch_telegram_authorization_callback(
 async fn handle_authorized_requester(
     input: &DispatchTelegramAuthorizationCallbackInput,
 ) -> Result<(), BoxError> {
+    let Some(auth) = crate::defaults::default_telegram_callback_auth(&input.query) else {
+        return inactive_authorization(&input.telegram.telegram, &input.query.id).await;
+    };
+    let identity = adam_protocol::AuthorizationPrincipalIdentity::from(&auth);
     let Some(session) = (input.resolve_session)(&input.continuation_token).await? else {
         return inactive_authorization(&input.telegram.telegram, &input.query.id).await;
     };
-    let Some(authorization) =
-        find_pending_authorization(&session, |event| event.candidate_id.is_none()).await?
+    let Some(authorization) = find_pending_authorization(&session, |event| {
+        event.candidate_id.is_none()
+            && event.principal_id.as_deref() == Some(auth.principal_id.as_str())
+            && event.principal_identity.as_ref() == Some(&identity)
+    })
+    .await?
     else {
         return inactive_authorization(&input.telegram.telegram, &input.query.id).await;
     };

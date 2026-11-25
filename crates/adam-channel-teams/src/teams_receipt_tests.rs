@@ -276,12 +276,15 @@ async fn proactive_group_messages_keep_the_conversation_address_after_an_initial
     )
     .await
     .unwrap();
+    let created = runtime.created.lock();
+    assert_eq!(created.len(), 1);
     assert_eq!(
-        runtime.sends()[0].0,
-        "teams:TENANT:19%3Agroup%40thread.tacv2:"
+        created[0].continuation_token.as_deref(),
+        Some("teams:TENANT:19%3Agroup%40thread.tacv2:")
     );
     assert_eq!(
-        runtime.sends()[0].1["payload"]["state"]["replyToActivityId"],
+        created[0].adapter.state.as_ref().unwrap()["replyToActivityId"],
         Value::Null
     );
+    assert!(runtime.sends().is_empty());
 }

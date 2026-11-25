@@ -62,6 +62,33 @@
   },
   "verification": "Scoped v27-delivery-line-facts P1 increment: actual root authored native task sign-ins publish task-scoped exact attempts after the original parent turn. Completed own native authorization markers, admitted TaskStarted input, original body coordinates and finite child journal cuts remain required before parent proxy callbacks and current publication. Copied openings/completions, missing attempt IDs and changed coordinates refuse; public IDs, audience IDs, notifications, history and marker digests grant no token or execution authority. Zero whole-gap credit. Task end retains actual native authorization completions committed before its terminal marker, applying outcomes to known open sign-ins before withdrawing the remainder in the same current fact/private delta commit. Late queued completion settles nothing twice; historical unknown attempts gain no introduction. Current presentation includes prompt/connection/exact attempt/audience but omits bearers, raw results, private claims and callback URLs. Original provider callback/requester authority and original Human execution caller remain intact. 499 distinct final passing cases at the same runtime source: full Session465 (two existing ignored), full Subagents21 and full owning13, zero filtered. Two actual worker/SQLite compiled-workflow controls cover after-turn sign-in, idle cold reopen, four copied notifications, native callback success exactly once, original execution caller, task-end outcome, cancellation without exchange and second stable cold prefix. The provider is a deterministic fixture; live external IdP and deployed SDK are not qualified. Canonical-production test-only RED reaches the real challenge but observes zero current openings after bounded observation. Earlier fixture/compile/timing failures and active-parent-notification usage-handoff failure remain unqualified. Final native code and test bytes are identical after documentation only. Strict affected production/owning targets, Adam/CLI compilation, format and diff pass. One bounded44GiB shared lane, default stacks and unchanged deadlines; all exact test images are gzip byte-verified before raw retirement. A measured source-validation hot path avoids redundant private JSON tree construction for canonical typed source bindings, after Core validates the complete transition. Exact typed defaults, numeric semantics, unknown/duplicate rejection and writer/native-source fences are preserved by a differential test and the complete owning suite. No global cache, journal/wire/authority format, dependency/lock, model/provider selection or service/release configuration change. Active-model parent-notification cold recovery, OS-process restart, current private links/client/remote interoperability, broader descendant/framework/provider-managed owner families and authoritative retirement remain open. Canonical main plus original automatic component publication and fresh actual Linux CLI are the delivery endpoint; no manual retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15, unfinished480.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "8a2facdd0d0b4eb36e0cc3ecb2c2dd2da7f49156",
+    "original_build_id": "f23d055d7afabfd3914ed26032a82412750e4595b320bfc0f0160d454d32e12c",
+    "signed_generation": 8290,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/8a2facdd0d0b4eb36e0cc3ecb2c2dd2da7f49156/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-25T00:27:46+00:00",
+      "queued": "2026-11-25T00:27:59+00:00",
+      "started": "2026-11-25T00:32:33+00:00",
+      "finished": "2026-11-25T00:35:50+00:00",
+      "independent_publication_observed": "2026-11-25T00:36:26.906092+00:00",
+      "fresh_cli_smoke": "2026-11-25T00:36:32.212796+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 526.212796,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-task-signins/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "3e3855092b66810f9fffdbea3ff109483230b3a08809f9b8ed8f40b58cbb123d",
+    "packet_manifest_sha256": "dc3883d64f7e06a1455da23d422b66208aba8aba849b6e0498b969b0987786d7",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }
