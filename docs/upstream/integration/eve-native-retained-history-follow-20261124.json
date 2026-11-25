@@ -4,8 +4,8 @@
   "gap_keys": [
     "legacy-history-current-fact-projection"
   ],
-  "whole_gap_credit": 0,
-  "candidate_whole_gap_credit": 1,
+  "whole_gap_credit": 1,
+  "candidate_whole_gap_credit": 0,
   "scope_complete": true,
   "distinct_passed": 1227,
   "fresh_passed": 1036,
@@ -103,15 +103,41 @@
     "actual_entry_target": "session_entry_integration",
     "scope": "No Runtime dispatcher/startup implementation or old mock fixture was changed by retained-history follow. Correct owning entry target is verified separately."
   },
-  "unresolved": [
-    "original automatic component publication and whole-closure register update"
-  ],
+  "unresolved": [],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
-  }
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+    "original_build_id": "f5e192dd5ec793f23dee532e3d24a73f925e733d820043979aeed7d38265e618",
+    "signed_generation": 8436,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1b249ccbae8f6fb33da67870ff155b788f68aff5/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-25T06:19:44+00:00",
+      "queued": "2026-11-25T06:19:50+00:00",
+      "started": "2026-11-25T06:29:55+00:00",
+      "finished": "2026-11-25T06:33:23+00:00",
+      "independent_publication_observed": "2026-11-25T06:34:00.259394+00:00",
+      "fresh_cli_smoke": "2026-11-25T06:34:04.999091+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 860.999091,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-retained-history-follow/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "07457a19d682b899dcfa6a242a4575fa55af951accf1449b7c4d306eec86c3ca",
+    "packet_manifest_sha256": "15297a319a8a13a24b4705b2dee63e5a86f9df3f26795249a21f71f783e5bd3d",
+    "packet_files": 18,
+    "whole_gap_credit": 1,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Native retained-history current-fact acceptance plus original component publication and fresh CLI packaging; no deployed SDK or tenant."
+  },
+  "acceptance_closure_evidence": "docs/upstream/integration/eve-retained-history-closure-20261124.json"
 }

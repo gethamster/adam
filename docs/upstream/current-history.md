@@ -491,3 +491,10 @@ Every follow reconstructs the original immutable prefix before its requested dec
 A follow waits for new bytes while its actual durable source run is nonterminal, regardless of local worker availability. It wakes on relevant native store notices with the existing 500ms fallback poll. Once that exact source is durably terminal, the reader captures its final physical tail and drains only that prefix, including when the legacy owner omitted StreamClosed. Missing committed chunks and malformed final partial records fail instead of producing a successful ending. Explicit source-stream closure also ends the observation. Dropping or aborting one observer drops its own subscription without changing the owner or another observer. Existing stream lease and heartbeat behavior remain.
 
 Native memory/SQLite and actual HTTP response tests cover from-zero, midstream and recent cursors, live split writes, unknown-slot progress, independent abort, durable terminal-tail ending, malformed final data, partial recent tails, selected-window budgets and cold SQLite reconnect. Full owning protocol/history/route evidence remains the basis for saved-array validation, reasoning/tool/approval/sign-in/child/clear/compaction conversion, child origin and trace preservation. Component CLI packaging cannot establish a deployed SDK. No consumer/System/tenant/Hamster deployment is included.
+
+The retained-history P1 acceptance is qualified by accepted Source1b249ccb and
+its original automatic f5e192dd/signed8436 publication. The delivered scope has
+1227 composed cases (1036 fresh and191 unchanged Protocol), both signature checks,
+source/tree/recipe/archive binding and a fresh Linux CLI pass in14m21s. Broader
+current producer/client/remote contracts and general owner recovery remain open.
+No SDK-consumer, System, tenant or Hamster deployment is included.

@@ -13169,9 +13169,10 @@
       "source_merge_commit": "da21e7af45be5d4db6c06c7dc5a6d456538140e5",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Complete native retained-history acceptance verified in docs/upstream/integration/eve-native-retained-history-follow-20261124.json, pending its original automatic component publication before whole closure. Native local blocking-workflow child/call fact increment verified in docs/upstream/integration/eve-native-child-call-facts-20261124.json. Broader current/history/remote producer and consumer acceptance remains open; zero whole-gap credit. Additional scoped native boundary verified in docs/upstream/integration/eve-current-history-projection-20261124.json. Full owning P1 acceptance remains open; zero whole-gap credit. Additional scoped native boundary verified in docs/upstream/integration/eve-adapted-delivery-history-20261123.json. Full owning P1 acceptance remains open; zero whole-gap credit. Entire history compatibility change is reviewed. Native has older-version normalization but no v26/v27 fact-line protocol foundation; history conversion and its current stream consumers are missing, independently of whether a native session currently writes v26. Confirmed remaining behavior: Native normalizes v21–24 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion.",
+        "status": "implemented",
+        "reason": "The complete native retained-history acceptance is implemented, verified and component-publication qualified by Source1b249ccb/signed8436 in docs/upstream/integration/eve-retained-history-closure-20261124.json. Original decoded positions, prefix/lifecycle/saved-array conversion, finite/live HTTP reads, durable terminal-tail closure, cold SQLite reconnect and failure/cancellation/budget boundaries are verified. 1227 composed cases qualify this scope; SDK source tests and CLI packaging remain separate. Broader current producer/remote/owner-recovery contracts retain separate gaps. No SDK consumer, System, tenant or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-retained-history-closure-20261124.json",
           "docs/upstream/integration/eve-native-retained-history-follow-20261124.json",
           "docs/upstream/integration/eve-native-child-call-facts-20261124.json",
           "docs/upstream/integration/eve-current-history-projection-20261124.json",
@@ -13185,7 +13186,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L354",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-event-stream.ts#L158"
         ],
-        "adam_commit": null,
+        "adam_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
         "release": null
       }
     },

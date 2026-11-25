@@ -6416,7 +6416,7 @@
         "Primary session correctness or client compatibility"
       ],
       "requirements": [
-        "Native normalizes v21–24 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion."
+        "Read retained stored session history through current fact rendering with original decoded-record cursors, stateful prefix reconstruction, lifecycle closure, saved-array validation and live follow through the actual terminal source tail."
       ],
       "consequences": [
         "A current v27 client cannot attach to native older history; a protocol upgrade without this history path loses readable conversations and interactions."
@@ -6494,10 +6494,47 @@
         {
           "source_commit": "71609eef9ed1768a8075561de84dbf108a1ec1c0",
           "evidence": "docs/upstream/integration/eve-native-retained-history-follow-20261124.json",
-          "status": "verified_native_acceptance_publication_pending",
+          "status": "qualified_native_scope_and_component_publication",
           "whole_gap_credit": 0,
           "candidate_whole_gap_credit": 1,
-          "note": "## Live retained-history current facts\n\nRetained pre-upgrade sessions support read-only current-profile live history as well as finite snapshots. An explicit Runtime history-follow method keeps this observation separate from modern receipt publication. Its default is unsupported; the native implementation rechecks history readability and refuses modern baselines on this retained-only path. Root authentication, ownership and scheduler restrictions still precede ordinary and descendant routes. Native modern get_session_lines and delivery ingress do not acquire a baseline from history observation.\n\nEvery follow reconstructs the original immutable prefix before its requested decoded-record cursor. Unknown original records advance with the existing position marker. Physical byte chunks, including split UTF-8 and incomplete lines, never redefine source positions. Recent cursors are captured from complete original records and retain the existing 500-record/4MiB selected-window limits; a large older prefix does not reject a valid recent window. Public history remains evidence of recorded work and never grants execution, caller, credential, successor or recovery authority.\n\nA follow waits for new bytes while its actual durable source run is nonterminal, regardless of local worker availability. It wakes on relevant native store notices with the existing 500ms fallback poll. Once that exact source is durably terminal, the reader captures its final physical tail and drains only that prefix, including when the legacy owner omitted StreamClosed. Missing committed chunks and malformed final partial records fail instead of producing a successful ending. Explicit source-stream closure also ends the observation. Dropping or aborting one observer drops its own subscription without changing the owner or another observer. Existing stream lease and heartbeat behavior remain.\n\nNative memory/SQLite and actual HTTP response tests cover from-zero, midstream and recent cursors, live split writes, unknown-slot progress, independent abort, durable terminal-tail ending, malformed final data, partial recent tails, selected-window budgets and cold SQLite reconnect. Full owning protocol/history/route evidence remains the basis for saved-array validation, reasoning/tool/approval/sign-in/child/clear/compaction conversion, child origin and trace preservation. Component CLI packaging cannot establish a deployed SDK. No consumer/System/tenant/Hamster deployment is included.\n"
+          "note": "## Live retained-history current facts\n\nRetained pre-upgrade sessions support read-only current-profile live history as well as finite snapshots. An explicit Runtime history-follow method keeps this observation separate from modern receipt publication. Its default is unsupported; the native implementation rechecks history readability and refuses modern baselines on this retained-only path. Root authentication, ownership and scheduler restrictions still precede ordinary and descendant routes. Native modern get_session_lines and delivery ingress do not acquire a baseline from history observation.\n\nEvery follow reconstructs the original immutable prefix before its requested decoded-record cursor. Unknown original records advance with the existing position marker. Physical byte chunks, including split UTF-8 and incomplete lines, never redefine source positions. Recent cursors are captured from complete original records and retain the existing 500-record/4MiB selected-window limits; a large older prefix does not reject a valid recent window. Public history remains evidence of recorded work and never grants execution, caller, credential, successor or recovery authority.\n\nA follow waits for new bytes while its actual durable source run is nonterminal, regardless of local worker availability. It wakes on relevant native store notices with the existing 500ms fallback poll. Once that exact source is durably terminal, the reader captures its final physical tail and drains only that prefix, including when the legacy owner omitted StreamClosed. Missing committed chunks and malformed final partial records fail instead of producing a successful ending. Explicit source-stream closure also ends the observation. Dropping or aborting one observer drops its own subscription without changing the owner or another observer. Existing stream lease and heartbeat behavior remain.\n\nNative memory/SQLite and actual HTTP response tests cover from-zero, midstream and recent cursors, live split writes, unknown-slot progress, independent abort, durable terminal-tail ending, malformed final data, partial recent tails, selected-window budgets and cold SQLite reconnect. Full owning protocol/history/route evidence remains the basis for saved-array validation, reasoning/tool/approval/sign-in/child/clear/compaction conversion, child origin and trace preservation. Component CLI packaging cannot establish a deployed SDK. No consumer/System/tenant/Hamster deployment is included.\n",
+          "cli_component_publication": {
+            "status": "qualified_original_automatic_build",
+            "accepted_source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+            "original_build_id": "f5e192dd5ec793f23dee532e3d24a73f925e733d820043979aeed7d38265e618",
+            "signed_generation": 8436,
+            "artifact": {
+              "bytes": 23178117,
+              "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+              "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1b249ccbae8f6fb33da67870ff155b788f68aff5/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+            },
+            "remote_and_saved_local_signatures_verified": true,
+            "source_tree_recipe_archive_binding_verified": true,
+            "fresh_actual_linux_cli_smoke": true,
+            "timeline_utc": {
+              "commit": "2026-11-25T06:19:44+00:00",
+              "queued": "2026-11-25T06:19:50+00:00",
+              "started": "2026-11-25T06:29:55+00:00",
+              "finished": "2026-11-25T06:33:23+00:00",
+              "independent_publication_observed": "2026-11-25T06:34:00.259394+00:00",
+              "fresh_cli_smoke": "2026-11-25T06:34:04.999091+00:00"
+            },
+            "commit_to_cli_packaging_smoke_seconds": 860.999091,
+            "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-retained-history-follow/managed-adam-publication-proof.json",
+            "publication_proof_sha256": "07457a19d682b899dcfa6a242a4575fa55af951accf1449b7c4d306eec86c3ca",
+            "packet_manifest_sha256": "15297a319a8a13a24b4705b2dee63e5a86f9df3f26795249a21f71f783e5bd3d",
+            "packet_files": 18,
+            "whole_gap_credit": 0,
+            "hamster_deployment": "excluded_by_user",
+            "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+          }
+        },
+        {
+          "source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+          "evidence": "docs/upstream/integration/eve-retained-history-closure-20261124.json",
+          "status": "verified_native_acceptance_publication_qualified",
+          "whole_gap_credit": 1,
+          "note": "Closes the native legacy-history-current-fact-projection P1 acceptance. Retained stored conversations, reasoning, tools, approvals, sign-ins, child sessions, clears and compaction render as current facts from zero and midstream after reconstructing the original prefix. Unknown original slots advance coverage; saved arrays reject mixed sessions and unfinished interactions retain their owners. The unchanged pinned Protocol conversion and its full191-case proof are composed explicitly. Finite and live native history use decoded original record positions, independent of split/coalesced physical chunks. Live split UTF8/incomplete lines, unknown-slot progress, independent abort, from-zero/mid/recent cursors, recent500-record/4MiB selected-window bounds and cold SQLite reconnect are exercised. An oversized earlier prefix cannot invalidate a small recent window. Malformed final data cannot produce a successful end marker. An actual durable terminal source owner ends follow at its captured physical tail even without StreamClosed; private stream closure also ends observation. Nonterminal source owners continue waiting even without a local worker. Public terminal cards, local worker eligibility and history projection never supply execution, credential, caller, retirement, successor or replay authority. Root access/scheduler restrictions and exact descendant proofs remain. History observation never registers a modern receipt baseline or enables its delivery ingress. 1227 distinct composed final cases qualify the delivered source:1036 fresh (native history17, actual entry22, Eve HTTP178, Channel354, Session465) and191 unchanged Protocol cases. Two existing Session probes and two repeated Eve subprocess runs are excluded. The additional older Runtime mock target has the same18 failures on canonical and candidate source; both exact failed images and comparison are retained/excluded. No full-repository pass is claimed. Strict production/owning checks, format/diff, ledger and Adam/CLI compilation pass; only docs follow the tested runtime. Canonical accepted source1b249ccb published through original automaticf5e192dd, signed8436. Remote and saved signatures, exact source/tree/recipe/archive binding, fresh actual Linux CLI and temporary cleanup pass. Commit-to-CLI860.999091s:605s queued,208s building. Native SDK behavior is established by the source tests separately from CLI packaging; no deployed SDK, System, tenant or Hamster claim. No manual build retry. Broader current call/task/child producers, current client/remote interoperability and general owner recovery/global retirement remain their separate open P1s. This closes one retained-history acceptance, not those broader contracts. Frozen639-record review and648-gap inventory remain intact."
         }
       ],
       "adapted_delivery_history": {
@@ -6559,11 +6596,81 @@
         "source_commit": "71609eef9ed1768a8075561de84dbf108a1ec1c0",
         "evidence": "docs/upstream/integration/eve-native-retained-history-follow-20261124.json",
         "verification": "## Live retained-history current facts\n\nRetained pre-upgrade sessions support read-only current-profile live history as well as finite snapshots. An explicit Runtime history-follow method keeps this observation separate from modern receipt publication. Its default is unsupported; the native implementation rechecks history readability and refuses modern baselines on this retained-only path. Root authentication, ownership and scheduler restrictions still precede ordinary and descendant routes. Native modern get_session_lines and delivery ingress do not acquire a baseline from history observation.\n\nEvery follow reconstructs the original immutable prefix before its requested decoded-record cursor. Unknown original records advance with the existing position marker. Physical byte chunks, including split UTF-8 and incomplete lines, never redefine source positions. Recent cursors are captured from complete original records and retain the existing 500-record/4MiB selected-window limits; a large older prefix does not reject a valid recent window. Public history remains evidence of recorded work and never grants execution, caller, credential, successor or recovery authority.\n\nA follow waits for new bytes while its actual durable source run is nonterminal, regardless of local worker availability. It wakes on relevant native store notices with the existing 500ms fallback poll. Once that exact source is durably terminal, the reader captures its final physical tail and drains only that prefix, including when the legacy owner omitted StreamClosed. Missing committed chunks and malformed final partial records fail instead of producing a successful ending. Explicit source-stream closure also ends the observation. Dropping or aborting one observer drops its own subscription without changing the owner or another observer. Existing stream lease and heartbeat behavior remain.\n\nNative memory/SQLite and actual HTTP response tests cover from-zero, midstream and recent cursors, live split writes, unknown-slot progress, independent abort, durable terminal-tail ending, malformed final data, partial recent tails, selected-window budgets and cold SQLite reconnect. Full owning protocol/history/route evidence remains the basis for saved-array validation, reasoning/tool/approval/sign-in/child/clear/compaction conversion, child origin and trace preservation. Component CLI packaging cannot establish a deployed SDK. No consumer/System/tenant/Hamster deployment is included.\n",
-        "whole_gap_credit": 0,
-        "candidate_whole_gap_credit": 1,
+        "whole_gap_credit": 1,
+        "candidate_whole_gap_credit": 0,
         "scope_complete": true,
         "runtime_sdk_deployed": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+          "original_build_id": "f5e192dd5ec793f23dee532e3d24a73f925e733d820043979aeed7d38265e618",
+          "signed_generation": 8436,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1b249ccbae8f6fb33da67870ff155b788f68aff5/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T06:19:44+00:00",
+            "queued": "2026-11-25T06:19:50+00:00",
+            "started": "2026-11-25T06:29:55+00:00",
+            "finished": "2026-11-25T06:33:23+00:00",
+            "independent_publication_observed": "2026-11-25T06:34:00.259394+00:00",
+            "fresh_cli_smoke": "2026-11-25T06:34:04.999091+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 860.999091,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-retained-history-follow/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "07457a19d682b899dcfa6a242a4575fa55af951accf1449b7c4d306eec86c3ca",
+          "packet_manifest_sha256": "15297a319a8a13a24b4705b2dee63e5a86f9df3f26795249a21f71f783e5bd3d",
+          "packet_files": 18,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+        },
+        "status": "qualified_native_acceptance_and_component_publication"
+      },
+      "native_retained_history_acceptance_resolution": {
+        "source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+        "evidence": "docs/upstream/integration/eve-retained-history-closure-20261124.json",
+        "verification": "Closes the native legacy-history-current-fact-projection P1 acceptance. Retained stored conversations, reasoning, tools, approvals, sign-ins, child sessions, clears and compaction render as current facts from zero and midstream after reconstructing the original prefix. Unknown original slots advance coverage; saved arrays reject mixed sessions and unfinished interactions retain their owners. The unchanged pinned Protocol conversion and its full191-case proof are composed explicitly. Finite and live native history use decoded original record positions, independent of split/coalesced physical chunks. Live split UTF8/incomplete lines, unknown-slot progress, independent abort, from-zero/mid/recent cursors, recent500-record/4MiB selected-window bounds and cold SQLite reconnect are exercised. An oversized earlier prefix cannot invalidate a small recent window. Malformed final data cannot produce a successful end marker. An actual durable terminal source owner ends follow at its captured physical tail even without StreamClosed; private stream closure also ends observation. Nonterminal source owners continue waiting even without a local worker. Public terminal cards, local worker eligibility and history projection never supply execution, credential, caller, retirement, successor or replay authority. Root access/scheduler restrictions and exact descendant proofs remain. History observation never registers a modern receipt baseline or enables its delivery ingress. 1227 distinct composed final cases qualify the delivered source:1036 fresh (native history17, actual entry22, Eve HTTP178, Channel354, Session465) and191 unchanged Protocol cases. Two existing Session probes and two repeated Eve subprocess runs are excluded. The additional older Runtime mock target has the same18 failures on canonical and candidate source; both exact failed images and comparison are retained/excluded. No full-repository pass is claimed. Strict production/owning checks, format/diff, ledger and Adam/CLI compilation pass; only docs follow the tested runtime. Canonical accepted source1b249ccb published through original automaticf5e192dd, signed8436. Remote and saved signatures, exact source/tree/recipe/archive binding, fresh actual Linux CLI and temporary cleanup pass. Commit-to-CLI860.999091s:605s queued,208s building. Native SDK behavior is established by the source tests separately from CLI packaging; no deployed SDK, System, tenant or Hamster claim. No manual build retry. Broader current call/task/child producers, current client/remote interoperability and general owner recovery/global retirement remain their separate open P1s. This closes one retained-history acceptance, not those broader contracts. Frozen639-record review and648-gap inventory remain intact.",
+        "whole_gap_credit": 1,
+        "requested_scope_complete": true,
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+          "original_build_id": "f5e192dd5ec793f23dee532e3d24a73f925e733d820043979aeed7d38265e618",
+          "signed_generation": 8436,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1b249ccbae8f6fb33da67870ff155b788f68aff5/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T06:19:44+00:00",
+            "queued": "2026-11-25T06:19:50+00:00",
+            "started": "2026-11-25T06:29:55+00:00",
+            "finished": "2026-11-25T06:33:23+00:00",
+            "independent_publication_observed": "2026-11-25T06:34:00.259394+00:00",
+            "fresh_cli_smoke": "2026-11-25T06:34:04.999091+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 860.999091,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-retained-history-follow/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "07457a19d682b899dcfa6a242a4575fa55af951accf1449b7c4d306eec86c3ca",
+          "packet_manifest_sha256": "15297a319a8a13a24b4705b2dee63e5a86f9df3f26795249a21f71f783e5bd3d",
+          "packet_files": 18,
+          "whole_gap_credit": 1,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Native retained-history current-fact acceptance plus original component publication and fresh CLI packaging; no deployed SDK or tenant."
+        }
       }
     },
     {
@@ -25368,10 +25475,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
-    "implemented_gap_entries": 169,
-    "open_gap_entries": 479,
-    "evidence": "docs/upstream/integration/eve-same-turn-human-wait-closure-20261124.json",
+    "source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+    "implemented_gap_entries": 170,
+    "open_gap_entries": 478,
+    "evidence": "docs/upstream/integration/eve-retained-history-closure-20261124.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -26708,6 +26815,44 @@
           "hamster_deployment": "excluded_by_user",
           "scope": "Native same-turn workflow/child human-wait acceptance plus original component publication and fresh CLI packaging; no deployed SDK or tenant."
         }
+      },
+      {
+        "source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+        "gap_entries": 1,
+        "gap_keys": [
+          "legacy-history-current-fact-projection"
+        ],
+        "evidence": "docs/upstream/integration/eve-retained-history-closure-20261124.json",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+          "original_build_id": "f5e192dd5ec793f23dee532e3d24a73f925e733d820043979aeed7d38265e618",
+          "signed_generation": 8436,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1b249ccbae8f6fb33da67870ff155b788f68aff5/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T06:19:44+00:00",
+            "queued": "2026-11-25T06:19:50+00:00",
+            "started": "2026-11-25T06:29:55+00:00",
+            "finished": "2026-11-25T06:33:23+00:00",
+            "independent_publication_observed": "2026-11-25T06:34:00.259394+00:00",
+            "fresh_cli_smoke": "2026-11-25T06:34:04.999091+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 860.999091,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-retained-history-follow/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "07457a19d682b899dcfa6a242a4575fa55af951accf1449b7c4d306eec86c3ca",
+          "packet_manifest_sha256": "15297a319a8a13a24b4705b2dee63e5a86f9df3f26795249a21f71f783e5bd3d",
+          "packet_files": 18,
+          "whole_gap_credit": 1,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Native retained-history current-fact acceptance plus original component publication and fresh CLI packaging; no deployed SDK or tenant."
+        }
       }
     ],
     "partial_batches": [
@@ -27667,10 +27812,40 @@
           "legacy-history-current-fact-projection"
         ],
         "evidence": "docs/upstream/integration/eve-native-retained-history-follow-20261124.json",
-        "status": "verified_native_retained_history_acceptance_publication_pending",
+        "status": "qualified_native_scope_and_component_publication",
         "closed_gap_entries": 0,
         "candidate_whole_gap_credit": 1,
-        "note": "## Live retained-history current facts\n\nRetained pre-upgrade sessions support read-only current-profile live history as well as finite snapshots. An explicit Runtime history-follow method keeps this observation separate from modern receipt publication. Its default is unsupported; the native implementation rechecks history readability and refuses modern baselines on this retained-only path. Root authentication, ownership and scheduler restrictions still precede ordinary and descendant routes. Native modern get_session_lines and delivery ingress do not acquire a baseline from history observation.\n\nEvery follow reconstructs the original immutable prefix before its requested decoded-record cursor. Unknown original records advance with the existing position marker. Physical byte chunks, including split UTF-8 and incomplete lines, never redefine source positions. Recent cursors are captured from complete original records and retain the existing 500-record/4MiB selected-window limits; a large older prefix does not reject a valid recent window. Public history remains evidence of recorded work and never grants execution, caller, credential, successor or recovery authority.\n\nA follow waits for new bytes while its actual durable source run is nonterminal, regardless of local worker availability. It wakes on relevant native store notices with the existing 500ms fallback poll. Once that exact source is durably terminal, the reader captures its final physical tail and drains only that prefix, including when the legacy owner omitted StreamClosed. Missing committed chunks and malformed final partial records fail instead of producing a successful ending. Explicit source-stream closure also ends the observation. Dropping or aborting one observer drops its own subscription without changing the owner or another observer. Existing stream lease and heartbeat behavior remain.\n\nNative memory/SQLite and actual HTTP response tests cover from-zero, midstream and recent cursors, live split writes, unknown-slot progress, independent abort, durable terminal-tail ending, malformed final data, partial recent tails, selected-window budgets and cold SQLite reconnect. Full owning protocol/history/route evidence remains the basis for saved-array validation, reasoning/tool/approval/sign-in/child/clear/compaction conversion, child origin and trace preservation. Component CLI packaging cannot establish a deployed SDK. No consumer/System/tenant/Hamster deployment is included.\n"
+        "note": "## Live retained-history current facts\n\nRetained pre-upgrade sessions support read-only current-profile live history as well as finite snapshots. An explicit Runtime history-follow method keeps this observation separate from modern receipt publication. Its default is unsupported; the native implementation rechecks history readability and refuses modern baselines on this retained-only path. Root authentication, ownership and scheduler restrictions still precede ordinary and descendant routes. Native modern get_session_lines and delivery ingress do not acquire a baseline from history observation.\n\nEvery follow reconstructs the original immutable prefix before its requested decoded-record cursor. Unknown original records advance with the existing position marker. Physical byte chunks, including split UTF-8 and incomplete lines, never redefine source positions. Recent cursors are captured from complete original records and retain the existing 500-record/4MiB selected-window limits; a large older prefix does not reject a valid recent window. Public history remains evidence of recorded work and never grants execution, caller, credential, successor or recovery authority.\n\nA follow waits for new bytes while its actual durable source run is nonterminal, regardless of local worker availability. It wakes on relevant native store notices with the existing 500ms fallback poll. Once that exact source is durably terminal, the reader captures its final physical tail and drains only that prefix, including when the legacy owner omitted StreamClosed. Missing committed chunks and malformed final partial records fail instead of producing a successful ending. Explicit source-stream closure also ends the observation. Dropping or aborting one observer drops its own subscription without changing the owner or another observer. Existing stream lease and heartbeat behavior remain.\n\nNative memory/SQLite and actual HTTP response tests cover from-zero, midstream and recent cursors, live split writes, unknown-slot progress, independent abort, durable terminal-tail ending, malformed final data, partial recent tails, selected-window budgets and cold SQLite reconnect. Full owning protocol/history/route evidence remains the basis for saved-array validation, reasoning/tool/approval/sign-in/child/clear/compaction conversion, child origin and trace preservation. Component CLI packaging cannot establish a deployed SDK. No consumer/System/tenant/Hamster deployment is included.\n",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "1b249ccbae8f6fb33da67870ff155b788f68aff5",
+          "original_build_id": "f5e192dd5ec793f23dee532e3d24a73f925e733d820043979aeed7d38265e618",
+          "signed_generation": 8436,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1b249ccbae8f6fb33da67870ff155b788f68aff5/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T06:19:44+00:00",
+            "queued": "2026-11-25T06:19:50+00:00",
+            "started": "2026-11-25T06:29:55+00:00",
+            "finished": "2026-11-25T06:33:23+00:00",
+            "independent_publication_observed": "2026-11-25T06:34:00.259394+00:00",
+            "fresh_cli_smoke": "2026-11-25T06:34:04.999091+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 860.999091,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-retained-history-follow/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "07457a19d682b899dcfa6a242a4575fa55af951accf1449b7c4d306eec86c3ca",
+          "packet_manifest_sha256": "15297a319a8a13a24b4705b2dee63e5a86f9df3f26795249a21f71f783e5bd3d",
+          "packet_files": 18,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+        }
       }
     ],
     "git_working_directory_in_progress": {
