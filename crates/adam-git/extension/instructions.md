@@ -7,3 +7,5 @@ Use `gh-signed-commit --repo owner/name --branch branch -m headline` to publish 
 After an interrupted or failed command inspect its original outcome. The same dispatched call cannot fetch again or repeat publication; signing in does not replay it. Source write uncertainty retains the exact native mutation owner and pending completion. Keep its original cleanup/reconciliation responsibility rather than issuing a replacement command.
 
 PR diff accepts `--patch` or `--name-only` and forces `--color=never`. PR checks accepts optional `--required`, returns bounded text and preserves the installed CLI exit code. No watch, browser, jq, templates or JSON check formatting.
+
+PR merge requires one numeric PR, exact `--repo owner/name`, full nonzero 40-digit `--match-head-commit` and exactly one `--merge`, `--squash` or `--rebase`. Inspect the PR head first through the existing read/API command. No admin bypass, branch deletion, author overrides, files or explicit auto-merge controls. Repository merge-queue rules may defer the merge; acceptance is not proof of completion. An uncertain result never authorizes repeating the original mutation.

@@ -376,3 +376,104 @@ fn pr_reads_refuse_discovery_files_programs_and_unbounded_watch() {
         assert!(validate_command(&input).is_err());
     }
 }
+
+#[test]
+fn explicit_expected_head_merge_requires_original_repository_mutation_intent() {
+    for method in ["--merge", "--squash", "--rebase"] {
+        let input = GitHubShellInput {
+            command: format!(
+                "gh pr merge 12 --repo acme/widgets --match-head-commit {} {method}",
+                "1".repeat(40)
+            ),
+            description: "Merge the approved PR head".into(),
+            repository: None,
+            working_directory: None,
+        };
+        let command =
+            validate_command(&input).expect("explicit expected-head merge must be supported");
+        assert!(command.mutates_repository_object);
+        assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
+        assert!(
+            command
+                .argv
+                .contains(&format!("--match-head-commit={}", "1".repeat(40)))
+        );
+        assert!(command.argv.contains(&method.to_string()));
+        assert!(
+            selected_source(&input, false, "/workspace")
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn expected_head_merge_refuses_implicit_targets_methods_and_additional_effects() {
+    let head = "1".repeat(40);
+    for (resource, suffix) in [
+        ("pr", ""),
+        ("pr", "--merge --squash"),
+        ("pr", "--merge --merge"),
+        ("pr", "--merge=true"),
+        ("pr", "--merge --auto"),
+        ("pr", "--merge --admin"),
+        ("pr", "--merge --delete-branch"),
+        ("pr", "--merge --disable-auto"),
+        ("pr", "--merge --body-file /proc/self/environ"),
+        ("pr", "--merge --author-email stranger@example.invalid"),
+        ("pr", "--merge --subject title"),
+        ("pr", "--merge --body text"),
+        ("issue", "--merge"),
+    ] {
+        let input = GitHubShellInput {
+            command: format!(
+                "gh {resource} merge 12 --repo acme/widgets --match-head-commit {head} {suffix}"
+            ),
+            description: "Explicit merge".into(),
+            repository: None,
+            working_directory: None,
+        };
+        assert!(validate_command(&input).is_err(), "{resource} {suffix}");
+    }
+    for head in [
+        "HEAD",
+        "",
+        "1234567",
+        "0000000000000000000000000000000000000000",
+        "111111111111111111111111111111111111111g",
+    ] {
+        let input = GitHubShellInput {
+            command: format!(
+                "gh pr merge 12 --repo acme/widgets --match-head-commit='{head}' --merge"
+            ),
+            description: "Explicit merge".into(),
+            repository: None,
+            working_directory: None,
+        };
+        assert!(validate_command(&input).is_err(), "{head}");
+    }
+    for number in [
+        "",
+        "0",
+        "topic",
+        "https://github.com/other/repo/pull/12",
+        "12 13",
+    ] {
+        let input = GitHubShellInput {
+            command: format!(
+                "gh pr merge {number} --repo acme/widgets --match-head-commit {head} --merge"
+            ),
+            description: "Explicit merge".into(),
+            repository: None,
+            working_directory: None,
+        };
+        assert!(validate_command(&input).is_err(), "{number}");
+    }
+    let input = GitHubShellInput {
+        command: format!("gh pr merge 12 --repo acme/widgets --match-head-commit {head} --merge"),
+        description: "Wrong repository".into(),
+        repository: Some("other/private".into()),
+        working_directory: None,
+    };
+    assert!(validate_command(&input).is_err());
+}

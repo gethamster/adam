@@ -26,12 +26,13 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                 | "reopen"
                 | "diff"
                 | "checks"
+                | "merge"
         )
     {
-        return Err("Supported issue and pull-request commands are list, view, create, edit, comment, close, reopen, and PR diff/checks.".into());
+        return Err("Supported issue and pull-request commands are list, view, create, edit, comment, close, reopen, and PR diff/checks/merge.".into());
     }
-    if !pull_request && matches!(action, "diff" | "checks") {
-        return Err("Diff and checks require a pull request.".into());
+    if !pull_request && matches!(action, "diff" | "checks" | "merge") {
+        return Err("Diff, checks and merge require a pull request.".into());
     }
     let mut index = 3;
     let number = if !matches!(action, "list" | "create") {
@@ -65,11 +66,14 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
             continue;
         }
         if ((action == "diff" && matches!(flag, "--patch" | "--name-only"))
-            || (action == "checks" && flag == "--required"))
+            || (action == "checks" && flag == "--required")
+            || (action == "merge" && matches!(flag, "--merge" | "--squash" | "--rebase")))
             && inline.is_none()
         {
-            if !switches.insert(flag.to_string()) || (action == "diff" && switches.len() > 1) {
-                return Err("Repeated or conflicting PR read options are not supported.".into());
+            if !switches.insert(flag.to_string())
+                || (matches!(action, "diff" | "merge") && switches.len() > 1)
+            {
+                return Err("Repeated or conflicting PR options are not supported.".into());
             }
             index += 1;
             continue;
@@ -79,6 +83,7 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                 "list" => matches!(flag, "--json" | "--limit" | "--state"),
                 "view" => flag == "--json",
                 "diff" => flag == "--color",
+                "merge" => flag == "--match-head-commit",
                 "create" => {
                     matches!(flag, "--title" | "--body")
                         || (pull_request && matches!(flag, "--head" | "--base"))
@@ -154,6 +159,16 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                     "Repository title and body values must be nonempty literal text.".into(),
                 );
             }
+        }
+    } else if action == "merge" {
+        if switches.len() != 1
+            || !values.get("--match-head-commit").is_some_and(|head| {
+                head.len() == 40
+                    && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && head.bytes().any(|byte| byte != b'0')
+            })
+        {
+            return Err("PR merge requires a full nonzero 40-digit expected head SHA and exactly one merge method.".into());
         }
     } else if action == "diff" {
         if values.get("--color").is_some_and(|color| color != "never") {

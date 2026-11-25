@@ -65,6 +65,12 @@ impl journey::Journey {
                 )
             }),
         );
+        inputs.extend(["--merge", "--squash", "--rebase"].into_iter().map(|method| {
+            (format!("pr-merge-{method}"), json!({
+                "command":format!("gh pr merge 1 --repo acme/widgets --match-head-commit {} {method}", "1".repeat(40)),
+                "description":"Merge one explicit approved PR head", "repository":"acme/widgets"
+            }))
+        }));
         for (_, input) in &inputs {
             assert_eq!(
                 resolve_tool_approval(&set, "gh", "mutation-policy", input, None)
@@ -139,6 +145,16 @@ impl journey::Journey {
             panic!("the acknowledged mutation must not be admitted twice")
         };
         assert!(error.to_string().contains("cannot be executed again"));
+        let Err(error) = journal
+            .begin(InlineCompletionCall {
+                tool_name: "gh".into(),
+                tool_call_id: inputs.last().unwrap().0.clone(),
+            })
+            .await
+        else {
+            panic!("the exact merge call cannot be admitted twice")
+        };
+        assert!(error.to_string().contains("cannot be executed again"));
         assert_eq!(
             before,
             (
@@ -150,14 +166,32 @@ impl journey::Journey {
             )
         );
         // The first allowed call reuses the valid caller token from the denial; each actual
-        // credential rejection then evicts it. Policy still sees all thirteen actual commands.
-        assert_eq!(before, (12, 13, 12, 12, 13));
+        // credential rejection then evicts it. Policy still sees all sixteen actual commands.
+        assert_eq!(before, (15, 16, 15, 15, 16));
         for (request, _, _) in self.requests.lock().iter() {
             assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
             assert_eq!(request.token, TOKEN);
             assert_eq!(request.scope, GitHubCredentialScope::User);
             assert!(request.argv.contains(&"--repo=acme/widgets".into()));
             assert_eq!(request.argv[3], "1");
+            if request.argv[2] == "merge" {
+                assert!(
+                    request
+                        .argv
+                        .contains(&format!("--match-head-commit={}", "1".repeat(40)))
+                );
+                assert_eq!(
+                    request
+                        .argv
+                        .iter()
+                        .filter(|value| matches!(
+                            value.as_str(),
+                            "--merge" | "--squash" | "--rebase"
+                        ))
+                        .count(),
+                    1
+                );
+            }
         }
         assert!(
             !serde_json::to_string(&adam_context::serialize_context(&context.lock()).unwrap())

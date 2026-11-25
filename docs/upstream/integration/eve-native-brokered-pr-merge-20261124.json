@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "source_commit": "38f20743e487c9d36d416ef5f6fb0cc443824e4d",
+  "gap_keys": [
+    "brokered-github-shell"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "distinct_passed": 105,
+  "fresh_passed": 105,
+  "reused_passed": 0,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-brokered-pr-merge/qualification-receipt.json",
+  "worker_receipt_sha256": "1ad3d09841bb212d09b8de93b4aa8f6bfdc73383533b5482bc7e9cc305bf4bfc",
+  "artifact_manifest_sha256": "2327a67b693558a69ca456ca059a95fced95f58f2fb28e95647115c72feea8f5",
+  "source_manifest_sha256": "9069a4e2c747ad5bd3b7fd9ecfa24a5f91cc0962c7100a09c5a9ed8614254e47",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-brokered-pr-merge/source/source.patch",
+  "source_patch_sha256": "84185e0d29883681d738f7de5944fabab6d4f83d32cb76781f1443d99d639da4",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-brokered-pr-merge-verification.json",
+  "root_verification_sha256": "c0e26dca2e4a8f3334124132253ec1debb70a026ec2f7c50790bb3f776d3e712",
+  "acceptance_and_limits": [
+    "Allow gh pr merge for one positive numeric PR, exact --repo, full nonzero40hex --match-head-commit and exactly one explicit --merge/--squash/--rebase. No admin bypass, branch deletion, file/editor input, author override or explicit auto-merge controls. GitHub owns its normal repository merge-queue behavior, including deferred admission; successful command acceptance does not prove the PR merged. Preserve original caller approval, token scope, final argv authorizer, original once-only mutation intent and isolated credential cleanup. Native fixture uses synthetic invalid credentials and performs no real merge. Broader Git/gh P1 remains open; zero whole-gap credit. No Hamster deployment.\n",
+    "105 fresh final cases:104 full Git library passes and one actual mounted journey with eight prior mutations, four reads and three expected-head merge methods. Four existing ignored library probes and15 unrelated native integration cases excluded.",
+    "Actual Docker/private journal, original caller token scope, agent-wide approval, authorizer denial before effects, final expected-head argv, exact credential cleanup, unchanged checkout and duplicate original merge admission refusal pass. Synthetic invalid credentials; no authenticated positive or live merge/deployed SDK claim.",
+    "The installed immutable CLI help confirms match-head support. Normal GitHub merge queues may defer server effects; command acceptance is not proof of completed merge. No administrator bypass, branch deletion, file/author overrides or explicit auto-merge controls are exposed.",
+    "Existing original private mutation namespace, coordinate encoding and intent format remain unchanged. No wire/private authority schema, dependency, model/provider or service change. General Git/gh variants, push/clone/local mutation and broader P1 acceptance remain open. No SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "external_evidence": [],
+  "runtime_source_composition": {
+    "all_final_gates_exact_final_source": true
+  },
+  "unresolved": [
+    "original automatic component publication",
+    "remaining general Git/GitHub command P1 acceptance"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

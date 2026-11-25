@@ -95,6 +95,21 @@ These commands follow the [GitHub CLI issue edit](https://cli.github.com/manual/
 
 Every repository mutation passes its final canonical arguments, original caller and actual token scope to the configured authorizer before leasing credentials. Agent-wide approval, isolated execution, redaction and positive cleanup remain the same. Edit, comment, close and reopen use the original private create-dispatch namespace and exact invocation coordinates before their first command; an older intent therefore still prevents replay or retargeting. A credential refusal or uncertain response cannot automatically resend that mutation. Local repository state stays unchanged.
 
+## Merging an expected PR head
+
+`gh pr merge 123 --repo owner/name --match-head-commit <full-sha> --squash` requests a merge
+of one explicit PR at its expected head. Supply a full nonzero40-digit hexadecimal SHA and
+exactly one of `--merge`, `--squash` or `--rebase`. Read the actual PR head first with the
+existing API command. The final canonical arguments, original caller and actual token scope
+pass the same approval and authorizer checks, and the mutation intent is retained before
+execution. An uncertain response cannot dispatch the original call again.
+
+Admin bypass, branch deletion, author overrides, body files and explicit auto-merge controls
+are unavailable. GitHub's repository merge-queue rules still apply and may defer the merge;
+command acceptance does not establish completed merge. Inspect the PR before making a new
+request. The subset follows the [GitHub CLI merge contract](https://cli.github.com/manual/gh_pr_merge).
+The native fixture uses synthetic invalid credentials and performs no live merge.
+
 ## Signed commits
 
 Use `gh-signed-commit --repo owner/name --branch branch -m headline` through the mounted `gh` tool to publish the staged index of the sandbox workspace root or selected `workingDirectory` checkout. `-b` supplies a body. The local target branch must already be selected. Without `--base`, its remote branch must also exist and have the same HEAD. To create a missing remote branch, add an explicit `--base base-branch`; that base must exist remotely and its checked head must equal the private local snapshot HEAD. A target that already exists with `--base` refuses before mutation. The tool does not create or switch the local branch, discover a default base, or publish an unrelated index. If the tool's `repository` input is supplied, it must match `--repo`. The mounted path supports ordinary v2/v3 indexes whose tracked files are non-executable regular files. It does not support linked worktrees, gitfiles, packed refs, split or sparse indexes, executable tracked files, symlinks, submodules, alternate object stores, or Git metadata outside the workspace.
