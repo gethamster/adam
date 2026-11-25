@@ -459,8 +459,12 @@ and receiving call, and one answered fact per question. Current facts exclude
 credentials and private callback data. Failed canonical, source-namespace and
 premature-result diagnostics remain preserved and excluded from the final count.
 
-This completes the native same-turn human-wait acceptance journey. Whole-gap
-closure awaits the original automatic component publication and fresh CLI
-verification; broader current-fact production and remote/retired-owner contracts
-retain their own open gaps. No SDK-consumer, System, tenant or Hamster deployment
-is included.
+The native same-turn human-wait P1 is qualified by accepted Source7a95eab0 and
+its original automatic4defa237/signed8385 publication. Exact source/tree/recipe,
+remote and saved signatures, archive binding and fresh Linux CLI pass in8m20s.
+The delivered source also verifies SQLite reopen after a partial typed answer;
+its complete27-case child suite replaces the earlier26, for649 relevant composed
+cases within746 delivered-source cases. The earlier63554eeb build was superseded
+while queued and has no own artifact. Broader current-fact production and
+remote/retired-owner contracts retain their own open gaps. No SDK-consumer,
+System, tenant or Hamster deployment is included.

@@ -76,6 +76,42 @@
   },
   "verification": "Scoped native same-turn question acknowledgment increment. Canonical production with only native fixture changes reproduces the missing current settlement after an actual nested answer. The original question descriptor, recorded blocking workflow body and full input identity, live claimed local child and exact child native routeProxiedDeliver acknowledgment must all match. Public resolved cards do not confer acknowledgment, callback, credential or execution authority. Incoming authorization sources are compared in the same recorded workflow namespace as original admissions. The guard refuses copied answer text, child identity, parent call and request identity before the legacy proxy can retire a live question. Current settlement additionally verifies the actual completed parent forwarding source, original receiving turn and open interaction. Native child source verification retains existing full origin, authenticated response, request and completion checks. Forwarding remains transport evidence and cannot settle a response receipt or publish a remaining-question pause. Verified child acknowledgment settles exactly its original current interaction and response. Typed Respond receipts wait for all answers carried by that native receipt before returning the remaining open siblings. The last answer waits for actual parent completion. Legacy Send does not acquire premature response-only settlement. 648 distinct final passing cases across complete affected Session library, Subagents native children, nested delegation, workflow body/run, cancellation and turn/coordination/workflow owner suites. Two existing library probes ignored and excluded; zero filtered. Worker/SQLite fixtures exercise direct and actual nested workflows, two deterministic provider sign-ins, partial typed answers and a combined two-answer Respond, held and final cold reopen, exact cancellation and copied notices. Partial result returns only the remaining question; final result is Completed without interactions, with one original turn and receiving call and exactly one answered fact per question. Existing forged-sign-in and private data exclusion controls remain passing. The first acknowledgment-only candidate passed the legacy response journey. Typed controls exposed a raw-versus-parent namespace refusal, then a receipt that settled on forwarding and still returned the answered question. Both failures and exact images remain retained and unqualified. Earlier focused passes and initial strict collapsible-if failure are excluded from final counts. All final gates compile identical production and test bytes; only documentation follows. Strict owning lint, facade/CLI compilation, format/diff and frozen review digest pass. All images are gzip byte-verified before raw retirement and bounded external packet references are verified. One bounded44GiB shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, product model/provider, service or release configuration change. Broader current fact producers, remote interoperability, historical owner reconstruction, active-parent-notification cold recovery, global retirement, live external provider and OS restart remain separate unqualified work. Native tests and a standalone CLI archive do not establish a deployed SDK consumer. Endpoint remains canonical main, original automatic component publication and fresh Linux CLI; no manual build retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain168 whole closures and15 P1 until the same-turn acceptance and original publication are qualified.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_carried_forward_after_original_supersession",
+    "accepted_source_commit": "63554eeb838b98451f0803c57fc8fc7110845730",
+    "original_build_id": "a80ce8d4a247fa539f69048d3d7759dd2153dc926ca4b108cb6f4985acd871b0",
+    "own_artifact": false,
+    "publication_verified": false,
+    "supersession_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-question-acks-publication-superseded.json",
+    "supersession_proof_sha256": "01917f16d95cd8f84f326634f2e85899bcb4d042df926f87d4840fcb753f7741",
+    "packet_manifest_sha256": "5f00e8c07797a2521684ec17d1a94c1052f93682c96064bfbe6c9363c0556186",
+    "carried_forward_source": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+    "carried_forward_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+    "carry_publication_pending": false,
+    "manual_retry": false,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "qualified_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+    "qualified_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+    "signed_generation": 8385,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "carry_forward_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-signed-new-branch-publication-verification.json",
+    "carry_forward_verification_sha256": "fcbffbf77373adc0477c2340935dde4389feb7e8db11d08dad7344a8eb02ba87",
+    "own_publication_verified": false,
+    "carried_forward_publication_verified": true,
+    "carry_forward_remote_and_saved_signatures_verified": true,
+    "carry_forward_source_tree_recipe_archive_binding_verified": true,
+    "carry_forward_fresh_actual_linux_cli_smoke": true,
+    "carry_forward_timeline_utc": {
+      "commit": "2026-11-25T04:43:32+00:00",
+      "queued": "2026-11-25T04:43:37+00:00",
+      "started": "2026-11-25T04:47:18+00:00",
+      "finished": "2026-11-25T04:51:33+00:00",
+      "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+      "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+    }
   }
 }

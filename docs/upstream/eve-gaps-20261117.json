@@ -248,7 +248,7 @@
         {
           "source_commit": "3aa4e056c38590871dbafdd7603027c0a530f1d9",
           "evidence": "docs/upstream/integration/eve-signed-new-branch-20261124.json",
-          "status": "verified_native_scoped_partial_publication_pending",
+          "status": "verified_native_scoped_partial_publication_qualified",
           "whole_gap_credit": 0,
           "note": "Scoped brokered-github-shell P1 increment: mounted signed publication can create a missing remote branch only with explicit --base. The selected ordinary source checkout already has the target local branch selected. The actual remote base head must match the immutable private snapshot HEAD before any mutation. An existing target with --base, absent base or local/remote drift refuses before dispatch. Existing-branch publication without --base and the host-owned helper retain their existing contracts. One existing durable dispatch intent covers both create-ref and createCommitOnBranch. It binds the original Session/tool/call, parent credential scope, selected source chain, complete command input and snapshot. Intent is recorded before the first ref mutation. Successful create-ref must return the exact target ref, commit type and checked base SHA before the expectedHeadOid commit mutation. A creation race or uncertain/malformed/refused acknowledgment stops before commit. An uncertain commit leaves local metadata untouched; a repeated same call cannot dispatch again. The caller must inspect remote state before making a new authorized call; the implementation never deletes a possibly created branch or invents a successful result. Per-command original caller/token/repository authorization, agent-wide approval, host-only token handling, credential overlay revocation and private verified object/apply transaction remain unchanged owners. The authorizer receives the complete --base argv. Public output, errors and tool descriptions grant no execution, credential or replay authority. Source helpers do not run through the private credential path. Source root and selected nested checkout keep unrelated files and sibling identities unchanged. 746 composed distinct final cases:124 fresh on the final runtime (complete Git library96; actual native private Git fixture1 containing14 scenarios; complete Subagents child target27), plus622 unchanged Session/Workflow owning cases from the sealed648-case question acknowledgment base with its26-case child target superseded, not added. Four ignored Git native tests in the library include the one explicitly run; three remain unrun. Two existing Session library probes remain excluded. The exact selected native fixture reports99 filtered cases, which are not added; full Git and child targets report zero filtered. Strict Git and child owning targets and Adam/CLI consumers pass. The extra cold partial-answer test passes real worker/SQLite on canonical production and is included in the final27, not counted again. Positive native private fixtures cover new remote-branch creation at root and selected nested checkout, exact staged objects, original local apply, source drift, unknown repair, hidden dirtiness, invalid objects, old unbound stages, once-only dispatch and source helper exclusion. Unit controls cover missing/drifting base, pre-existing target, failed intent, create-ref race, truncated/refused/wrong ref/type/SHA acknowledgment and GraphQL failure or lost response after ref creation. Synthetic GitHub HTTP, local bundle/object transport and real Docker mutation isolation are separate evidence; no live GitHub write, cryptographic signature, combined mounted authenticated positive flow, external provider or deployed SDK claim. Canonical production plus test-only changes reproduces the new-branch refusal. Earlier focused passes, compile-only private-field test placement failure, size-guarded strict stop and native old POST-count assertion failure remain unqualified/excluded. The native failure reached correct two-write publication, local apply and repeat refusal; its assertion now distinguishes one ref plus one commit. Two exact failed-test containers and volumes were retired after label/owner verification. Twelve inactive shared-target test images were gzip byte-verified and archived in two bounded sealed packets before raw retirement; the target bound was not raised. Final production/test bytes are identical after documentation only, and all final executable images are gzip byte-verified before raw retirement. One44GiB bounded shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, model/provider, credential or build-service configuration change. No new worktree or Docker daemon installation. Broader Git/gh variants, clone/push and arbitrary local mutation remain open; zero whole-gap credit. Canonical main, original automatic component publication and fresh Linux CLI remain the endpoint. No manual build retry or SDK-consumer/System/tenant/Hamster deployment."
         }
@@ -259,7 +259,37 @@
         "verification": "Scoped brokered-github-shell P1 increment: mounted signed publication can create a missing remote branch only with explicit --base. The selected ordinary source checkout already has the target local branch selected. The actual remote base head must match the immutable private snapshot HEAD before any mutation. An existing target with --base, absent base or local/remote drift refuses before dispatch. Existing-branch publication without --base and the host-owned helper retain their existing contracts. One existing durable dispatch intent covers both create-ref and createCommitOnBranch. It binds the original Session/tool/call, parent credential scope, selected source chain, complete command input and snapshot. Intent is recorded before the first ref mutation. Successful create-ref must return the exact target ref, commit type and checked base SHA before the expectedHeadOid commit mutation. A creation race or uncertain/malformed/refused acknowledgment stops before commit. An uncertain commit leaves local metadata untouched; a repeated same call cannot dispatch again. The caller must inspect remote state before making a new authorized call; the implementation never deletes a possibly created branch or invents a successful result. Per-command original caller/token/repository authorization, agent-wide approval, host-only token handling, credential overlay revocation and private verified object/apply transaction remain unchanged owners. The authorizer receives the complete --base argv. Public output, errors and tool descriptions grant no execution, credential or replay authority. Source helpers do not run through the private credential path. Source root and selected nested checkout keep unrelated files and sibling identities unchanged. 746 composed distinct final cases:124 fresh on the final runtime (complete Git library96; actual native private Git fixture1 containing14 scenarios; complete Subagents child target27), plus622 unchanged Session/Workflow owning cases from the sealed648-case question acknowledgment base with its26-case child target superseded, not added. Four ignored Git native tests in the library include the one explicitly run; three remain unrun. Two existing Session library probes remain excluded. The exact selected native fixture reports99 filtered cases, which are not added; full Git and child targets report zero filtered. Strict Git and child owning targets and Adam/CLI consumers pass. The extra cold partial-answer test passes real worker/SQLite on canonical production and is included in the final27, not counted again. Positive native private fixtures cover new remote-branch creation at root and selected nested checkout, exact staged objects, original local apply, source drift, unknown repair, hidden dirtiness, invalid objects, old unbound stages, once-only dispatch and source helper exclusion. Unit controls cover missing/drifting base, pre-existing target, failed intent, create-ref race, truncated/refused/wrong ref/type/SHA acknowledgment and GraphQL failure or lost response after ref creation. Synthetic GitHub HTTP, local bundle/object transport and real Docker mutation isolation are separate evidence; no live GitHub write, cryptographic signature, combined mounted authenticated positive flow, external provider or deployed SDK claim. Canonical production plus test-only changes reproduces the new-branch refusal. Earlier focused passes, compile-only private-field test placement failure, size-guarded strict stop and native old POST-count assertion failure remain unqualified/excluded. The native failure reached correct two-write publication, local apply and repeat refusal; its assertion now distinguishes one ref plus one commit. Two exact failed-test containers and volumes were retired after label/owner verification. Twelve inactive shared-target test images were gzip byte-verified and archived in two bounded sealed packets before raw retirement; the target bound was not raised. Final production/test bytes are identical after documentation only, and all final executable images are gzip byte-verified before raw retirement. One44GiB bounded shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, model/provider, credential or build-service configuration change. No new worktree or Docker daemon installation. Broader Git/gh variants, clone/push and arbitrary local mutation remain open; zero whole-gap credit. Canonical main, original automatic component publication and fresh Linux CLI remain the endpoint. No manual build retry or SDK-consumer/System/tenant/Hamster deployment.",
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 500.03805,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-signed-new-branch/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "8fc7a8f19dc6a9235a1bb7de6a86db55108223733c73b5faf8400573d004472d",
+          "packet_manifest_sha256": "0cc79e706c8659e2e6df4f40d8a31f631819a35f4dc0c73c47703483060c324c",
+          "packet_files": 18,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+        }
       }
     },
     {
@@ -4124,7 +4154,7 @@
         "runtime_sdk_deployed": false,
         "hamster_deployment": "excluded_by_user",
         "cli_component_publication": {
-          "status": "superseded_while_queued_no_own_publication",
+          "status": "qualified_carried_forward_after_original_supersession",
           "accepted_source_commit": "dd247e1b0e495002c4557e79d10fc1e1b0896abb",
           "original_build_id": "5e4aa484e635dac492ecf77af27f2e2e260ea345215bd3ad94e9e97cd22a5bf5",
           "own_artifact": false,
@@ -4132,12 +4162,35 @@
           "supersession_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-signins-publication-superseded.json",
           "supersession_proof_sha256": "b9058c3b26b5ab3e8d07e17c9c3f981676cf2d007bb37580a77ef06fa76ab066",
           "packet_manifest_sha256": "8155a2d086db6571ec4b37105fbdbe40dba0f1fe7e4e695d0d860b65163d6056",
-          "carried_forward_source": "63554eeb838b98451f0803c57fc8fc7110845730",
-          "carried_forward_original_build_id": "a80ce8d4a247fa539f69048d3d7759dd2153dc926ca4b108cb6f4985acd871b0",
-          "carry_publication_pending": true,
+          "carried_forward_source": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "carried_forward_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "carry_publication_pending": false,
           "manual_retry": false,
           "whole_gap_credit": 0,
-          "hamster_deployment": "excluded_by_user"
+          "hamster_deployment": "excluded_by_user",
+          "qualified_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "qualified_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "carry_forward_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-signed-new-branch-publication-verification.json",
+          "carry_forward_verification_sha256": "fcbffbf77373adc0477c2340935dde4389feb7e8db11d08dad7344a8eb02ba87",
+          "own_publication_verified": false,
+          "carried_forward_publication_verified": true,
+          "carry_forward_remote_and_saved_signatures_verified": true,
+          "carry_forward_source_tree_recipe_archive_binding_verified": true,
+          "carry_forward_fresh_actual_linux_cli_smoke": true,
+          "carry_forward_timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          }
         }
       },
       "native_nested_question_acks": {
@@ -4146,7 +4199,46 @@
         "verification": "Scoped native same-turn question acknowledgment increment. Canonical production with only native fixture changes reproduces the missing current settlement after an actual nested answer. The original question descriptor, recorded blocking workflow body and full input identity, live claimed local child and exact child native routeProxiedDeliver acknowledgment must all match. Public resolved cards do not confer acknowledgment, callback, credential or execution authority. Incoming authorization sources are compared in the same recorded workflow namespace as original admissions. The guard refuses copied answer text, child identity, parent call and request identity before the legacy proxy can retire a live question. Current settlement additionally verifies the actual completed parent forwarding source, original receiving turn and open interaction. Native child source verification retains existing full origin, authenticated response, request and completion checks. Forwarding remains transport evidence and cannot settle a response receipt or publish a remaining-question pause. Verified child acknowledgment settles exactly its original current interaction and response. Typed Respond receipts wait for all answers carried by that native receipt before returning the remaining open siblings. The last answer waits for actual parent completion. Legacy Send does not acquire premature response-only settlement. 648 distinct final passing cases across complete affected Session library, Subagents native children, nested delegation, workflow body/run, cancellation and turn/coordination/workflow owner suites. Two existing library probes ignored and excluded; zero filtered. Worker/SQLite fixtures exercise direct and actual nested workflows, two deterministic provider sign-ins, partial typed answers and a combined two-answer Respond, held and final cold reopen, exact cancellation and copied notices. Partial result returns only the remaining question; final result is Completed without interactions, with one original turn and receiving call and exactly one answered fact per question. Existing forged-sign-in and private data exclusion controls remain passing. The first acknowledgment-only candidate passed the legacy response journey. Typed controls exposed a raw-versus-parent namespace refusal, then a receipt that settled on forwarding and still returned the answered question. Both failures and exact images remain retained and unqualified. Earlier focused passes and initial strict collapsible-if failure are excluded from final counts. All final gates compile identical production and test bytes; only documentation follows. Strict owning lint, facade/CLI compilation, format/diff and frozen review digest pass. All images are gzip byte-verified before raw retirement and bounded external packet references are verified. One bounded44GiB shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, product model/provider, service or release configuration change. Broader current fact producers, remote interoperability, historical owner reconstruction, active-parent-notification cold recovery, global retirement, live external provider and OS restart remain separate unqualified work. Native tests and a standalone CLI archive do not establish a deployed SDK consumer. Endpoint remains canonical main, original automatic component publication and fresh Linux CLI; no manual build retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain168 whole closures and15 P1 until the same-turn acceptance and original publication are qualified.",
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_carried_forward_after_original_supersession",
+          "accepted_source_commit": "63554eeb838b98451f0803c57fc8fc7110845730",
+          "original_build_id": "a80ce8d4a247fa539f69048d3d7759dd2153dc926ca4b108cb6f4985acd871b0",
+          "own_artifact": false,
+          "publication_verified": false,
+          "supersession_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-question-acks-publication-superseded.json",
+          "supersession_proof_sha256": "01917f16d95cd8f84f326634f2e85899bcb4d042df926f87d4840fcb753f7741",
+          "packet_manifest_sha256": "5f00e8c07797a2521684ec17d1a94c1052f93682c96064bfbe6c9363c0556186",
+          "carried_forward_source": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "carried_forward_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "carry_publication_pending": false,
+          "manual_retry": false,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "qualified_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "qualified_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "carry_forward_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-signed-new-branch-publication-verification.json",
+          "carry_forward_verification_sha256": "fcbffbf77373adc0477c2340935dde4389feb7e8db11d08dad7344a8eb02ba87",
+          "own_publication_verified": false,
+          "carried_forward_publication_verified": true,
+          "carry_forward_remote_and_saved_signatures_verified": true,
+          "carry_forward_source_tree_recipe_archive_binding_verified": true,
+          "carry_forward_fresh_actual_linux_cli_smoke": true,
+          "carry_forward_timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          }
+        }
       }
     },
     {
@@ -4229,7 +4321,8 @@
         "nested_child_signin": "verified native",
         "client_response_and_current_work_projection": "verified native; browser/WASM not qualified",
         "already_journaled_swallowed_reports": "safe refusal verified; historical owner reconstruction remains unqualified",
-        "nested_current_question_answer_ack": "Verified native: actual child acknowledgment retires only its original question. Direct and nested typed partial results return only open siblings; final and combined answers await actual completion. Original component publication and whole same-turn acceptance qualification pending."
+        "nested_current_question_answer_ack": "Verified native and publication-qualified by Source7a95eab0/signed8385: partial, final, combined and partial-answer cold-reopen results preserve original call/turn and only open siblings. No deployed SDK claim.",
+        "owning_native_acceptance": "Complete; broader remote, current-fact producer and historical-owner work remains in its separate open P1s."
       },
       "workflow_authorization_owner_resolution": {
         "source_commit": "da82b8e2bfe736814c8f5a6a911ed8aab5fd901c",
@@ -4345,6 +4438,13 @@
           "status": "verified_native_scoped_partial_publication_pending",
           "whole_gap_credit": 0,
           "note": "Scoped native same-turn question acknowledgment increment. Canonical production with only native fixture changes reproduces the missing current settlement after an actual nested answer. The original question descriptor, recorded blocking workflow body and full input identity, live claimed local child and exact child native routeProxiedDeliver acknowledgment must all match. Public resolved cards do not confer acknowledgment, callback, credential or execution authority. Incoming authorization sources are compared in the same recorded workflow namespace as original admissions. The guard refuses copied answer text, child identity, parent call and request identity before the legacy proxy can retire a live question. Current settlement additionally verifies the actual completed parent forwarding source, original receiving turn and open interaction. Native child source verification retains existing full origin, authenticated response, request and completion checks. Forwarding remains transport evidence and cannot settle a response receipt or publish a remaining-question pause. Verified child acknowledgment settles exactly its original current interaction and response. Typed Respond receipts wait for all answers carried by that native receipt before returning the remaining open siblings. The last answer waits for actual parent completion. Legacy Send does not acquire premature response-only settlement. 648 distinct final passing cases across complete affected Session library, Subagents native children, nested delegation, workflow body/run, cancellation and turn/coordination/workflow owner suites. Two existing library probes ignored and excluded; zero filtered. Worker/SQLite fixtures exercise direct and actual nested workflows, two deterministic provider sign-ins, partial typed answers and a combined two-answer Respond, held and final cold reopen, exact cancellation and copied notices. Partial result returns only the remaining question; final result is Completed without interactions, with one original turn and receiving call and exactly one answered fact per question. Existing forged-sign-in and private data exclusion controls remain passing. The first acknowledgment-only candidate passed the legacy response journey. Typed controls exposed a raw-versus-parent namespace refusal, then a receipt that settled on forwarding and still returned the answered question. Both failures and exact images remain retained and unqualified. Earlier focused passes and initial strict collapsible-if failure are excluded from final counts. All final gates compile identical production and test bytes; only documentation follows. Strict owning lint, facade/CLI compilation, format/diff and frozen review digest pass. All images are gzip byte-verified before raw retirement and bounded external packet references are verified. One bounded44GiB shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, product model/provider, service or release configuration change. Broader current fact producers, remote interoperability, historical owner reconstruction, active-parent-notification cold recovery, global retirement, live external provider and OS restart remain separate unqualified work. Native tests and a standalone CLI archive do not establish a deployed SDK consumer. Endpoint remains canonical main, original automatic component publication and fresh Linux CLI; no manual build retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain168 whole closures and15 P1 until the same-turn acceptance and original publication are qualified."
+        },
+        {
+          "source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "evidence": "docs/upstream/integration/eve-same-turn-human-wait-closure-20261124.json",
+          "status": "verified_native_acceptance_publication_qualified",
+          "whole_gap_credit": 1,
+          "note": "Closes the native same-turn-workflow-human-wait P1 acceptance. Direct authored workflow and actual nested child each sign in twice and ask two questions. Partial typed responses settle only the acknowledged question and return only open siblings; a combined response waits for every answer acknowledgment, and the last answer waits for actual parent work. One original receiving call and turn remain until actual settlement. Native provenance stays authoritative: original admitted workflow body/input and complete identity, live claimed local child, completed native child authorization/answer sources, original question coordinates and actual parent forwarding source. Copied notices do not retire prompts or grant credential ACK. Original caller, provider and callback authority stay in their native owners; public facts omit credentials, callback links and private principal claims. Exact native worker/SQLite fixtures verify held sign-in reopen, final stable reopen and a further close/reopen after an acknowledged partial answer while its sibling and original parent call remain open. Two sign-in callbacks complete twice; current interaction/result facts and native private controls preserve exactly one completion per question, call and turn. Earlier actual HTTP provider completion/owner-ACK and client current-work proofs remain retained unchanged; no live provider or OS-process restart claim. 746 distinct cases qualify the delivered source:124 fresh (complete Git96, native private signed fixture1, complete Session-child27) and622 unchanged owning Session/Workflow cases. For this P1 the relevant649-case composition replaces the earlier26 child cases with27; unrelated Git97 cases are not extra human-wait proof. Two existing Session library probes are ignored/excluded. Full current-work and owner contracts are native tests, not a deployed SDK consumer claim. Canonical accepted source7a95eab0 published through original automatic4defa237, signed8385. Remote and saved signatures, exact source/tree/recipe/archive bindings, fresh actual Linux CLI and temporary artifact cleanup pass. Commit-to-CLI500.03805s:221s queued and255s build execution. Sourcesdd247e1b and63554eeb were superseded while queued, with no own artifacts; their full product behavior is retained and qualified by this source. No manual retry. The dependency on current delivery facts is satisfied for this acceptance journey; broader native child/current fact producers, remote/client interoperability, historical owner reconstruction, global retirement and other persistent-session contracts remain their separate open P1s. Runtime SDK, System, tenant and Hamster deployment are excluded by the user. This closes one P1, not those broader gaps."
         }
       ],
       "unproven_workflow_report": {
@@ -4379,7 +4479,7 @@
         "runtime_sdk_deployed": false,
         "hamster_deployment": "excluded_by_user",
         "cli_component_publication": {
-          "status": "superseded_while_queued_no_own_publication",
+          "status": "qualified_carried_forward_after_original_supersession",
           "accepted_source_commit": "dd247e1b0e495002c4557e79d10fc1e1b0896abb",
           "original_build_id": "5e4aa484e635dac492ecf77af27f2e2e260ea345215bd3ad94e9e97cd22a5bf5",
           "own_artifact": false,
@@ -4387,12 +4487,35 @@
           "supersession_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-signins-publication-superseded.json",
           "supersession_proof_sha256": "b9058c3b26b5ab3e8d07e17c9c3f981676cf2d007bb37580a77ef06fa76ab066",
           "packet_manifest_sha256": "8155a2d086db6571ec4b37105fbdbe40dba0f1fe7e4e695d0d860b65163d6056",
-          "carried_forward_source": "63554eeb838b98451f0803c57fc8fc7110845730",
-          "carried_forward_original_build_id": "a80ce8d4a247fa539f69048d3d7759dd2153dc926ca4b108cb6f4985acd871b0",
-          "carry_publication_pending": true,
+          "carried_forward_source": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "carried_forward_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "carry_publication_pending": false,
           "manual_retry": false,
           "whole_gap_credit": 0,
-          "hamster_deployment": "excluded_by_user"
+          "hamster_deployment": "excluded_by_user",
+          "qualified_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "qualified_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "carry_forward_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-signed-new-branch-publication-verification.json",
+          "carry_forward_verification_sha256": "fcbffbf77373adc0477c2340935dde4389feb7e8db11d08dad7344a8eb02ba87",
+          "own_publication_verified": false,
+          "carried_forward_publication_verified": true,
+          "carry_forward_remote_and_saved_signatures_verified": true,
+          "carry_forward_source_tree_recipe_archive_binding_verified": true,
+          "carry_forward_fresh_actual_linux_cli_smoke": true,
+          "carry_forward_timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          }
         }
       },
       "native_nested_question_acks": {
@@ -4401,7 +4524,46 @@
         "verification": "Scoped native same-turn question acknowledgment increment. Canonical production with only native fixture changes reproduces the missing current settlement after an actual nested answer. The original question descriptor, recorded blocking workflow body and full input identity, live claimed local child and exact child native routeProxiedDeliver acknowledgment must all match. Public resolved cards do not confer acknowledgment, callback, credential or execution authority. Incoming authorization sources are compared in the same recorded workflow namespace as original admissions. The guard refuses copied answer text, child identity, parent call and request identity before the legacy proxy can retire a live question. Current settlement additionally verifies the actual completed parent forwarding source, original receiving turn and open interaction. Native child source verification retains existing full origin, authenticated response, request and completion checks. Forwarding remains transport evidence and cannot settle a response receipt or publish a remaining-question pause. Verified child acknowledgment settles exactly its original current interaction and response. Typed Respond receipts wait for all answers carried by that native receipt before returning the remaining open siblings. The last answer waits for actual parent completion. Legacy Send does not acquire premature response-only settlement. 648 distinct final passing cases across complete affected Session library, Subagents native children, nested delegation, workflow body/run, cancellation and turn/coordination/workflow owner suites. Two existing library probes ignored and excluded; zero filtered. Worker/SQLite fixtures exercise direct and actual nested workflows, two deterministic provider sign-ins, partial typed answers and a combined two-answer Respond, held and final cold reopen, exact cancellation and copied notices. Partial result returns only the remaining question; final result is Completed without interactions, with one original turn and receiving call and exactly one answered fact per question. Existing forged-sign-in and private data exclusion controls remain passing. The first acknowledgment-only candidate passed the legacy response journey. Typed controls exposed a raw-versus-parent namespace refusal, then a receipt that settled on forwarding and still returned the answered question. Both failures and exact images remain retained and unqualified. Earlier focused passes and initial strict collapsible-if failure are excluded from final counts. All final gates compile identical production and test bytes; only documentation follows. Strict owning lint, facade/CLI compilation, format/diff and frozen review digest pass. All images are gzip byte-verified before raw retirement and bounded external packet references are verified. One bounded44GiB shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, product model/provider, service or release configuration change. Broader current fact producers, remote interoperability, historical owner reconstruction, active-parent-notification cold recovery, global retirement, live external provider and OS restart remain separate unqualified work. Native tests and a standalone CLI archive do not establish a deployed SDK consumer. Endpoint remains canonical main, original automatic component publication and fresh Linux CLI; no manual build retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain168 whole closures and15 P1 until the same-turn acceptance and original publication are qualified.",
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_carried_forward_after_original_supersession",
+          "accepted_source_commit": "63554eeb838b98451f0803c57fc8fc7110845730",
+          "original_build_id": "a80ce8d4a247fa539f69048d3d7759dd2153dc926ca4b108cb6f4985acd871b0",
+          "own_artifact": false,
+          "publication_verified": false,
+          "supersession_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-question-acks-publication-superseded.json",
+          "supersession_proof_sha256": "01917f16d95cd8f84f326634f2e85899bcb4d042df926f87d4840fcb753f7741",
+          "packet_manifest_sha256": "5f00e8c07797a2521684ec17d1a94c1052f93682c96064bfbe6c9363c0556186",
+          "carried_forward_source": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "carried_forward_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "carry_publication_pending": false,
+          "manual_retry": false,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "qualified_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "qualified_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "carry_forward_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-signed-new-branch-publication-verification.json",
+          "carry_forward_verification_sha256": "fcbffbf77373adc0477c2340935dde4389feb7e8db11d08dad7344a8eb02ba87",
+          "own_publication_verified": false,
+          "carried_forward_publication_verified": true,
+          "carry_forward_remote_and_saved_signatures_verified": true,
+          "carry_forward_source_tree_recipe_archive_binding_verified": true,
+          "carry_forward_fresh_actual_linux_cli_smoke": true,
+          "carry_forward_timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          }
+        }
       },
       "native_partial_answer_recovery": {
         "source_commit": "3aa4e056c38590871dbafdd7603027c0a530f1d9",
@@ -4410,6 +4572,45 @@
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
         "hamster_deployment": "excluded_by_user"
+      },
+      "native_same_turn_acceptance_resolution": {
+        "source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+        "evidence": "docs/upstream/integration/eve-same-turn-human-wait-closure-20261124.json",
+        "verification": "Closes the native same-turn-workflow-human-wait P1 acceptance. Direct authored workflow and actual nested child each sign in twice and ask two questions. Partial typed responses settle only the acknowledged question and return only open siblings; a combined response waits for every answer acknowledgment, and the last answer waits for actual parent work. One original receiving call and turn remain until actual settlement. Native provenance stays authoritative: original admitted workflow body/input and complete identity, live claimed local child, completed native child authorization/answer sources, original question coordinates and actual parent forwarding source. Copied notices do not retire prompts or grant credential ACK. Original caller, provider and callback authority stay in their native owners; public facts omit credentials, callback links and private principal claims. Exact native worker/SQLite fixtures verify held sign-in reopen, final stable reopen and a further close/reopen after an acknowledged partial answer while its sibling and original parent call remain open. Two sign-in callbacks complete twice; current interaction/result facts and native private controls preserve exactly one completion per question, call and turn. Earlier actual HTTP provider completion/owner-ACK and client current-work proofs remain retained unchanged; no live provider or OS-process restart claim. 746 distinct cases qualify the delivered source:124 fresh (complete Git96, native private signed fixture1, complete Session-child27) and622 unchanged owning Session/Workflow cases. For this P1 the relevant649-case composition replaces the earlier26 child cases with27; unrelated Git97 cases are not extra human-wait proof. Two existing Session library probes are ignored/excluded. Full current-work and owner contracts are native tests, not a deployed SDK consumer claim. Canonical accepted source7a95eab0 published through original automatic4defa237, signed8385. Remote and saved signatures, exact source/tree/recipe/archive bindings, fresh actual Linux CLI and temporary artifact cleanup pass. Commit-to-CLI500.03805s:221s queued and255s build execution. Sourcesdd247e1b and63554eeb were superseded while queued, with no own artifacts; their full product behavior is retained and qualified by this source. No manual retry. The dependency on current delivery facts is satisfied for this acceptance journey; broader native child/current fact producers, remote/client interoperability, historical owner reconstruction, global retirement and other persistent-session contracts remain their separate open P1s. Runtime SDK, System, tenant and Hamster deployment are excluded by the user. This closes one P1, not those broader gaps.",
+        "whole_gap_credit": 1,
+        "requested_scope_complete": true,
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 500.03805,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-signed-new-branch/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "8fc7a8f19dc6a9235a1bb7de6a86db55108223733c73b5faf8400573d004472d",
+          "packet_manifest_sha256": "0cc79e706c8659e2e6df4f40d8a31f631819a35f4dc0c73c47703483060c324c",
+          "packet_files": 18,
+          "whole_gap_credit": 1,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Native same-turn workflow/child human-wait acceptance plus original component publication and fresh CLI packaging; no deployed SDK or tenant."
+        }
       }
     },
     {
@@ -8443,7 +8644,7 @@
         "runtime_sdk_deployed": false,
         "hamster_deployment": "excluded_by_user",
         "cli_component_publication": {
-          "status": "superseded_while_queued_no_own_publication",
+          "status": "qualified_carried_forward_after_original_supersession",
           "accepted_source_commit": "dd247e1b0e495002c4557e79d10fc1e1b0896abb",
           "original_build_id": "5e4aa484e635dac492ecf77af27f2e2e260ea345215bd3ad94e9e97cd22a5bf5",
           "own_artifact": false,
@@ -8451,12 +8652,35 @@
           "supersession_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-signins-publication-superseded.json",
           "supersession_proof_sha256": "b9058c3b26b5ab3e8d07e17c9c3f981676cf2d007bb37580a77ef06fa76ab066",
           "packet_manifest_sha256": "8155a2d086db6571ec4b37105fbdbe40dba0f1fe7e4e695d0d860b65163d6056",
-          "carried_forward_source": "63554eeb838b98451f0803c57fc8fc7110845730",
-          "carried_forward_original_build_id": "a80ce8d4a247fa539f69048d3d7759dd2153dc926ca4b108cb6f4985acd871b0",
-          "carry_publication_pending": true,
+          "carried_forward_source": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "carried_forward_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "carry_publication_pending": false,
           "manual_retry": false,
           "whole_gap_credit": 0,
-          "hamster_deployment": "excluded_by_user"
+          "hamster_deployment": "excluded_by_user",
+          "qualified_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "qualified_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "carry_forward_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-signed-new-branch-publication-verification.json",
+          "carry_forward_verification_sha256": "fcbffbf77373adc0477c2340935dde4389feb7e8db11d08dad7344a8eb02ba87",
+          "own_publication_verified": false,
+          "carried_forward_publication_verified": true,
+          "carry_forward_remote_and_saved_signatures_verified": true,
+          "carry_forward_source_tree_recipe_archive_binding_verified": true,
+          "carry_forward_fresh_actual_linux_cli_smoke": true,
+          "carry_forward_timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          }
         }
       },
       "native_nested_question_acks": {
@@ -8465,7 +8689,46 @@
         "verification": "Scoped native same-turn question acknowledgment increment. Canonical production with only native fixture changes reproduces the missing current settlement after an actual nested answer. The original question descriptor, recorded blocking workflow body and full input identity, live claimed local child and exact child native routeProxiedDeliver acknowledgment must all match. Public resolved cards do not confer acknowledgment, callback, credential or execution authority. Incoming authorization sources are compared in the same recorded workflow namespace as original admissions. The guard refuses copied answer text, child identity, parent call and request identity before the legacy proxy can retire a live question. Current settlement additionally verifies the actual completed parent forwarding source, original receiving turn and open interaction. Native child source verification retains existing full origin, authenticated response, request and completion checks. Forwarding remains transport evidence and cannot settle a response receipt or publish a remaining-question pause. Verified child acknowledgment settles exactly its original current interaction and response. Typed Respond receipts wait for all answers carried by that native receipt before returning the remaining open siblings. The last answer waits for actual parent completion. Legacy Send does not acquire premature response-only settlement. 648 distinct final passing cases across complete affected Session library, Subagents native children, nested delegation, workflow body/run, cancellation and turn/coordination/workflow owner suites. Two existing library probes ignored and excluded; zero filtered. Worker/SQLite fixtures exercise direct and actual nested workflows, two deterministic provider sign-ins, partial typed answers and a combined two-answer Respond, held and final cold reopen, exact cancellation and copied notices. Partial result returns only the remaining question; final result is Completed without interactions, with one original turn and receiving call and exactly one answered fact per question. Existing forged-sign-in and private data exclusion controls remain passing. The first acknowledgment-only candidate passed the legacy response journey. Typed controls exposed a raw-versus-parent namespace refusal, then a receipt that settled on forwarding and still returned the answered question. Both failures and exact images remain retained and unqualified. Earlier focused passes and initial strict collapsible-if failure are excluded from final counts. All final gates compile identical production and test bytes; only documentation follows. Strict owning lint, facade/CLI compilation, format/diff and frozen review digest pass. All images are gzip byte-verified before raw retirement and bounded external packet references are verified. One bounded44GiB shared compile lane, default stacks and unchanged deadlines. No dependency/lock, vendored source, product model/provider, service or release configuration change. Broader current fact producers, remote interoperability, historical owner reconstruction, active-parent-notification cold recovery, global retirement, live external provider and OS restart remain separate unqualified work. Native tests and a standalone CLI archive do not establish a deployed SDK consumer. Endpoint remains canonical main, original automatic component publication and fresh Linux CLI; no manual build retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain168 whole closures and15 P1 until the same-turn acceptance and original publication are qualified.",
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_carried_forward_after_original_supersession",
+          "accepted_source_commit": "63554eeb838b98451f0803c57fc8fc7110845730",
+          "original_build_id": "a80ce8d4a247fa539f69048d3d7759dd2153dc926ca4b108cb6f4985acd871b0",
+          "own_artifact": false,
+          "publication_verified": false,
+          "supersession_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-nested-question-acks-publication-superseded.json",
+          "supersession_proof_sha256": "01917f16d95cd8f84f326634f2e85899bcb4d042df926f87d4840fcb753f7741",
+          "packet_manifest_sha256": "5f00e8c07797a2521684ec17d1a94c1052f93682c96064bfbe6c9363c0556186",
+          "carried_forward_source": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "carried_forward_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "carry_publication_pending": false,
+          "manual_retry": false,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "qualified_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "qualified_original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "carry_forward_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-signed-new-branch-publication-verification.json",
+          "carry_forward_verification_sha256": "fcbffbf77373adc0477c2340935dde4389feb7e8db11d08dad7344a8eb02ba87",
+          "own_publication_verified": false,
+          "carried_forward_publication_verified": true,
+          "carry_forward_remote_and_saved_signatures_verified": true,
+          "carry_forward_source_tree_recipe_archive_binding_verified": true,
+          "carry_forward_fresh_actual_linux_cli_smoke": true,
+          "carry_forward_timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          }
+        }
       }
     },
     {
@@ -24859,10 +25122,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e74e5a37a41fa94549ff5556b59af34d5db4aefd",
-    "implemented_gap_entries": 168,
-    "open_gap_entries": 480,
-    "evidence": "docs/upstream/integration/eve-current-work-projection-20261123.json",
+    "source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+    "implemented_gap_entries": 169,
+    "open_gap_entries": 479,
+    "evidence": "docs/upstream/integration/eve-same-turn-human-wait-closure-20261124.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24871,8 +25134,7 @@
       "brokered-github-shell",
       "eve-4511-80",
       "sandbox-session-key-stable-upsert",
-      "exhausted-turn-step-recovery",
-      "same-turn-workflow-human-wait"
+      "exhausted-turn-step-recovery"
     ],
     "batches": [
       {
@@ -26161,6 +26423,44 @@
           "whole_gap_credit": 1,
           "hamster_deployment": "excluded_by_user",
           "scope": "Current native work/wait P1 Source publication and fresh CLI packaging.431 final source cases +unchanged2398 backend wait cases qualify SDK behavior; no deployed SDK consumer or tenant."
+        }
+      },
+      {
+        "source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+        "gap_entries": 1,
+        "gap_keys": [
+          "same-turn-workflow-human-wait"
+        ],
+        "evidence": "docs/upstream/integration/eve-same-turn-human-wait-closure-20261124.json",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "7a95eab0d88393b80a57b5ead271832b11826dbb",
+          "original_build_id": "4defa237f7612520d4e898ec57a8a51d10326a5c808aad28a09001d2d9b825f4",
+          "signed_generation": 8385,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/7a95eab0d88393b80a57b5ead271832b11826dbb/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T04:43:32+00:00",
+            "queued": "2026-11-25T04:43:37+00:00",
+            "started": "2026-11-25T04:47:18+00:00",
+            "finished": "2026-11-25T04:51:33+00:00",
+            "independent_publication_observed": "2026-11-25T04:51:46.716341+00:00",
+            "fresh_cli_smoke": "2026-11-25T04:51:52.038050+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 500.03805,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-signed-new-branch/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "8fc7a8f19dc6a9235a1bb7de6a86db55108223733c73b5faf8400573d004472d",
+          "packet_manifest_sha256": "0cc79e706c8659e2e6df4f40d8a31f631819a35f4dc0c73c47703483060c324c",
+          "packet_files": 18,
+          "whole_gap_credit": 1,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Native same-turn workflow/child human-wait acceptance plus original component publication and fresh CLI packaging; no deployed SDK or tenant."
         }
       }
     ],
