@@ -926,6 +926,18 @@ async fn start_remote(
     call_id: &str,
     task: Option<&ActivityObserverConfig>,
 ) -> Option<ActivityObserverConfig> {
+    remote_start_body(call_id, task, None)
+        .await
+        .get("activityObserver")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()).expect("observer"))
+}
+
+async fn remote_start_body(
+    call_id: &str,
+    task: Option<&ActivityObserverConfig>,
+    capabilities: Option<adam_protocol::SessionCapabilities>,
+) -> serde_json::Value {
     install_bundle();
     let registry = WorkflowRegistry::new();
     registry.register_fn("remote-activity-parent", |_, _| {
@@ -960,9 +972,16 @@ async fn start_remote(
         )],
         Vec::new(),
     );
+    let mut context = parent_context(parent_observer.as_ref());
+    if let Some(capabilities) = capabilities {
+        context.insert(
+            adam_context::keys::CAPABILITIES_KEY.name().into(),
+            serde_json::to_value(capabilities).unwrap(),
+        );
+    }
     let transition = children
         .apply_task_agent_request(
-            &parent_context(parent_observer.as_ref()),
+            &context,
             &parent_state(&session),
             &engine.writable(PARENT_SESSION_ID, None),
             &TaskAgentRequestDelivery {
@@ -989,10 +1008,7 @@ async fn start_remote(
         "the owner retains the child handle"
     );
     assert_eq!(http.requests.lock().unwrap().len(), 1);
-    http.last_body()
-        .and_then(|body| body.get("activityObserver").cloned())
-        .filter(|value| !value.is_null())
-        .map(|value| serde_json::from_value(value).expect("observer"))
+    http.last_body().expect("remote create body")
 }
 
 #[tokio::test]
@@ -1239,6 +1255,7 @@ async fn a_continuation_rebinds_remote_child_progress_to_the_next_task() {
             activity_observer: Some(b.clone()),
             action: &action,
             auth: None,
+            parent_position: None,
             registry: &registry,
             child_bindings: None,
             bundle: None,
@@ -1313,4 +1330,20 @@ async fn a_continuation_rebinds_remote_child_progress_to_the_next_task() {
 
         assert_rebinds_child_progress_after_task_a_settles(&original, &b, &rebound, status);
     }
+}
+
+#[tokio::test]
+async fn remote_create_preserves_native_parent_capabilities() {
+    for request_input in [Some(true), Some(false), None] {
+        let capabilities = adam_protocol::SessionCapabilities { request_input };
+        let body = remote_start_body("capabilities", None, Some(capabilities)).await;
+        assert_eq!(
+            body["capabilities"],
+            serde_json::to_value(capabilities).unwrap()
+        );
+    }
+    assert_eq!(
+        remote_start_body("absent", None, None).await["capabilities"],
+        json!({})
+    );
 }

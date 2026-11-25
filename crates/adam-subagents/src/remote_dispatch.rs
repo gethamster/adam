@@ -252,7 +252,7 @@ pub struct RemoteAgentCallback {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateRemoteSessionBody<'a> {
-    capabilities: JsonObject,
+    capabilities: adam_protocol::SessionCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
     protocol_version: Option<u8>,
     callback: &'a RemoteAgentCallback,
@@ -274,6 +274,8 @@ pub type BeforeRemoteStart =
 
 /// Input to [`start_remote_agent_session`].
 pub struct StartRemoteAgentSession<'a> {
+    /// The original parent session's input readiness, without inferred approval authority.
+    pub capabilities: Option<adam_protocol::SessionCapabilities>,
     /// Native durable acknowledgement after credentials resolve, immediately before HTTP send.
     pub before_dispatch: Option<BeforeRemoteStart>,
     pub action: &'a RuntimeAgentDispatchRequest,
@@ -361,7 +363,7 @@ pub(crate) async fn start_remote_agent_session_with_contract(
         let requested_contract = contract;
         let body = CreateRemoteSessionBody {
             protocol_version: contract.version(),
-            capabilities: JsonObject::new(),
+            capabilities: input.capabilities.unwrap_or_default(),
             callback: &callback,
             activity_observer: input.activity_observer,
             forwarded_principal: forwarded_principal.as_ref().map(forwarded_principal_json),
@@ -1179,6 +1181,7 @@ mod tests {
         parent: &'a SubagentParentContext,
     ) -> StartRemoteAgentSession<'a> {
         StartRemoteAgentSession {
+            capabilities: None,
             before_dispatch: None,
             action,
             auth: None,
@@ -1193,6 +1196,9 @@ mod tests {
             task_id: None,
         }
     }
+
+    #[path = "capability_cases.rs"]
+    mod capability_cases;
 
     #[tokio::test]
     async fn creates_a_child_session_at_the_mounted_path() {
@@ -1569,6 +1575,7 @@ mod tests {
         start_remote_agent_session(
             http,
             StartRemoteAgentSession {
+                capabilities: None,
                 before_dispatch: None,
                 action,
                 auth: None,

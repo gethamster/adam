@@ -222,6 +222,7 @@ async fn create(
     crate::remote_dispatch::start_remote_agent_session_with_contract(
         http,
         crate::remote_dispatch::StartRemoteAgentSession {
+            capabilities: None,
             before_dispatch: Some(before),
             action: &action,
             auth: None,

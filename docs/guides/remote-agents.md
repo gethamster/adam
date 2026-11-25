@@ -58,6 +58,12 @@ or authorizes another create. The selected profile, accepted version, and each i
 parent coordinates remain bound to that opening across retries and reloads. Changing the
 profile does not upgrade an existing child handle.
 
+Remote creates copy the parent session's `SessionCapabilities` from the native owner context.
+`requestInput: true` stays true, explicit false stays false, and absent readiness sends an empty
+capabilities object. The same value is retained through a clean protocol downgrade. Tool input
+and remote credentials do not grant readiness or approval authority; the child still owns each
+question, approval, sign-in, and its settlement.
+
 Independent background remote work is canceled through its task owner using the existing
 task-cancellation operation; retained parent-turn coordinates identify routing.
 

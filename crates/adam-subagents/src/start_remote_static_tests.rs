@@ -156,6 +156,7 @@ async fn dispatch_with_confirmation(
         start: Box::new(move |target, current_session, mint| {
             Box::pin(async move {
                 let mut outcome = start_remote_subagent(StartRemoteSubagent {
+                    capabilities: None,
                     action: target.action(),
                     auth: None,
                     registry: start_bundle.subagent_registry(),
@@ -329,6 +330,7 @@ async fn direct_static_start_without_owner_storage_refuses_before_credentials_or
     );
     let http = FakeRemoteHttp::constant(200, "{}");
     let outcome = start_remote_subagent(StartRemoteSubagent {
+        capabilities: None,
         action: &action,
         auth: None,
         registry: bundle.subagent_registry(),

@@ -343,6 +343,7 @@ async fn dispatch(
         start: Box::new(move |target, current_session, mint| {
             Box::pin(async move {
                 start_remote_subagent(StartRemoteSubagent {
+                    capabilities: None,
                     action: target.action(),
                     auth: None,
                     registry: start_bundle.subagent_registry(),

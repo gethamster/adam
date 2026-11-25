@@ -1659,6 +1659,7 @@ impl SubagentChildRuntime {
                             ..
                         } => {
                             start_remote_subagent(StartRemoteSubagent {
+                                capabilities,
                                 action: target.action(),
                                 auth: auth.as_ref(),
                                 registry: bundle_for_start.subagent_registry(),

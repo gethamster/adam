@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "source_commit": "7cad14b9b82a4fac841ccd656992e5fc7224299a",
+  "gap_keys": [
+    "current-remote-agent-protocol",
+    "remote-agent-protocol-negotiation-and-legacy-caller"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "distinct_passed": 413,
+  "fresh_passed": 413,
+  "reused_passed": 0,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-remote-parent-capabilities/qualification-receipt.json",
+  "worker_receipt_sha256": "ad51233576fe91658bbb6b22c610a0ad4a0ccc42951f4450c9caee7fff815894",
+  "artifact_manifest_sha256": "1c1360f9c255afc172baba2d3b2ce44a34923f3f8e8219862d0d416cdcc210bb",
+  "source_manifest_sha256": "531188489ec478fe8e87274570c8d60bcc648739be671d0d8ff6a6967f2dc7ed",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-remote-parent-capabilities/source/source.patch",
+  "source_patch_sha256": "c656d746e5e7a70c33c274a62d88c733a9768dd8c09dd507437f6050ad6d60ad",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-remote-parent-capabilities-verification.json",
+  "root_verification_sha256": "e3000139accff7cee2a9f8e3879cc0d2bbb8f7e1fdf8019bc1cbb8cff2f89104",
+  "acceptance_and_limits": [
+    "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n",
+    "413 fresh cases:408 complete subagent library cases and five actual task-owner activity tests, zero ignored or filtered in final suites.",
+    "Real Engine/task owner context and private dispatch; outbound HTTP is a recording seam. No live peer, cold capability-specific round trip, OS restart or deployed SDK claim. Existing complete library cold-binding/uncertain-outcome controls pass.",
+    "Wire matrices cover native,2,3 and exact clean3-to2 with fresh headers; no capability derived from tool arguments. Child-owned question/approval/sign-in settlement remains unchanged.",
+    "The first two new wire tests used invalid native null receipt and lacked a negotiation acknowledgment; fixture corrections preserve production guard behavior. Earlier failed library aggregates and compiler failure are retained and excluded.",
+    "No new wire field, dependency, private schema or model/provider change. Broader inbound/current interoperability remains open. No SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "external_evidence": [],
+  "runtime_source_composition": {
+    "production_identical_across_successful_gates": true,
+    "test_only_fixture_corrections_after_strict": [
+      "crates/adam-subagents/src/remote_dispatch/tests/capability_cases.rs"
+    ],
+    "final_changes_after_tests": [
+      "docs/PARITY.md",
+      "docs/guides/remote-agents.md"
+    ]
+  },
+  "unresolved": [
+    "original automatic component publication",
+    "broader current remote P1 acceptance"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

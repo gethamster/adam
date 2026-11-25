@@ -23,6 +23,7 @@ use crate::tools::receipt_identity::{StartOperationMint, mint_start_operation};
 
 /// Input to [`start_remote_subagent`].
 pub struct StartRemoteSubagent<'a> {
+    pub capabilities: Option<adam_protocol::SessionCapabilities>,
     pub action: &'a RuntimeAgentDispatchRequest,
     pub auth: Option<&'a SessionAuthContext>,
     pub registry: &'a RuntimeSubagentRegistry,
@@ -361,6 +362,7 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
     match crate::remote_dispatch::start_remote_agent_session_with_contract(
         input.http,
         StartRemoteAgentSession {
+            capabilities: input.capabilities,
             before_dispatch,
             action: input.action,
             auth: input.auth,
@@ -663,6 +665,7 @@ mod tests {
         );
 
         let outcome = start_remote_subagent(StartRemoteSubagent {
+            capabilities: None,
             action: &action,
             auth: None,
             registry: &registry,

@@ -233,6 +233,7 @@ mod tests {
         http: &'a FakeRemoteHttp,
     ) -> StartRemoteSubagent<'a> {
         StartRemoteSubagent {
+            capabilities: None,
             action,
             auth: None,
             registry,
