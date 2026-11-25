@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "source_commit": "9a2eda0463790daca76a731c1aed630ee83c9163",
+  "gap_keys": [
+    "brokered-github-shell"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "distinct_passed": 103,
+  "fresh_passed": 103,
+  "reused_passed": 0,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-brokered-pr-reads/qualification-receipt.json",
+  "worker_receipt_sha256": "7e4d1571b484a996588565c59a7e7ec7a468c4cd6002d3cc0a25ac0afdb85f78",
+  "artifact_manifest_sha256": "95cde34d758956a7645347f4b76770b1617d30e56450f93e07a57b2294d4b06a",
+  "source_manifest_sha256": "183840efc1cefcfd3ec04d9c97bfa00e271d515489176c530f933a03180ff82a",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-brokered-pr-reads/source/source.patch",
+  "source_patch_sha256": "339b44d3407922331771a1c5002f90635abedeb35f3691b699ea47067b8fd037",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-brokered-pr-reads-verification.json",
+  "root_verification_sha256": "1202f0d14af81a8838ba1d8021b50e191ae076eebd59f29dd736c12f4a6ad771",
+  "acceptance_and_limits": [
+    "Allow read-only gh pr diff and checks for one positive numeric PR and exact --repo. Diff supports plain/patch/name-only with color forced never; checks preserves installed textual output/exit code, optional required and no JSON/watch/browser/format programs. No repository discovery, files, local checkout, commands from output or authority from PR content. Preserve caller approval, final argv authorizer, token scope, empty private cwd, cleanup, bounded output and mutation-only dispatch ownership. Native fixture uses synthetic invalid credentials and makes no remote mutation. Broader brokered Git/gh P1 remains open; zero whole-gap credit. No Hamster deployment.\nThe installed immutable native CLI does not support checks --json; this real fixture diagnostic narrows the supported command subset to checks text, with no toolchain or credential behavior change.\n",
+    "103 fresh final cases:102 full Git library passes and one actual mounted journey with eight existing mutations and four new PR read forms. Four existing ignored library probes and15 unrelated native integration cases excluded.",
+    "Actual native Docker/private journal, original caller token scope, agent-wide approval, authorizer denial before effects, final argv, exact credential cleanup and unchanged local checkout pass. Synthetic invalid credentials; no authenticated positive remote data or deployed SDK claim.",
+    "The installed immutable CLI lacks checks --json. That diagnostic and a compiler-only diagnostic failure remain preserved/unqualified; supported checks text reaches actual credential refusal without changing toolchain, credential cache or admission behavior. Earlier failed aggregates and pre-final passes excluded.",
+    "PR read commands do not reserve mutation intent. Repeated actual completion is refused by the existing journal. Existing original private mutation namespace and once-only behavior remain unchanged.",
+    "No wire/private authority schema, dependencies, product model/provider or service changes. General Git/gh variants, push/clone/local mutation and broader P1 acceptance remain open. No SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "external_evidence": [],
+  "runtime_source_composition": {
+    "all_final_gates_exact_final_source": true
+  },
+  "unresolved": [
+    "original automatic component publication",
+    "remaining general Git/GitHub command P1 acceptance"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

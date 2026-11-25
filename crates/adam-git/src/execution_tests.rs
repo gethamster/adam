@@ -305,3 +305,74 @@ fn mounted_repository_mutations_bind_one_item_and_original_dispatch() {
         }
     }
 }
+
+#[test]
+fn mounted_pr_reads_bind_the_explicit_repository_without_mutation_intent() {
+    for command in [
+        "gh pr diff 12 --repo acme/widgets",
+        "gh pr diff 12 --repo acme/widgets --patch",
+        "gh pr diff 12 --repo acme/widgets --name-only",
+        "gh pr checks 12 --repo acme/widgets --required",
+    ] {
+        let input = GitHubShellInput {
+            command: command.into(),
+            description: "Read an explicit pull request".into(),
+            repository: None,
+            working_directory: None,
+        };
+        let parsed = validate_command(&input).expect("explicit PR read must be supported");
+        assert!(!parsed.mutates_repository_object);
+        assert!(parsed.repository_command);
+        assert_eq!(parsed.target.repository.as_deref(), Some("acme/widgets"));
+        assert_eq!(parsed.argv[3], "12");
+        assert!(
+            selected_source(&input, false, "/workspace")
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn pr_reads_refuse_discovery_files_programs_and_unbounded_watch() {
+    for action in [
+        "diff",
+        "diff 0",
+        "diff topic",
+        "diff https://github.com/acme/widgets/pull/12",
+        "diff 12 --web",
+        "diff 12 --allow-escape-sequences",
+        "diff 12 --color always",
+        "diff 12 --patch --name-only",
+        "diff 12 --patch --patch",
+        "diff 12 --patch=true",
+        "diff 12 --output /tmp/x",
+        "diff 12 --repo other/repo",
+        "diff 12 13",
+        "checks 12 --json name --watch",
+        "checks 12 --json name --web",
+        "checks 12 --json name --jq .",
+        "checks 12 --json name --template x",
+        "checks 12 --json name --required --required",
+        "checks 12 --json secret",
+        "checks 12 --json name --interval 1",
+        "checks 12 --json name --fail-fast",
+    ] {
+        let input = GitHubShellInput {
+            command: format!("gh pr {action} --repo acme/widgets"),
+            description: "Read a PR".into(),
+            repository: None,
+            working_directory: None,
+        };
+        assert!(validate_command(&input).is_err(), "{action}");
+    }
+    for action in ["diff 12", "checks 12 --json name"] {
+        let input = GitHubShellInput {
+            command: format!("gh issue {action} --repo acme/widgets"),
+            description: "Invalid resource".into(),
+            repository: None,
+            working_directory: None,
+        };
+        assert!(validate_command(&input).is_err());
+    }
+}

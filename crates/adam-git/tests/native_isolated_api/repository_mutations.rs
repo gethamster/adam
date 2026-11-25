@@ -29,7 +29,7 @@ impl journey::Journey {
             &[guarded],
         )
         .unwrap();
-        let inputs: Vec<_> = ["issue", "pr"]
+        let mut inputs: Vec<_> = ["issue", "pr"]
             .into_iter()
             .flat_map(|resource| {
                 ["edit", "comment", "close", "reopen"].into_iter().map(move |action| {
@@ -46,6 +46,25 @@ impl journey::Journey {
             })
             })
             .collect();
+        inputs.extend(
+            [
+                ("diff", ""),
+                ("diff-patch", " --patch"),
+                ("diff-names", " --name-only"),
+                ("checks", " --required"),
+            ]
+            .into_iter()
+            .map(|(id, options)| {
+                let action = if id == "checks" { "checks" } else { "diff" };
+                (
+                    format!("pr-{id}"),
+                    json!({
+                        "command":format!("gh pr {action} 1 --repo acme/widgets{options}"),
+                        "description":"Read one explicit pull request", "repository":"acme/widgets"
+                    }),
+                )
+            }),
+        );
         for (_, input) in &inputs {
             assert_eq!(
                 resolve_tool_approval(&set, "gh", "mutation-policy", input, None)
@@ -93,10 +112,12 @@ impl journey::Journey {
                 })
                 .await
                 .unwrap();
-            let error = gh(input.clone(), options(id, Some(lease), CancelToken::new()))
-                .await
-                .err()
-                .expect("synthetic credential must not mutate GitHub");
+            let error = match gh(input.clone(), options(id, Some(lease), CancelToken::new())).await
+            {
+                Err(error) => error,
+                Ok(adam_definitions::tool::ToolOutcome::Value(value)) => panic!("{id}: {value}"),
+                Ok(_) => panic!("{id}: unexpected non-value outcome"),
+            };
             assert!(!error.to_string().contains(TOKEN));
             assert!(error.to_string().contains("some effects"), "{id}: {error}");
             journal.check_admission().await.unwrap();
@@ -129,8 +150,8 @@ impl journey::Journey {
             )
         );
         // The first allowed call reuses the valid caller token from the denial; each actual
-        // credential rejection then evicts it. Policy still sees all nine actual commands.
-        assert_eq!(before, (8, 9, 8, 8, 9));
+        // credential rejection then evicts it. Policy still sees all thirteen actual commands.
+        assert_eq!(before, (12, 13, 12, 12, 13));
         for (request, _, _) in self.requests.lock().iter() {
             assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
             assert_eq!(request.token, TOKEN);

@@ -295,6 +295,13 @@
           "status": "verified_native_scoped_partial_publication_pending",
           "whole_gap_credit": 0,
           "note": "## Explicit single-item issue and PR mutations\n\nThe mounted native Git tool accepts issue and PR edit/comment/close/reopen against one positive numeric item in an exact owner/name repository. Edit requires at least one nonempty literal title/body; comment requires literal body. Close and reopen accept no additional effect options. Multiple items, branch/URL selectors, local files, attachments, templates, editor/browser actions, label/assignee/project changes, comment editing/deletion and branch deletion are refused before credentialed execution.\n\nThe configured authorizer receives the actual original caller, selected token/scope and canonical arguments for every command. Agent-wide approval remains required. Every repository mutation now reserves the existing private dispatch intent before its first command, using the original pr-dispatch namespace, session/tool/call coordinates and record format. Old create intents therefore still prevent another dispatch or retarget. Credential errors, uncertain responses and sign-in do not replay an acknowledged native call. Trusted tooling, private empty cwd/home/config, conditional credential overlays, output redaction, exact resource cleanup and private journal acknowledgement remain unchanged. Repository reads continue to avoid mutation intent.\n\nThe canonical test-only RED rejects valid single-item mutations as unsupported. Final proof composes100 complete Git library cases with three actual mounted Docker journeys using the retained immutable image: prior PR create/read, prior issue create/read, and all eight new mutation forms. Four existing ignored library probes and13 unrelated filtered integration cases are excluded. Native controls verify agent-wide request approval for all eight forms, wrong-repository policy refusal without token/sandbox access, authorizer denial without credential install or command, eight actual synthetic credential refusals, original requester/scope/final arguments, exact close/ACK, no token in serialized context, and no additional token/authorizer/lease/command work when an acknowledged mutation is admitted again. The fixture also verifies unchanged source HEAD/index/worktree and cleanup of its owned sandbox/runtime. No real GitHub item is changed or message posted.\n\nOne candidate aggregate failed only because the fixture expected nine token-provider calls. The first allowed command correctly reuses the valid original-caller token from the authorizer-denied call; each subsequent actual credential rejection evicts it. The corrected expected count is eight, while the authorizer still observes nine commands and only eight commands/leases execute. This test-only expectation and explanatory comment are the sole source difference after the100-case library gate. Production/library bytes are identical, final owning/native strict lint and the three native cases compile the corrected source, and earlier failed/superseded images remain excluded. No cache or admission policy was relaxed.\n\nStrict owning Git library/native-target lint, Adam/CLI compilation, formatting, diff and ledger checks pass. No dependency/lock, public wire/private authority schema or product model/provider change. This is source/native synthetic-refusal proof, not successful authenticated GitHub writes, OS-process restart or a deployed SDK. Broader Git/gh variants, push/clone and general local mutation remain open; zero whole-gap credit. Canonical main and original automatic component publication with fresh Linux CLI are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment. Counts170 whole gaps and13 P1 remain.\n"
+        },
+        {
+          "source_commit": "9a2eda0463790daca76a731c1aed630ee83c9163",
+          "evidence": "docs/upstream/integration/eve-native-brokered-pr-reads-20261124.json",
+          "status": "verified_native_scoped_partial_publication_pending",
+          "whole_gap_credit": 0,
+          "note": "Allow read-only gh pr diff and checks for one positive numeric PR and exact --repo. Diff supports plain/patch/name-only with color forced never; checks preserves installed textual output/exit code, optional required and no JSON/watch/browser/format programs. No repository discovery, files, local checkout, commands from output or authority from PR content. Preserve caller approval, final argv authorizer, token scope, empty private cwd, cleanup, bounded output and mutation-only dispatch ownership. Native fixture uses synthetic invalid credentials and makes no remote mutation. Broader brokered Git/gh P1 remains open; zero whole-gap credit. No Hamster deployment.\nThe installed immutable native CLI does not support checks --json; this real fixture diagnostic narrows the supported command subset to checks text, with no toolchain or credential behavior change.\n"
         }
       ],
       "native_signed_new_branch": {
@@ -378,6 +385,14 @@
         "source_commit": "832e3fd729a54104a15e33e7ec5114282055fa69",
         "evidence": "docs/upstream/integration/eve-native-brokered-repository-mutations-20261124.json",
         "verification": "## Explicit single-item issue and PR mutations\n\nThe mounted native Git tool accepts issue and PR edit/comment/close/reopen against one positive numeric item in an exact owner/name repository. Edit requires at least one nonempty literal title/body; comment requires literal body. Close and reopen accept no additional effect options. Multiple items, branch/URL selectors, local files, attachments, templates, editor/browser actions, label/assignee/project changes, comment editing/deletion and branch deletion are refused before credentialed execution.\n\nThe configured authorizer receives the actual original caller, selected token/scope and canonical arguments for every command. Agent-wide approval remains required. Every repository mutation now reserves the existing private dispatch intent before its first command, using the original pr-dispatch namespace, session/tool/call coordinates and record format. Old create intents therefore still prevent another dispatch or retarget. Credential errors, uncertain responses and sign-in do not replay an acknowledged native call. Trusted tooling, private empty cwd/home/config, conditional credential overlays, output redaction, exact resource cleanup and private journal acknowledgement remain unchanged. Repository reads continue to avoid mutation intent.\n\nThe canonical test-only RED rejects valid single-item mutations as unsupported. Final proof composes100 complete Git library cases with three actual mounted Docker journeys using the retained immutable image: prior PR create/read, prior issue create/read, and all eight new mutation forms. Four existing ignored library probes and13 unrelated filtered integration cases are excluded. Native controls verify agent-wide request approval for all eight forms, wrong-repository policy refusal without token/sandbox access, authorizer denial without credential install or command, eight actual synthetic credential refusals, original requester/scope/final arguments, exact close/ACK, no token in serialized context, and no additional token/authorizer/lease/command work when an acknowledged mutation is admitted again. The fixture also verifies unchanged source HEAD/index/worktree and cleanup of its owned sandbox/runtime. No real GitHub item is changed or message posted.\n\nOne candidate aggregate failed only because the fixture expected nine token-provider calls. The first allowed command correctly reuses the valid original-caller token from the authorizer-denied call; each subsequent actual credential rejection evicts it. The corrected expected count is eight, while the authorizer still observes nine commands and only eight commands/leases execute. This test-only expectation and explanatory comment are the sole source difference after the100-case library gate. Production/library bytes are identical, final owning/native strict lint and the three native cases compile the corrected source, and earlier failed/superseded images remain excluded. No cache or admission policy was relaxed.\n\nStrict owning Git library/native-target lint, Adam/CLI compilation, formatting, diff and ledger checks pass. No dependency/lock, public wire/private authority schema or product model/provider change. This is source/native synthetic-refusal proof, not successful authenticated GitHub writes, OS-process restart or a deployed SDK. Broader Git/gh variants, push/clone and general local mutation remain open; zero whole-gap credit. Canonical main and original automatic component publication with fresh Linux CLI are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment. Counts170 whole gaps and13 P1 remain.\n",
+        "whole_gap_credit": 0,
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user"
+      },
+      "native_brokered_pr_reads": {
+        "source_commit": "9a2eda0463790daca76a731c1aed630ee83c9163",
+        "evidence": "docs/upstream/integration/eve-native-brokered-pr-reads-20261124.json",
+        "verification": "Allow read-only gh pr diff and checks for one positive numeric PR and exact --repo. Diff supports plain/patch/name-only with color forced never; checks preserves installed textual output/exit code, optional required and no JSON/watch/browser/format programs. No repository discovery, files, local checkout, commands from output or authority from PR content. Preserve caller approval, final argv authorizer, token scope, empty private cwd, cleanup, bounded output and mutation-only dispatch ownership. Native fixture uses synthetic invalid credentials and makes no remote mutation. Broader brokered Git/gh P1 remains open; zero whole-gap credit. No Hamster deployment.\nThe installed immutable native CLI does not support checks --json; this real fixture diagnostic narrows the supported command subset to checks text, with no toolchain or credential behavior change.\n",
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
         "hamster_deployment": "excluded_by_user"
@@ -1868,9 +1883,39 @@
         {
           "source_commit": "7cad14b9b82a4fac841ccd656992e5fc7224299a",
           "evidence": "docs/upstream/integration/eve-native-remote-parent-capabilities-20261124.json",
-          "status": "verified_native_scoped_partial_publication_pending",
+          "status": "qualified_native_scope_and_component_publication",
           "whole_gap_credit": 0,
-          "note": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n"
+          "note": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n",
+          "cli_component_publication": {
+            "status": "qualified_original_automatic_build",
+            "accepted_source_commit": "b05b8012cc5615f7f5b818e9e478cd67cbfa9af4",
+            "original_build_id": "05320f3aaed9a027fd1cddbe6091c796d79b76b81870f9273a6e092dceaf4d87",
+            "signed_generation": 8461,
+            "artifact": {
+              "bytes": 23178117,
+              "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+              "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b05b8012cc5615f7f5b818e9e478cd67cbfa9af4/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+            },
+            "remote_and_saved_local_signatures_verified": true,
+            "source_tree_recipe_archive_binding_verified": true,
+            "fresh_actual_linux_cli_smoke": true,
+            "timeline_utc": {
+              "commit": "2026-11-25T08:22:30+00:00",
+              "queued": "2026-11-25T08:22:44+00:00",
+              "started": "2026-11-25T08:22:51+00:00",
+              "finished": "2026-11-25T08:26:17+00:00",
+              "independent_publication_observed": "2026-11-25T08:26:54.048989+00:00",
+              "fresh_cli_smoke": "2026-11-25T08:26:59.305760+00:00"
+            },
+            "commit_to_cli_packaging_smoke_seconds": 269.30576,
+            "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-remote-parent-capabilities/managed-adam-publication-proof.json",
+            "publication_proof_sha256": "717251224a03ac245ada42923b19f26152175a204bbc5ae1881556dd66499e3a",
+            "packet_manifest_sha256": "da898b3971f29848f7eefc919770f89df349522b7c1a4429594c82c6d0503a88",
+            "packet_files": 18,
+            "whole_gap_credit": 0,
+            "hamster_deployment": "excluded_by_user",
+            "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+          }
         }
       ],
       "declared_remote_contract_refusal": {
@@ -1917,7 +1962,38 @@
         "verification": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n",
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "b05b8012cc5615f7f5b818e9e478cd67cbfa9af4",
+          "original_build_id": "05320f3aaed9a027fd1cddbe6091c796d79b76b81870f9273a6e092dceaf4d87",
+          "signed_generation": 8461,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b05b8012cc5615f7f5b818e9e478cd67cbfa9af4/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T08:22:30+00:00",
+            "queued": "2026-11-25T08:22:44+00:00",
+            "started": "2026-11-25T08:22:51+00:00",
+            "finished": "2026-11-25T08:26:17+00:00",
+            "independent_publication_observed": "2026-11-25T08:26:54.048989+00:00",
+            "fresh_cli_smoke": "2026-11-25T08:26:59.305760+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 269.30576,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-remote-parent-capabilities/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "717251224a03ac245ada42923b19f26152175a204bbc5ae1881556dd66499e3a",
+          "packet_manifest_sha256": "da898b3971f29848f7eefc919770f89df349522b7c1a4429594c82c6d0503a88",
+          "packet_files": 18,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+        },
+        "status": "qualified_native_scope_and_component_publication"
       }
     },
     {
@@ -2215,9 +2291,39 @@
         {
           "source_commit": "7cad14b9b82a4fac841ccd656992e5fc7224299a",
           "evidence": "docs/upstream/integration/eve-native-remote-parent-capabilities-20261124.json",
-          "status": "verified_native_scoped_partial_publication_pending",
+          "status": "qualified_native_scope_and_component_publication",
           "whole_gap_credit": 0,
-          "note": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n"
+          "note": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n",
+          "cli_component_publication": {
+            "status": "qualified_original_automatic_build",
+            "accepted_source_commit": "b05b8012cc5615f7f5b818e9e478cd67cbfa9af4",
+            "original_build_id": "05320f3aaed9a027fd1cddbe6091c796d79b76b81870f9273a6e092dceaf4d87",
+            "signed_generation": 8461,
+            "artifact": {
+              "bytes": 23178117,
+              "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+              "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b05b8012cc5615f7f5b818e9e478cd67cbfa9af4/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+            },
+            "remote_and_saved_local_signatures_verified": true,
+            "source_tree_recipe_archive_binding_verified": true,
+            "fresh_actual_linux_cli_smoke": true,
+            "timeline_utc": {
+              "commit": "2026-11-25T08:22:30+00:00",
+              "queued": "2026-11-25T08:22:44+00:00",
+              "started": "2026-11-25T08:22:51+00:00",
+              "finished": "2026-11-25T08:26:17+00:00",
+              "independent_publication_observed": "2026-11-25T08:26:54.048989+00:00",
+              "fresh_cli_smoke": "2026-11-25T08:26:59.305760+00:00"
+            },
+            "commit_to_cli_packaging_smoke_seconds": 269.30576,
+            "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-remote-parent-capabilities/managed-adam-publication-proof.json",
+            "publication_proof_sha256": "717251224a03ac245ada42923b19f26152175a204bbc5ae1881556dd66499e3a",
+            "packet_manifest_sha256": "da898b3971f29848f7eefc919770f89df349522b7c1a4429594c82c6d0503a88",
+            "packet_files": 18,
+            "whole_gap_credit": 0,
+            "hamster_deployment": "excluded_by_user",
+            "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+          }
         }
       ],
       "declared_remote_contract_refusal": {
@@ -2264,7 +2370,38 @@
         "verification": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n",
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "b05b8012cc5615f7f5b818e9e478cd67cbfa9af4",
+          "original_build_id": "05320f3aaed9a027fd1cddbe6091c796d79b76b81870f9273a6e092dceaf4d87",
+          "signed_generation": 8461,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b05b8012cc5615f7f5b818e9e478cd67cbfa9af4/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T08:22:30+00:00",
+            "queued": "2026-11-25T08:22:44+00:00",
+            "started": "2026-11-25T08:22:51+00:00",
+            "finished": "2026-11-25T08:26:17+00:00",
+            "independent_publication_observed": "2026-11-25T08:26:54.048989+00:00",
+            "fresh_cli_smoke": "2026-11-25T08:26:59.305760+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 269.30576,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-remote-parent-capabilities/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "717251224a03ac245ada42923b19f26152175a204bbc5ae1881556dd66499e3a",
+          "packet_manifest_sha256": "da898b3971f29848f7eefc919770f89df349522b7c1a4429594c82c6d0503a88",
+          "packet_files": 18,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+        },
+        "status": "qualified_native_scope_and_component_publication"
       }
     },
     {
@@ -28293,9 +28430,49 @@
           "remote-agent-protocol-negotiation-and-legacy-caller"
         ],
         "evidence": "docs/upstream/integration/eve-native-remote-parent-capabilities-20261124.json",
-        "status": "verified_native_remote_parent_capabilities",
+        "status": "qualified_native_scope_and_component_publication",
         "closed_gap_entries": 0,
-        "note": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n"
+        "note": "Forward the existing typed SessionCapabilities from the native parent context through StartRemoteSubagent and StartRemoteAgentSession to the create body. Preserve absence as {}, explicit false and true verbatim across NativeUnversioned and current3/clean-refusal2. No inferred readiness or authority from action arguments, auth or model output. Child approvals remain child-owned. Original operation and callback binding, fresh credentials and uncertain-outcome refusal remain unchanged. Prove the actual task-owner runtime path plus the contract matrix; full remote interoperability remains open. No Hamster deployment.\n",
+        "cli_component_publication": {
+          "status": "qualified_original_automatic_build",
+          "accepted_source_commit": "b05b8012cc5615f7f5b818e9e478cd67cbfa9af4",
+          "original_build_id": "05320f3aaed9a027fd1cddbe6091c796d79b76b81870f9273a6e092dceaf4d87",
+          "signed_generation": 8461,
+          "artifact": {
+            "bytes": 23178117,
+            "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b05b8012cc5615f7f5b818e9e478cd67cbfa9af4/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-25T08:22:30+00:00",
+            "queued": "2026-11-25T08:22:44+00:00",
+            "started": "2026-11-25T08:22:51+00:00",
+            "finished": "2026-11-25T08:26:17+00:00",
+            "independent_publication_observed": "2026-11-25T08:26:54.048989+00:00",
+            "fresh_cli_smoke": "2026-11-25T08:26:59.305760+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 269.30576,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-remote-parent-capabilities/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "717251224a03ac245ada42923b19f26152175a204bbc5ae1881556dd66499e3a",
+          "packet_manifest_sha256": "da898b3971f29848f7eefc919770f89df349522b7c1a4429594c82c6d0503a88",
+          "packet_files": 18,
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
+        }
+      },
+      {
+        "source_commit": "9a2eda0463790daca76a731c1aed630ee83c9163",
+        "gap_keys": [
+          "brokered-github-shell"
+        ],
+        "evidence": "docs/upstream/integration/eve-native-brokered-pr-reads-20261124.json",
+        "status": "verified_native_brokered_pr_reads",
+        "closed_gap_entries": 0,
+        "note": "Allow read-only gh pr diff and checks for one positive numeric PR and exact --repo. Diff supports plain/patch/name-only with color forced never; checks preserves installed textual output/exit code, optional required and no JSON/watch/browser/format programs. No repository discovery, files, local checkout, commands from output or authority from PR content. Preserve caller approval, final argv authorizer, token scope, empty private cwd, cleanup, bounded output and mutation-only dispatch ownership. Native fixture uses synthetic invalid credentials and makes no remote mutation. Broader brokered Git/gh P1 remains open; zero whole-gap credit. No Hamster deployment.\nThe installed immutable native CLI does not support checks --json; this real fixture diagnostic narrows the supported command subset to checks text, with no toolchain or credential behavior change.\n"
       }
     ],
     "git_working_directory_in_progress": {

@@ -17,10 +17,21 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
         || !matches!(resource, "pr" | "issue")
         || !matches!(
             action,
-            "list" | "view" | "create" | "edit" | "comment" | "close" | "reopen"
+            "list"
+                | "view"
+                | "create"
+                | "edit"
+                | "comment"
+                | "close"
+                | "reopen"
+                | "diff"
+                | "checks"
         )
     {
-        return Err("Supported issue and pull-request commands are list, view, create, edit, comment, close, and reopen.".into());
+        return Err("Supported issue and pull-request commands are list, view, create, edit, comment, close, reopen, and PR diff/checks.".into());
+    }
+    if !pull_request && matches!(action, "diff" | "checks") {
+        return Err("Diff and checks require a pull request.".into());
     }
     let mut index = 3;
     let number = if !matches!(action, "list" | "create") {
@@ -41,6 +52,7 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
     };
     let mut values = BTreeMap::new();
     let mut draft = false;
+    let mut switches = std::collections::BTreeSet::new();
     while index < argv.len() {
         let (flag, inline) = argv[index]
             .split_once('=')
@@ -52,10 +64,21 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
             index += 1;
             continue;
         }
+        if ((action == "diff" && matches!(flag, "--patch" | "--name-only"))
+            || (action == "checks" && flag == "--required"))
+            && inline.is_none()
+        {
+            if !switches.insert(flag.to_string()) || (action == "diff" && switches.len() > 1) {
+                return Err("Repeated or conflicting PR read options are not supported.".into());
+            }
+            index += 1;
+            continue;
+        }
         let allowed = flag == "--repo"
             || match action {
                 "list" => matches!(flag, "--json" | "--limit" | "--state"),
                 "view" => flag == "--json",
+                "diff" => flag == "--color",
                 "create" => {
                     matches!(flag, "--title" | "--body")
                         || (pull_request && matches!(flag, "--head" | "--base"))
@@ -90,6 +113,7 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                 .into(),
         );
     }
+    let repository = repository.clone();
     if matches!(action, "create" | "edit" | "comment") {
         for flag in ["--head", "--base"]
             .into_iter()
@@ -131,6 +155,11 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
                 );
             }
         }
+    } else if action == "diff" {
+        if values.get("--color").is_some_and(|color| color != "never") {
+            return Err("PR diff requires --color=never.".into());
+        }
+        values.insert("--color".into(), "never".into());
     } else if matches!(action, "list" | "view") {
         let fields = values
             .get("--json")
@@ -157,7 +186,6 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
             return Err("Unsupported list state.".into());
         }
     }
-    let repository = repository.clone();
     let mut argv = vec!["gh".into(), resource.into(), action.into()];
     argv.extend(number);
     // Inline values prevent title/body text beginning with '-' from becoming options.
@@ -166,13 +194,14 @@ pub(crate) fn validate(argv: &[String]) -> Result<RepositoryCommand, BoxError> {
             .into_iter()
             .map(|(flag, value)| format!("{flag}={value}")),
     );
+    argv.extend(switches);
     if draft {
         argv.push("--draft".into());
     }
     Ok(RepositoryCommand {
         argv,
         repository,
-        mutates: !matches!(action, "list" | "view"),
+        mutates: !matches!(action, "list" | "view" | "diff" | "checks"),
     })
 }
 

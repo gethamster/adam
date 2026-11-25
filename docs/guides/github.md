@@ -69,6 +69,19 @@ Create an issue with `gh issue create --repo owner/name --title 'Title' --body '
 
 Issue commands use the same private execution directory, agent-wide approval, credential redaction and cleanup as PR commands. Create uses the existing private dispatch intent before its first request. A completed inline call cannot be admitted again; sign-in or a rejected credential never retries a dispatched create. Inspect remote state before making a new deliberate call after an uncertain result. Local HEAD, index and workspace files stay unchanged.
 
+## Reading PR changes and checks
+
+Use `gh pr diff 123 --repo owner/name`, optionally with `--patch` or `--name-only`, to inspect
+changes without opening a checkout. The command forces `--color=never`. Use
+`gh pr checks 123 --repo owner/name`, optionally with `--required`, for bounded textual check
+status and the installed CLI's exit code. Both require one numeric PR and the exact repository;
+branch/URL discovery, watch, browser actions, files and formatting programs are unavailable.
+They retain caller approval, final-argument authorization, isolated credentials and positive
+cleanup, and do not reserve repository mutation intent. The option subsets follow the
+[GitHub CLI diff](https://cli.github.com/manual/gh_pr_diff) and
+[checks](https://cli.github.com/manual/gh_pr_checks) contracts. The native fixture's installed
+CLI lacks JSON checks output, so that option is not exposed.
+
 ## Editing, commenting, closing and reopening
 
 The mounted tool accepts `gh issue` and `gh pr` with one numeric item and an explicit `--repo owner/name` for these operations:
