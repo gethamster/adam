@@ -785,3 +785,75 @@ async fn terminal_lookup_uses_the_owner_key_without_preparing_the_current_templa
                 && step.status == adam_workflow::StepStatus::Completed)
     );
 }
+
+#[tokio::test]
+async fn terminal_cleanup_requires_the_actual_workflow_and_consistent_session_context() {
+    let _guard = BUNDLE_LOCK.lock().await;
+    for mode in [
+        "foreign-run",
+        "foreign-snapshot",
+        "missing-context",
+        "foreign-context",
+    ] {
+        let id = format!("terminal-owner-{mode}");
+        let calls = Arc::new(Calls::default());
+        let mut serialized = context(&id, &calls, false).await;
+        let mut state = checkpoint(&id, true);
+        match mode {
+            "foreign-run" => {
+                state = checkpoint("another-session", true);
+                serialized = context("another-session", &calls, false).await;
+            }
+            "foreign-snapshot" => state.snapshot.session.session_id = "another-session".into(),
+            "missing-context" => {
+                serialized.remove(SESSION_ID_KEY.name());
+            }
+            "foreign-context" => {
+                serialized = context("another-session", &calls, false).await;
+            }
+            _ => unreachable!(),
+        }
+        let world = support::World::new();
+        let observed = calls.clone();
+        let handle = support::start_ctx(&world.engine, &id, move |ctx| {
+            terminal(
+                ctx,
+                serialized.clone(),
+                state.clone(),
+                done(),
+                observed.clone(),
+                false,
+            )
+            .map_err(|error| *error)
+        })
+        .await;
+        world.drive(&id, 200).await;
+        let result = handle.return_value().await.unwrap();
+        assert_eq!(
+            result["result"]["output"], "original-output",
+            "{mode}: {result}"
+        );
+        assert!(
+            calls.targets.lock().unwrap().is_empty(),
+            "{mode}: foreign checkpoint authorized cleanup"
+        );
+        assert!(
+            !calls.events().iter().any(|e| e == "lookup"
+                || e == "cleanup"
+                || e == "ack"
+                || e.starts_with("FORBIDDEN")),
+            "{mode}: {:?}",
+            calls.events()
+        );
+        let steps = created_steps(&world.engine, &id).await;
+        assert!(
+            !steps.iter().any(|(_, name, _)| matches!(
+                name.as_str(),
+                "resolveTerminalSessionSandbox"
+                    | "checkpointTerminalSessionSandbox"
+                    | "acknowledgeSessionSandboxCleanup"
+            )),
+            "{mode}: invalid owner was checkpointed"
+        );
+    }
+}

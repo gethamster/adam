@@ -15,6 +15,17 @@ pub(crate) async fn end_sandbox_step(
     let Some(state) = state else {
         return Ok(());
     };
+    // A reconnect checkpoint names a resource; only its actual native session owner may
+    // initiate terminal lookup or deletion. Check all retained identities before any step.
+    if state.session_id != ctx.run_id()
+        || state.session().session_id != state.session_id
+        || context
+            .get(adam_context::keys::SESSION_ID_KEY.name())
+            .and_then(JsonValue::as_str)
+            != Some(state.session_id.as_str())
+    {
+        return Err(SessionError::UnsupportedCheckpoint);
+    }
     let mut target_state = state.clone();
     if target_state.session().sandbox_state.is_none() {
         if !context.contains_key(adam_runtime::runtime_context_keys::BUNDLE_KEY.name()) {

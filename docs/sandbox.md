@@ -275,7 +275,10 @@ and exact owner; lookup never creates a binding from public labels. Default and
 factory backend selections do not authorize this lookup. Cleanup runs after the
 existing terminal notifications, including when a
 notification fails, so their journaled operation positions remain stable on replay.
-Cleanup failure preserves the original terminal result or error.
+Cleanup failure preserves the original terminal result or error. The native workflow run,
+outer and embedded session checkpoint IDs, and serialized session context must
+name the same owner before any lookup or cleanup step is admitted. Missing or
+conflicting identity cannot delete a resource or commit a cleared checkpoint.
 
 The initial implementation supports an explicitly selected Docker backend with
 existing shared authority and recorded workspace/control creation generations.

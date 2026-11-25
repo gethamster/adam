@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "source_commit": "b8b15b1af1ac90809a70eba1d5d6bbc494d2f076",
+  "gap_keys": [
+    "eve-4511-80",
+    "sandbox-session-key-stable-upsert"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "distinct_passed": 474,
+  "fresh_passed": 474,
+  "reused_passed": 0,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-terminal-sandbox-owner/qualification-receipt.json",
+  "worker_receipt_sha256": "136add7469502754d048b98f24c191b93e6b560b7078647df60fd0548f85770b",
+  "artifact_manifest_sha256": "c72c0d34a3c072a66be58bfa12f90bf9f0471315ee63cd5b2594f0a29dc12bd7",
+  "source_manifest_sha256": "1b89a0955ab42a22db2244b2628f6448cda033d90b87c451d2ee78f2656aa9f4",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-terminal-sandbox-owner/source/source.patch",
+  "source_patch_sha256": "aae0621b520374606f0f4b78124296d898e862f79e29707fc78b0764ac20ed53",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-terminal-sandbox-owner-verification.json",
+  "root_verification_sha256": "df23683337986f230797c3b657034d1a60b4667c20b3af2d6378147324ad4f65",
+  "acceptance_and_limits": [
+    "## Native owner binding for terminal sandbox cleanup\n\nTerminal cleanup now requires the actual executing workflow run ID, outer durable checkpoint session ID, embedded harness session ID and serialized native session-context ID to agree before creating any lookup or cleanup step. A missing or conflicting identity cannot select a provider, resolve a resource, delete compute, clear a checkpoint or acknowledge cleanup. The guard grants no authority from public IDs; the retained explicit provider, existing private creation/cleanup proof, exact physical generation and ACK contract remain required.\n\nA real native Workflow/Session finalization RED demonstrates that another workflow could pass a complete foreign checkpoint/context pair and call the controlled provider cleanup. GREEN covers foreign native run, inconsistent embedded checkpoint, missing context and foreign context with zero provider effects and no cleanup/checkpoint/ACK steps. The original terminal output and prior notification operation positions are preserved. The complete existing terminal target retains successful completion/expiry/failure cleanup, failed callbacks/children, exhausted cleanup, template-free owner lookup, foreign returned keys/providers, borrowed sources, unfinished old histories and completed-history exclusion.\n\n474 fresh distinct final cases pass: terminal integration9 and Session465; two existing fresh-process Session probes are ignored and excluded. Strict owning library/integration lint, Adam/CLI compilation, formatting and diff checks pass. Only documentation follows the compiled production/test source. The workflow fixture uses MemoryStore and a controlled provider and never creates compute or calls a model. Existing physical Docker proof is not recounted or presented as fresh proof. No full OS-process restart, new provider family, default/factory/nonshared discovery, deployed SDK or whole lifecycle closure is claimed. Canonical main plus original automatic component publication and fresh actual Linux CLI are the endpoint; no manual retry or SDK-consumer/System/tenant/Hamster deployment. Counts remain170 whole gaps and13 P1 remaining; zero whole-gap credit.\n",
+    "Native MemoryStore finalization with a controlled provider; no compute, model, live Docker or OS-process restart claim.",
+    "Actual run/checkpoint/context owner identity is required before provider effects. Existing private physical-generation proof remains required.",
+    "Default/factory/nonshared cleanup and historical uncheckpointed resources remain open; zero whole-gap credit.",
+    "474 fresh final passed cases, two existing ignored Session probes excluded; canonical test-only RED excluded.",
+    "Canonical main and original automatic component publication with fresh Linux CLI packaging are the endpoint. No manual retry or SDK-consumer/System/tenant/Hamster deployment."
+  ],
+  "external_evidence": [
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-terminal-sandbox-owner-images-1",
+      "manifest_sha256": "4ba54c1809f8e90bd7d248b928e4c03e705e52a1ccb06031c3c012aa561a51a5"
+    }
+  ],
+  "runtime_source_composition": {
+    "tested_runtime_source": "d24cf038bdcb15d28c77925c1fc181cc519e45dc",
+    "final_source": "b8b15b1af1ac90809a70eba1d5d6bbc494d2f076",
+    "only_changed_paths": [
+      "docs/PARITY.md",
+      "docs/sandbox.md"
+    ],
+    "production_and_test_bytes_identical": true
+  },
+  "unresolved": [
+    "original automatic component publication",
+    "remaining terminal lifecycle and stable-upsert P1 acceptance"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}
