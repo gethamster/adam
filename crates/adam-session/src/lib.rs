@@ -36,6 +36,7 @@ pub mod channel_context;
 mod channel_source;
 pub mod child_session_runtime;
 pub mod child_session_steps;
+mod child_turn_observation;
 pub mod compaction;
 pub mod connection_authorization_resume;
 pub mod connection_provider;

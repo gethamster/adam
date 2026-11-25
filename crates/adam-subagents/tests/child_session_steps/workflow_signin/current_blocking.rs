@@ -54,29 +54,39 @@ async fn wait_interaction(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_workflow_signins_publish_current_attempts_and_preserve_their_turn_across_reopen()
 {
-    scenario(false, false, false, false).await;
+    scenario(false, false, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_blocking_signin_withdraws_only_its_original_owned_attempt() {
-    scenario(true, false, false, false).await;
+    scenario(true, false, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_workflow_signins_publish_current_attempts_and_preserve_parent_ownership() {
-    scenario(false, true, false, false).await;
+    scenario(false, true, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_nested_signin_withdraws_its_original_parent_attempt() {
-    scenario(true, true, false, false).await;
+    scenario(true, true, false, false, true).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_question_response_with_both_answers_waits_for_actual_completion() {
-    scenario(false, true, true, false).await;
+    scenario(false, true, true, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partial_nested_answer_survives_parent_owner_sqlite_reopen() {
-    scenario(false, true, false, true).await;
+    scenario(false, true, false, true, false).await;
 }
-async fn scenario(cancel: bool, nested: bool, together: bool, partial_reopen: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_nested_child_has_one_current_opening_and_its_own_call_lifecycle() {
+    scenario(false, true, false, true, true).await;
+}
+async fn scenario(
+    cancel: bool,
+    nested: bool,
+    together: bool,
+    partial_reopen: bool,
+    child_facts: bool,
+) {
     let _serial = SERIAL.lock().await;
     let adapter = channel();
     reset_provider();
@@ -204,6 +214,10 @@ async fn scenario(cancel: bool, nested: bool, together: bool, partial_reopen: bo
         first["attemptId"].as_str().unwrap()
     );
     drop(delivery);
+    if child_facts {
+        controls::assert_child_opened(&engine, &runtime, &id, &turn).await;
+        controls::refuse_copied_child_settlements(&engine, &runtime, &id).await;
+    }
     refuse_copied_reports(&engine, &runtime, &id, &call, &first, nested).await;
     if cancel {
         let accepted_cancel = runtime
@@ -256,6 +270,9 @@ async fn scenario(cancel: bool, nested: bool, together: bool, partial_reopen: bo
             );
         }
         let ended = ended.unwrap();
+        if child_facts {
+            controls::assert_child_lifecycle(&runtime, &id, &turn, &call, "interrupted").await;
+        }
         let settled = facts(&ended)
             .into_iter()
             .filter(|f| {
@@ -552,6 +569,10 @@ async fn scenario(cancel: bool, nested: bool, together: bool, partial_reopen: bo
         );
     }
     assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 2);
+    if child_facts {
+        controls::assert_child_lifecycle(&runtime, &id, &turn, &call, "completed").await;
+        controls::refuse_repeated_child_settlement(&engine, &runtime, &id).await;
+    }
     assert_eq!(count.load(Ordering::SeqCst), if nested { 4 } else { 2 });
     let public = serde_json::to_string(&final_lines).unwrap();
     assert!(

@@ -440,6 +440,8 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
             SourceDetail::TaskStarted { .. } | SourceDetail::TaskEnded { .. }
         ) {
             super::task_publication::fold(state, &binding, record, &facts, &mut rows)?;
+        } else if matches!(binding.detail, SourceDetail::NativeWorkflowChild) {
+            super::workflow_child_publication::validate(state, &binding, record, &facts)?;
         } else {
             let mut expected = Vec::new();
             for ending in &facts {
@@ -449,6 +451,9 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
                     expected.push(settled(row, disposition)?);
                     row.outcome = Some(disposition);
                 }
+                expected.extend(super::workflow_child_publication::retired_calls(
+                    state, ending, order,
+                )?);
             }
             if calls != expected {
                 return Err(invalid());
@@ -492,6 +497,11 @@ pub(super) fn with_closures(
             )?);
             ended.insert(id);
         }
+        output.extend(super::workflow_child_publication::retired_calls(
+            state,
+            &ending,
+            state.records.len(),
+        )?);
         output.push(ending);
     }
     Ok(output)

@@ -490,3 +490,269 @@ pub(super) async fn refuse_copied_question_answers(
             .any(|e| e["type"] == "input.resolved")
     );
 }
+
+pub(super) async fn assert_child_opened(
+    engine: &Arc<Engine>,
+    runtime: &Arc<SessionRuntime>,
+    id: &str,
+    turn: &JsonValue,
+) {
+    let steps = engine.store().list_steps(id).await.unwrap();
+    let admitted = steps
+        .iter()
+        .find_map(|s| {
+            s.output.as_ref().filter(|v| {
+                s.step_name == "admitNativeNestedWorkflowAuthorization" && v["kind"] == "admitted"
+            })
+        })
+        .expect("actual child authorization source");
+    let child = admitted["childSessionId"].as_str().unwrap();
+    let call = admitted["hookPayload"]["callId"].as_str().unwrap();
+    let current = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let current = lines(runtime, id).await;
+            if facts(&current)
+                .iter()
+                .any(|f| f["type"] == "child.opened" && f["data"]["sessionId"] == child)
+            {
+                break current;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("actual native child has no current opening");
+    let opened = facts(&current)
+        .into_iter()
+        .filter(|f| f["type"] == "child.opened" && f["data"]["sessionId"] == child)
+        .collect::<Vec<_>>();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["data"]["owner"]["callId"], call);
+    assert_eq!(opened[0]["scope"]["turnId"], *turn);
+    for kind in ["call.requested", "call.started"] {
+        assert_eq!(
+            facts(&current)
+                .iter()
+                .filter(|f| f["type"] == kind && f["data"]["callId"] == call)
+                .count(),
+            1,
+            "{kind}"
+        );
+    }
+    let slot = current
+        .iter()
+        .find(|line| {
+            line["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "child.opened" && f["data"]["sessionId"] == child)
+        })
+        .unwrap();
+    let proof = adam_protocol::descendant_observation::recorded_child(slot, child).unwrap();
+    assert_eq!(proof.call_id.as_deref(), Some(call));
+    let position = current.iter().position(|line| line == slot).unwrap() as u64;
+    let native = adam_channel::Runtime::get_session_history_record(runtime.as_ref(), id, position)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&native, slot);
+    assert_eq!(
+        adam_protocol::descendant_observation::recorded_child(&native, child)
+            .unwrap()
+            .call_id
+            .as_deref(),
+        Some(call)
+    );
+    assert!(
+        adam_protocol::descendant_observation::recorded_child(&native, "copied-child").is_none()
+    );
+}
+
+pub(super) async fn assert_child_lifecycle(
+    runtime: &Arc<SessionRuntime>,
+    id: &str,
+    turn: &JsonValue,
+    outer: &JsonValue,
+    outcome: &str,
+) {
+    let current = lines(runtime, id).await;
+    let current_facts = facts(&current);
+    let openings: Vec<_> = current_facts
+        .iter()
+        .filter(|f| f["type"] == "child.opened")
+        .collect();
+    let [opening] = openings.as_slice() else {
+        panic!("one actual native child opening is required")
+    };
+    let call = &opening["data"]["owner"]["callId"];
+    assert_ne!(call, outer);
+    assert_eq!(opening["scope"]["turnId"], *turn);
+    for kind in ["call.requested", "call.started", "call.settled"] {
+        let matching: Vec<_> = current_facts
+            .iter()
+            .filter(|f| f["type"] == kind && f["data"]["callId"] == *call)
+            .collect();
+        assert_eq!(matching.len(), 1, "{kind}");
+        assert_eq!(matching[0]["scope"]["turnId"], *turn);
+        if kind == "call.settled" {
+            assert_eq!(matching[0]["data"]["outcome"], outcome);
+        }
+    }
+}
+
+pub(super) async fn refuse_copied_child_settlements(
+    engine: &Arc<Engine>,
+    runtime: &Arc<SessionRuntime>,
+    id: &str,
+) {
+    let steps = engine.store().list_steps(id).await.unwrap();
+    let dispatch = steps
+        .iter()
+        .find(|s| {
+            s.step_name == "dispatchTaskAgentInvocation"
+                && s.output
+                    .as_ref()
+                    .is_some_and(|o| o.get("nativeStepId").is_some())
+        })
+        .unwrap();
+    let original: adam_protocol::WorkflowToolRunRequestMessage =
+        serde_json::from_value(dispatch.input["message"].clone()).unwrap();
+    let current = lines(runtime, id).await;
+    let opening = facts(&current)
+        .into_iter()
+        .find(|f| f["type"] == "child.opened")
+        .unwrap();
+    let result = adam_protocol::SubagentChildResult {
+        background_task: None,
+        call_id: opening["data"]["owner"]["callId"].as_str().unwrap().into(),
+        is_error: None,
+        kind: Default::default(),
+        origin: Default::default(),
+        outcome: adam_protocol::AgentTurnOutcome::Parked {
+            result: adam_protocol::AgentTurnResult::Succeeded {
+                output: json!("COPIED RESULT"),
+            },
+            usage_delta: Default::default(),
+        },
+        output: json!("COPIED RESULT"),
+        subagent_name: opening["data"]["name"].as_str().unwrap().into(),
+        usage: None,
+    };
+    let run = engine.store().get_run(&original.from.run_id).await.unwrap();
+    let input: adam_session::tools::workflow::WorkflowToolRunInput =
+        serde_json::from_value(run.input).unwrap();
+    for control in 0..4 {
+        let mut message = original.clone();
+        let mut result = result.clone();
+        if control == 1 {
+            message.from.call_id = "copied-outer-call".into();
+        }
+        if control == 2 {
+            result.subagent_name = "copied-child-name".into();
+        }
+        if control == 3 {
+            message.reply_to = "copied-settlement-ack".into();
+        }
+        message.request = adam_protocol::WorkflowToolRequest::Agent(
+            adam_protocol::WorkflowToolAgentRequest::AgentSettled { result },
+        );
+        engine
+            .resume_hook(
+                &input.owner.inbox,
+                serde_json::to_value(adam_protocol::WorkflowToolRunMessage::Request(message))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let steps = engine.store().list_steps(id).await.unwrap();
+            if steps
+                .iter()
+                .filter(|s| {
+                    s.step_name == "settleTaskAgentInvocation"
+                        && s.output.as_ref().is_some_and(|o| {
+                            o["nativeChildRefused"] == true
+                                && o["ok"] == json!({"serializedContext":null,"sessionState":null})
+                        })
+                })
+                .count()
+                >= 4
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("copied child results released a live native child");
+    assert!(
+        !facts(&lines(runtime, id).await)
+            .iter()
+            .any(|f| f["type"] == "call.settled")
+    );
+}
+
+pub(super) async fn refuse_repeated_child_settlement(
+    engine: &Arc<Engine>,
+    runtime: &Arc<SessionRuntime>,
+    id: &str,
+) {
+    let steps = engine.store().list_steps(id).await.unwrap();
+    let source = steps
+        .iter()
+        .find(|s| {
+            s.step_name == "settleTaskAgentInvocation"
+                && s.output.as_ref().is_some_and(|o| {
+                    o.get("nativeStepId").is_some() && o["nativeChildRefused"] != true
+                })
+        })
+        .unwrap();
+    let message: adam_protocol::WorkflowToolRunRequestMessage =
+        serde_json::from_value(source.input["message"].clone()).unwrap();
+    let run = engine.store().get_run(&message.from.run_id).await.unwrap();
+    let input: adam_session::tools::workflow::WorkflowToolRunInput =
+        serde_json::from_value(run.input).unwrap();
+    let before = lines(runtime, id).await;
+    let refused = steps
+        .iter()
+        .filter(|s| {
+            s.output
+                .as_ref()
+                .is_some_and(|o| o["nativeChildRefused"] == true)
+        })
+        .count();
+    engine
+        .resume_hook(
+            &input.owner.inbox,
+            serde_json::to_value(adam_protocol::WorkflowToolRunMessage::Request(message)).unwrap(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if engine
+                .store()
+                .list_steps(id)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|s| {
+                    s.output
+                        .as_ref()
+                        .is_some_and(|o| o["nativeChildRefused"] == true)
+                })
+                .count()
+                > refused
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("repeated child settlement was not refused");
+    assert_eq!(lines(runtime, id).await, before);
+}

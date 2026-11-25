@@ -54,6 +54,9 @@ use crate::error::{SessionError, SessionResult};
 #[path = "child_session_steps_held_admission_tests.rs"]
 mod held_admission_tests;
 
+#[path = "child_session_steps_native.rs"]
+mod native;
+
 /// A [`ChildSessionRuntime`] whose I/O runs inside durable steps of one workflow run.
 pub struct StepChildSessionRuntime {
     ctx: WorkflowCtx,
@@ -523,10 +526,12 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             "caller": to_json(&input.caller),
             "sessionId": input.session_id,
         });
-        Box::pin(self.step("notifyTurnCaller", journal, move |inner| {
-            let input = input.clone();
-            async move { inner.notify_turn_caller(input).await }
-        }))
+        Box::pin(
+            self.notification_step("notifyTurnCaller", journal, move |inner| {
+                let input = input.clone();
+                async move { inner.notify_turn_caller(input).await }
+            }),
+        )
     }
 
     fn notify_cancelled_task_caller<'a>(
@@ -537,14 +542,17 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
     ) -> BoxFuture<'a, SessionResult<()>> {
         let session_id = session_id.to_string();
         let input = serde_json::json!({ "caller": to_json(&caller), "sessionId": session_id });
-        Box::pin(self.step("notifyCancelledTaskCaller", input, move |inner| {
-            let (caller, session_id, usage) = (caller.clone(), session_id.clone(), usage.clone());
-            async move {
-                inner
-                    .notify_cancelled_task_caller(caller, &session_id, usage)
-                    .await
-            }
-        }))
+        Box::pin(
+            self.notification_step("notifyCancelledTaskCaller", input, move |inner| {
+                let (caller, session_id, usage) =
+                    (caller.clone(), session_id.clone(), usage.clone());
+                async move {
+                    inner
+                        .notify_cancelled_task_caller(caller, &session_id, usage)
+                        .await
+                }
+            }),
+        )
     }
 
     fn fire_session_callback<'a>(
@@ -720,7 +728,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             WorkflowToolRequest::Agent(request) => agent_request_step_name(request),
             _ => "applyTaskAgentRequest",
         };
-        Box::pin(self.step(name, input, move |inner| {
+        Box::pin(self.workflow_agent_step(name, input, move |inner| {
             let (context, state) = (context.clone(), state.clone());
             let (writable, message) = (writable.clone(), message.clone());
             async move {

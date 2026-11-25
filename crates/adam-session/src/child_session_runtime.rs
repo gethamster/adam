@@ -26,6 +26,9 @@ use adam_workflow::RunWritable;
 use crate::durable_session_store::DurableSessionState;
 use crate::error::SessionResult;
 
+#[doc(hidden)]
+pub use crate::child_turn_observation::observe_native_child_turn_result;
+
 /// One state transition produced by a child-facing step.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

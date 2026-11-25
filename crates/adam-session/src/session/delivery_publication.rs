@@ -7,6 +7,8 @@ pub(super) mod model_publication;
 pub(crate) mod task_publication;
 #[path = "workflow_call_publication.rs"]
 pub(crate) mod workflow_call_publication;
+#[path = "workflow_child_publication.rs"]
+pub(crate) mod workflow_child_publication;
 use super::delivery_state::{
     DeliveryState, NativeCallBinding, NativeCallEvent, NativeCallProjection, NativeProviderCall,
     SourceBinding, SourceDetail, invalid,

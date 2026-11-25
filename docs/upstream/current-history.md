@@ -468,3 +468,15 @@ cases within746 delivered-source cases. The earlier63554eeb build was superseded
 while queued and has no own artifact. Broader current-fact production and
 remote/retired-owner contracts retain their own open gaps. No SDK-consumer,
 System, tenant or Hamster deployment is included.
+
+## Native blocking-workflow local child facts
+
+A blocking compiled workflow that actually dispatches a local Session child publishes current `call.requested`, `call.started` and `child.opened` facts from its completed native dispatch. The private observation checks the original admitted workflow input, recorded body start and full body identity, the returned claimed local handle, and the actual child workflow. The child invocation has its own call ID while retaining the root public turn and model-run scope. The outer receiving call remains the owner of the workflow's mirrored questions and sign-ins. A child session receives one current opening, with its encoded local stream route and original invocation owner.
+
+Successful or failed child-call settlement requires the exact result computed by the native child runtime and recorded after caller delivery. Before releasing a current child handle, the parent checks the completed child notification step, session, full caller identity, original reply hook and full result. A public result, copied caller, changed hook or repeated settlement cannot supply this authority. A completing native notification retries at its existing durable step boundary. Parent-turn cancellation instead retires outstanding calls as interrupted from the actual native cancellation settlement; it does not invent a successful child result.
+
+Existing native step names, input shapes and order remain intact. New executions add private output observations; completed historical steps without those observations do not gain current introduction or settlement authority. Public facts contain no child credentials or callback tokens. Exact-position descendant observation still requires the root's existing authorization and the committed opening at the selected position.
+
+Verification covers real worker/SQLite execution, nested sign-ins and questions, held and partial-answer reopen, successful completion, cancellation, copied result/body/name/hook controls, repeated settlement, and exact native history-position lookup. This is a scoped producer increment. Ordinary direct-agent, background and remote producer families and broader history/client migration remain open; no whole-gap closure or deployed SDK claim follows from this increment.
+
+The final source passes 664 distinct cases: 622 Session/workflow cases, all 28 child-session cases, and 14 native history-snapshot cases. Two existing Session probes remain ignored and excluded. Strict owning Session/Subagents checks and Adam/CLI compilation pass. Focused development runs are retained and excluded from the final count.

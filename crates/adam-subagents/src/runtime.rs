@@ -675,7 +675,13 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             };
             let result = create_settled_turn_result(&input.caller, lifecycle, &settled);
             self.deliver_settled_result(&input.caller, &result, &input.session_id)
-                .await
+                .await?;
+            adam_session::child_session_runtime::observe_native_child_turn_result(
+                &input.session_id,
+                &input.caller,
+                &result,
+            );
+            Ok(())
         })
     }
 
@@ -689,7 +695,11 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             let Some(caller) = caller else { return Ok(()) };
             let result = create_cancelled_task_caller_result(&caller, usage);
             self.deliver_settled_result(&caller, &result, session_id)
-                .await
+                .await?;
+            adam_session::child_session_runtime::observe_native_child_turn_result(
+                session_id, &caller, &result,
+            );
+            Ok(())
         })
     }
 

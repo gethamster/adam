@@ -214,6 +214,7 @@ fn normalized(
                     decisions: incoming,
                 } => decisions.extend(incoming.iter().cloned()),
                 SourceDetail::Transition
+                | SourceDetail::NativeWorkflowChild
                 | SourceDetail::WorkflowStarted { .. }
                 | SourceDetail::WorkflowEnded { .. }
                 | SourceDetail::TaskStarted { .. }
