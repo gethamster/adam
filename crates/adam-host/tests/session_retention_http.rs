@@ -262,9 +262,18 @@ async fn private_session_creation_selects_zero_and_expires_through_actual_http_h
     bundle::install_bundle().await;
     for (store, _directory) in stores().await {
         let registry = WorkflowRegistry::new();
+        // The stand-in entry ends the Session without a model turn. A completed Session must
+        // carry a verified terminal ready, which only a real turn writes, so it ends failed:
+        // a terminal Session all the same, which is what expires its private history.
         registry.register_fn(
             adam_protocol::stable_workflow_names::workflow_entry_workflow_id(),
-            |_, _| Box::pin(async { Ok(JsonValue::Null) }),
+            |_, _| {
+                Box::pin(async {
+                    Err(adam_workflow::WorkflowError::Failed(
+                        adam_workflow::StructuredError::new("stand-in entry ends the Session"),
+                    ))
+                })
+            },
         );
         let engine = Engine::new(
             store,
