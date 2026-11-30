@@ -34,6 +34,7 @@ pub mod materialize;
 pub mod memory_store;
 pub mod model;
 pub mod registry;
+mod sqlite_journal_values;
 pub mod sqlite_store;
 pub mod store;
 pub mod streams;

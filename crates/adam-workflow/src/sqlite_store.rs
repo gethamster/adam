@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
 };
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use tokio::sync::{Semaphore, broadcast};
 
 use crate::clock::{SharedClock, SystemClock};
@@ -22,6 +22,7 @@ use crate::materialize::{
     EntityView, hook_is_active, materialize_append, materialize_run_created, materialize_start_hook,
 };
 use crate::model::*;
+use crate::sqlite_journal_values as journal_values;
 use crate::store::*;
 
 const SCHEMA: &str = r#"
@@ -208,18 +209,94 @@ fn row_to_run(row: &SqliteRow) -> Result<WorkflowRun, WorldError> {
     })
 }
 
-fn row_to_event(row: &SqliteRow) -> Result<Event, WorldError> {
-    let data: String = row.try_get("data").map_err(storage)?;
+fn row_to_event(row: &SqliteRow, data: serde_json::Value) -> Result<Event, WorldError> {
     Ok(Event {
         event_id: row.try_get("event_id").map_err(storage)?,
         slot: row.try_get::<i64, _>("slot").map_err(storage)? as u64,
         run_id: row.try_get("run_id").map_err(storage)?,
         correlation_id: row.try_get("correlation_id").map_err(storage)?,
         created_at: parse_ts(&row.try_get::<String, _>("created_at").map_err(storage)?)?,
-        data: parse(&data)?,
+        data: serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string()))?,
         resume_id: row.try_get("resume_id").map_err(storage)?,
         spec_version: row.try_get::<i64, _>("spec_version").map_err(storage)? as u32,
     })
+}
+
+/// Columns of an `events` row, in the order every event read selects them.
+const EVENT_COLUMNS: &str = "run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version, encoding";
+
+fn encoded_data(row: &SqliteRow) -> Result<(String, i64), WorldError> {
+    Ok((
+        row.try_get("data").map_err(storage)?,
+        row.try_get("encoding").map_err(storage)?,
+    ))
+}
+
+/// Events of one run, with shared journal values put back.
+async fn events_from_rows(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    rows: &[SqliteRow],
+) -> Result<Vec<Event>, WorldError> {
+    let encoded = rows
+        .iter()
+        .map(encoded_data)
+        .collect::<Result<Vec<_>, _>>()?;
+    let data = journal_values::decode_rows(conn, run_id, encoded).await?;
+    rows.iter()
+        .zip(data)
+        .map(|(row, data)| row_to_event(row, data))
+        .collect()
+}
+
+/// Steps of one run (rows selecting `data, encoding`), with shared journal values put back.
+async fn steps_from_rows(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    rows: &[SqliteRow],
+) -> Result<Vec<Step>, WorldError> {
+    let encoded = rows
+        .iter()
+        .map(encoded_data)
+        .collect::<Result<Vec<_>, _>>()?;
+    journal_values::decode_rows(conn, run_id, encoded)
+        .await?
+        .into_iter()
+        .map(|data| serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string())))
+        .collect()
+}
+
+/// Adds `column` to `table` unless it exists; another opener may add it first.
+async fn add_column_if_missing(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), WorldError> {
+    let has_column = || async {
+        let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
+            .fetch_all(pool)
+            .await
+            .map_err(storage)?;
+        Ok::<_, WorldError>(
+            columns
+                .iter()
+                .any(|row| row.get::<String, _>("name") == column),
+        )
+    };
+    if has_column().await? {
+        return Ok(());
+    }
+    if let Err(error) = sqlx::query(&format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+    ))
+    .execute(pool)
+    .await
+        && !has_column().await?
+    {
+        return Err(storage(error));
+    }
+    Ok(())
 }
 
 const RUN_COLUMNS: &str = "run_id, deployment_id, workflow_name, status, input, output, error, error_code, cancel_reason, attributes, execution_context, spec_version, retention, created_at, updated_at, started_at, completed_at, expired_at, event_count, retention_expires_at";
@@ -299,28 +376,14 @@ impl SqliteStore {
             .execute(&pool)
             .await
             .map_err(storage)?;
-        let columns = sqlx::query("PRAGMA table_info(runs)")
-            .fetch_all(&pool)
+        add_column_if_missing(&pool, "runs", "lease_generation", "TEXT").await?;
+        sqlx::raw_sql(journal_values::SCHEMA)
+            .execute(&pool)
             .await
             .map_err(storage)?;
-        if !columns
-            .iter()
-            .any(|row| row.get::<String, _>("name") == "lease_generation")
-            && let Err(error) = sqlx::query("ALTER TABLE runs ADD COLUMN lease_generation TEXT")
-                .execute(&pool)
-                .await
-        {
-            // Another opener may have migrated the same existing database first.
-            let columns = sqlx::query("PRAGMA table_info(runs)")
-                .fetch_all(&pool)
-                .await
-                .map_err(storage)?;
-            if !columns
-                .iter()
-                .any(|row| row.get::<String, _>("name") == "lease_generation")
-            {
-                return Err(storage(error));
-            }
+        // Rows written before shared journal values read as plain JSON (encoding 0).
+        for table in ["events", "steps"] {
+            add_column_if_missing(&pool, table, "encoding", "INTEGER NOT NULL DEFAULT 0").await?;
         }
         let (notices, _) = broadcast::channel(4096);
         Ok(Self {
@@ -517,21 +580,21 @@ impl SqliteStore {
         Ok(())
     }
 
-    async fn write_event<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
-        executor: E,
-        event: &Event,
-    ) -> Result<(), WorldError> {
-        sqlx::query("INSERT INTO events (run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    async fn write_event(conn: &mut SqliteConnection, event: &Event) -> Result<(), WorldError> {
+        let data = journal_values::encode(&event.data)?;
+        data.store_values(&mut *conn, &event.run_id).await?;
+        sqlx::query("INSERT INTO events (run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version, encoding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(&event.run_id)
             .bind(event.slot as i64)
             .bind(&event.event_id)
             .bind(event.event_type().as_str())
             .bind(&event.correlation_id)
             .bind(ts(event.created_at))
-            .bind(json(&event.data)?)
+            .bind(&data.text)
             .bind(&event.resume_id)
             .bind(event.spec_version as i64)
-            .execute(executor)
+            .bind(journal_values::ENCODING_SHARED)
+            .execute(&mut *conn)
             .await
             .map_err(storage)?;
         Ok(())
@@ -580,6 +643,7 @@ async fn purge_run_payloads(
     for table in [
         "events",
         "steps",
+        "journal_values",
         "waits",
         "hooks",
         "streams",
@@ -670,9 +734,9 @@ impl SqliteStore {
                     let run = initial.as_ref().map_or(run, |initial| initial.run.clone());
                     let hook = initial.as_ref().and_then(|initial| initial.hook.clone());
                     Self::write_run(&mut *tx, &run, Some(now), true).await?;
-                    Self::write_event(&mut *tx, &event).await?;
+                    Self::write_event(&mut tx, &event).await?;
                     if let Some(initial) = initial {
-                        Self::write_event(&mut *tx, &initial.event).await?;
+                        Self::write_event(&mut tx, &initial.event).await?;
                     }
                     if let Some(hook) = &hook {
                         sqlx::query(
@@ -700,18 +764,15 @@ impl SqliteStore {
                     let correlation = request.correlation_id.clone();
                     let step = match &correlation {
                         Some(id) => {
-                            sqlx::query("SELECT data FROM steps WHERE run_id = ? AND step_id = ?")
-                                .bind(run_id)
-                                .bind(id)
-                                .fetch_optional(&mut *tx)
-                                .await
-                                .map_err(storage)?
-                                .map(|row| {
-                                    row.try_get::<String, _>("data")
-                                        .map_err(storage)
-                                        .and_then(|d| parse::<Step>(&d))
-                                })
-                                .transpose()?
+                            let rows = sqlx::query(
+                                "SELECT data, encoding FROM steps WHERE run_id = ? AND step_id = ?",
+                            )
+                            .bind(run_id)
+                            .bind(id)
+                            .fetch_all(&mut *tx)
+                            .await
+                            .map_err(storage)?;
+                            steps_from_rows(&mut tx, run_id, &rows).await?.pop()
                         }
                         None => None,
                     };
@@ -753,14 +814,15 @@ impl SqliteStore {
                         _ => None,
                     };
                     let existing_resume_event = match &request.resume_id {
-                        Some(resume_id) => sqlx::query("SELECT run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version FROM events WHERE run_id = ? AND resume_id = ? ORDER BY slot LIMIT 1")
-                            .bind(run_id)
-                            .bind(resume_id)
-                            .fetch_optional(&mut *tx)
-                            .await
-                            .map_err(storage)?
-                            .map(|row| row_to_event(&row))
-                            .transpose()?,
+                        Some(resume_id) => {
+                            let rows = sqlx::query(&format!("SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? AND resume_id = ? ORDER BY slot LIMIT 1"))
+                                .bind(run_id)
+                                .bind(resume_id)
+                                .fetch_all(&mut *tx)
+                                .await
+                                .map_err(storage)?;
+                            events_from_rows(&mut tx, run_id, &rows).await?.pop()
+                        }
                         None => None,
                     };
                     let view = EntityView {
@@ -809,12 +871,15 @@ impl SqliteStore {
                     }
                     Self::write_run(&mut *tx, &materialized.run, materialized.wake_at, false)
                         .await?;
-                    Self::write_event(&mut *tx, &materialized.event).await?;
+                    Self::write_event(&mut tx, &materialized.event).await?;
                     if let Some(step) = &materialized.step {
-                        sqlx::query("INSERT INTO steps (run_id, step_id, data) VALUES (?, ?, ?) ON CONFLICT(run_id, step_id) DO UPDATE SET data = excluded.data")
+                        let data = journal_values::encode(step)?;
+                        data.store_values(&mut tx, run_id).await?;
+                        sqlx::query("INSERT INTO steps (run_id, step_id, data, encoding) VALUES (?, ?, ?, ?) ON CONFLICT(run_id, step_id) DO UPDATE SET data = excluded.data, encoding = excluded.encoding")
                             .bind(run_id)
                             .bind(&step.step_id)
-                            .bind(json(step)?)
+                            .bind(&data.text)
+                            .bind(journal_values::ENCODING_SHARED)
                             .execute(&mut *tx)
                             .await
                             .map_err(storage)?;
@@ -840,16 +905,14 @@ impl SqliteStore {
                     }
                     let skipped = match params.event_count {
                         Some(count) if count + 1 < materialized.event.slot => {
-                            let rows = sqlx::query("SELECT run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version FROM events WHERE run_id = ? AND slot > ? AND slot < ? ORDER BY slot")
+                            let rows = sqlx::query(&format!("SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? AND slot > ? AND slot < ? ORDER BY slot"))
                                 .bind(run_id)
                                 .bind(count as i64)
                                 .bind(materialized.event.slot as i64)
                                 .fetch_all(&mut *tx)
                                 .await
                                 .map_err(storage)?;
-                            rows.iter()
-                                .map(row_to_event)
-                                .collect::<Result<Vec<_>, _>>()?
+                            events_from_rows(&mut tx, run_id, &rows).await?
                         }
                         _ => Vec::new(),
                     };
@@ -1126,24 +1189,20 @@ impl SqliteStore {
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         run_id: &str,
     ) -> StoreResult<(Vec<Event>, Vec<Step>)> {
-        let rows = sqlx::query("SELECT run_id,slot,event_id,event_type,correlation_id,created_at,data,resume_id,spec_version FROM events WHERE run_id = ? ORDER BY slot").bind(run_id).fetch_all(&mut **tx).await.map_err(storage)?;
-        let events = rows
-            .iter()
-            .map(row_to_event)
-            .collect::<StoreResult<Vec<_>>>()?;
-        let rows = sqlx::query("SELECT data FROM steps WHERE run_id = ?")
+        let rows = sqlx::query(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? ORDER BY slot"
+        ))
+        .bind(run_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage)?;
+        let events = events_from_rows(tx, run_id, &rows).await?;
+        let rows = sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ?")
             .bind(run_id)
             .fetch_all(&mut **tx)
             .await
             .map_err(storage)?;
-        let steps = rows
-            .iter()
-            .map(|row| {
-                row.try_get::<String, _>("data")
-                    .map_err(storage)
-                    .and_then(|data| parse::<Step>(&data))
-            })
-            .collect::<StoreResult<Vec<_>>>()?;
+        let steps = steps_from_rows(tx, run_id, &rows).await?;
         Ok((events, steps))
     }
 
@@ -1305,16 +1364,17 @@ impl WorldStore for SqliteStore {
                 .step
                 .as_ref()
                 .ok_or(WorldError::ExecutionOwnershipLost)?;
-            let data: String =
-                sqlx::query_scalar("SELECT data FROM steps WHERE run_id = ? AND step_id = ?")
+            let rows =
+                sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ? AND step_id = ?")
                     .bind(run_id)
                     .bind(&owned_step.step_id)
-                    .fetch_optional(&mut *tx)
+                    .fetch_all(&mut *tx)
                     .await
-                    .map_err(storage)?
-                    .ok_or(WorldError::ExecutionOwnershipLost)?;
-            let step: Step = serde_json::from_str(&data)
-                .map_err(|error| WorldError::Storage(error.to_string()))?;
+                    .map_err(storage)?;
+            let step: Step = steps_from_rows(&mut tx, run_id, &rows)
+                .await?
+                .pop()
+                .ok_or(WorldError::ExecutionOwnershipLost)?;
             request.validate(owner, &step)?;
             let records = self.session_journal(&mut tx, run_id).await?;
             let count = i64::try_from(records.len())
@@ -1508,14 +1568,16 @@ impl WorldStore for SqliteStore {
             if run.expired_at.is_some() {
                 return Err(WorldError::RunExpired(run_id.to_string()));
             }
-            let rows = sqlx::query("SELECT run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version FROM events WHERE run_id = ? AND slot > ? ORDER BY slot LIMIT ?")
+            // One read transaction: the rows and the values they point to come from one snapshot.
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let rows = sqlx::query(&format!("SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? AND slot > ? ORDER BY slot LIMIT ?"))
                 .bind(run_id)
                 .bind(after_slot as i64)
-                .bind(limit as i64)
-                .fetch_all(&self.pool)
+                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+                .fetch_all(&mut *tx)
                 .await
                 .map_err(storage)?;
-            rows.iter().map(row_to_event).collect()
+            events_from_rows(&mut tx, run_id, &rows).await
         })
     }
 
@@ -1655,30 +1717,34 @@ impl WorldStore for SqliteStore {
         step_id: &'a str,
     ) -> BoxFuture<'a, StoreResult<Step>> {
         Box::pin(async move {
-            let row = sqlx::query("SELECT data FROM steps WHERE run_id = ? AND step_id = ?")
-                .bind(run_id)
-                .bind(step_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage)?
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let rows =
+                sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ? AND step_id = ?")
+                    .bind(run_id)
+                    .bind(step_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            steps_from_rows(&mut tx, run_id, &rows)
+                .await?
+                .pop()
                 .ok_or_else(|| WorldError::StepNotFound {
                     run_id: run_id.to_string(),
                     step_id: step_id.to_string(),
-                })?;
-            parse(&row.try_get::<String, _>("data").map_err(storage)?)
+                })
         })
     }
 
     fn list_steps<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Step>>> {
         Box::pin(async move {
-            let rows = sqlx::query("SELECT data FROM steps WHERE run_id = ? ORDER BY step_id")
-                .bind(run_id)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(storage)?;
-            rows.iter()
-                .map(|row| parse(&row.try_get::<String, _>("data").map_err(storage)?))
-                .collect()
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let rows =
+                sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ? ORDER BY step_id")
+                    .bind(run_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            steps_from_rows(&mut tx, run_id, &rows).await
         })
     }
 
