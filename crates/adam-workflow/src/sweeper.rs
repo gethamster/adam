@@ -1,5 +1,6 @@
 //! Background retention sweeper: periodically purges runs whose retention window has passed
-//! (`WorkflowRun::retention_expires_at <= now`), the counterpart to [`crate::worker::Worker`] for
+//! (`WorkflowRun::retention_expires_at <= now`) and ends runs no live worker claims
+//! ([`crate::Engine::retire_unclaimed_once`]), the counterpart to [`crate::worker::Worker`] for
 //! maintenance rather than execution. `adam-host`'s startup spawns one alongside the worker;
 //! [`crate::Engine::sweep_once`] is also callable directly (a one-shot sweep, e.g. from a cron
 //! job or a test).
@@ -48,6 +49,9 @@ impl Sweeper {
                             Ok(0) => {}
                             Ok(purged) => tracing::debug!(purged, "retention sweep purged expired runs"),
                             Err(error) => tracing::error!(%error, "retention sweep failed"),
+                        }
+                        if let Err(error) = engine.retire_unclaimed_once(batch_limit).await {
+                            tracing::error!(%error, "retiring unclaimed runs failed");
                         }
                     }
                 }

@@ -365,6 +365,26 @@ impl WorldStore for GuardedStore {
         self.0.list_retention_due(now, limit)
     }
 
+    fn record_worker_claims<'a>(
+        &'a self,
+        worker_id: &'a str,
+        deployments: Option<&'a [String]>,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        assert_outside_body("record_worker_claims");
+        self.0.record_worker_claims(worker_id, deployments, now)
+    }
+    fn list_unclaimed_runs<'a>(
+        &'a self,
+        live_since: DateTime<Utc>,
+        idle_before: DateTime<Utc>,
+        forget_before: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        assert_outside_body("list_unclaimed_runs");
+        self.0
+            .list_unclaimed_runs(live_since, idle_before, forget_before, limit)
+    }
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.0.subscribe()
     }

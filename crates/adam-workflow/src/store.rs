@@ -2455,6 +2455,34 @@ pub trait WorldStore: Send + Sync + 'static {
         limit: usize,
     ) -> BoxFuture<'a, StoreResult<Vec<String>>>;
 
+    /// Records that `worker_id` is alive at `now` and claims runs of `deployments` (`None`: of
+    /// every deployment). Workers call it on start and then regularly; it is what tells
+    /// [`Self::list_unclaimed_runs`] a deployment still has a worker. Stores shared by one
+    /// process only may keep the default, which records nothing.
+    fn record_worker_claims<'a>(
+        &'a self,
+        _worker_id: &'a str,
+        _deployments: Option<&'a [String]>,
+        _now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Ids of unfinished runs whose deployment no worker recorded at or after `live_since`
+    /// claims, that have not changed since `idle_before` and hold no live lease (oldest first, at
+    /// most `limit`). Empty while no worker at all recorded its claims at or after `live_since`,
+    /// so a process without a worker never sees another deployment's runs as unclaimed. Also
+    /// forgets workers not seen since `forget_before`. The default lists nothing.
+    fn list_unclaimed_runs<'a>(
+        &'a self,
+        _live_since: DateTime<Utc>,
+        _idle_before: DateTime<Utc>,
+        _forget_before: DateTime<Utc>,
+        _limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Change notifications for this process.
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice>;
 }

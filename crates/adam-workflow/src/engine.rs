@@ -37,6 +37,12 @@ impl Drop for HookWriteTask {
     }
 }
 
+/// Default for [`EngineConfig::retire_unclaimed_after`]: a day.
+pub const DEFAULT_RETIRE_UNCLAIMED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Cancel reason of a run the sweeper ended because no live worker claims its deployment.
+pub const DEPLOYMENT_RETIRED: &str = "deployment retired";
+
 /// Engine-wide settings.
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -47,6 +53,10 @@ pub struct EngineConfig {
     /// Exact older deployments whose workflow and application contracts the operator reviewed
     /// as compatible with this binary. Production defaults to none; run identities are retained.
     pub compatible_deployments: Vec<String>,
+    /// How long a run may sit with no live worker claiming its deployment before the sweeper
+    /// ends it with [`DEPLOYMENT_RETIRED`]: the run must also be idle that long. `None` keeps
+    /// such runs forever. Workers record their claims every [`Self::claims_heartbeat`].
+    pub retire_unclaimed_after: Option<Duration>,
     pub lease_ms: i64,
     /// How often the worker looks for due runs when no notification arrives.
     pub poll_interval: Duration,
@@ -64,6 +74,7 @@ impl Default for EngineConfig {
             deployment_id: "dev:0".into(),
             claim_any_deployment: false,
             compatible_deployments: Vec::new(),
+            retire_unclaimed_after: Some(DEFAULT_RETIRE_UNCLAIMED_AFTER),
             lease_ms: 30_000,
             poll_interval: Duration::from_millis(250),
             park_after: Duration::from_secs(30),
@@ -88,6 +99,21 @@ impl EngineConfig {
         (!self.claim_any_deployment).then(|| {
             std::iter::once(self.deployment_id.as_str())
                 .chain(self.compatible_deployments.iter().map(String::as_str))
+        })
+    }
+
+    /// The deployments this engine's worker records as claimed (`None`: every deployment).
+    pub fn recorded_claims(&self) -> Option<Vec<String>> {
+        self.claimed_deployments()
+            .map(|claimed| claimed.map(str::to_string).collect())
+    }
+
+    /// How often a worker records its claims: often enough that a live worker is never mistaken
+    /// for a gone one within [`Self::retire_unclaimed_after`].
+    pub fn claims_heartbeat(&self) -> Duration {
+        const MAX: Duration = Duration::from_secs(60);
+        self.retire_unclaimed_after.map_or(MAX, |after| {
+            (after / 4).clamp(Duration::from_millis(10), MAX)
         })
     }
 
@@ -610,6 +636,40 @@ impl Engine {
             self.store.purge_run(run_id, now).await?;
         }
         Ok(due.len())
+    }
+
+    /// Ends unfinished runs that no live worker has claimed for
+    /// [`EngineConfig::retire_unclaimed_after`] and that have been idle as long, by cancelling
+    /// them with [`DEPLOYMENT_RETIRED`], up to `limit`. Returns how many it ended. A Session
+    /// ended this way closes visibly: its clients see it end, and a message sent to it is refused
+    /// as no longer active instead of waiting in an inbox no worker will read.
+    pub async fn retire_unclaimed_once(&self, limit: usize) -> Result<usize, WorldError> {
+        let Some(after) = self.config.retire_unclaimed_after else {
+            return Ok(0);
+        };
+        let after = chrono::Duration::from_std(after)
+            .map_err(|error| WorldError::Storage(error.to_string()))?;
+        let now = self.clock.now();
+        let cutoff = now - after;
+        let unclaimed = self
+            .store
+            .list_unclaimed_runs(cutoff, cutoff, cutoff - after, limit)
+            .await?;
+        let mut retired = 0;
+        for run_id in &unclaimed {
+            match self
+                .cancel_run(run_id, Some(DEPLOYMENT_RETIRED.to_string()))
+                .await
+            {
+                Ok(()) => {
+                    tracing::warn!(%run_id, "ended a run no live worker claims: deployment retired");
+                    retired += 1;
+                }
+                // It finished or was taken over since it was listed.
+                Err(error) => tracing::warn!(%run_id, %error, "could not retire an unclaimed run"),
+            }
+        }
+        Ok(retired)
     }
 
     /// Spawns a background sweeper that calls [`Engine::sweep_once`] every `interval`, purging up

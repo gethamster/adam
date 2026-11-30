@@ -95,6 +95,11 @@ CREATE TABLE IF NOT EXISTS streams (
     chunk_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, name)
 );
+CREATE TABLE IF NOT EXISTS worker_claims (
+    worker_id TEXT PRIMARY KEY,
+    deployments TEXT,
+    seen_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS stream_chunks (
     run_id TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -2122,6 +2127,64 @@ impl WorldStore for SqliteStore {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(storage)?;
+            rows.iter()
+                .map(|row| row.try_get::<String, _>("run_id").map_err(storage))
+                .collect()
+        })
+    }
+
+    fn record_worker_claims<'a>(
+        &'a self,
+        worker_id: &'a str,
+        deployments: Option<&'a [String]>,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let deployments = deployments.map(|ids| json(&ids)).transpose()?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            sqlx::query("INSERT INTO worker_claims (worker_id, deployments, seen_at) VALUES (?, ?, ?) ON CONFLICT(worker_id) DO UPDATE SET deployments = excluded.deployments, seen_at = excluded.seen_at")
+                .bind(worker_id)
+                .bind(deployments)
+                .bind(ts(now))
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            Ok(())
+        })
+    }
+
+    fn list_unclaimed_runs<'a>(
+        &'a self,
+        live_since: DateTime<Utc>,
+        idle_before: DateTime<Utc>,
+        forget_before: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        Box::pin(async move {
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            sqlx::query("DELETE FROM worker_claims WHERE seen_at < ?")
+                .bind(ts(forget_before))
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            // A live worker with NULL deployments claims every deployment.
+            let rows = sqlx::query(
+                "SELECT run_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') \
+                 AND updated_at <= ?2 AND (lease_expires_at IS NULL OR lease_expires_at <= ?3) \
+                 AND EXISTS (SELECT 1 FROM worker_claims WHERE seen_at >= ?1) \
+                 AND NOT EXISTS (SELECT 1 FROM worker_claims w WHERE w.seen_at >= ?1 AND (w.deployments IS NULL \
+                     OR EXISTS (SELECT 1 FROM json_each(w.deployments) d WHERE d.value = runs.deployment_id))) \
+                 ORDER BY updated_at LIMIT ?4",
+            )
+            .bind(ts(live_since))
+            .bind(ts(idle_before))
+            .bind(ts(self.clock.now()))
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
             rows.iter()
                 .map(|row| row.try_get::<String, _>("run_id").map_err(storage))
                 .collect()
