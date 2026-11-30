@@ -815,6 +815,24 @@ impl WorldStore for ObservedStore {
     ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
         self.inner.list_retention_due(now, limit)
     }
+    fn record_worker_claims<'a>(
+        &'a self,
+        worker_id: &'a str,
+        deployments: Option<&'a [String]>,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.record_worker_claims(worker_id, deployments, now)
+    }
+    fn list_unclaimed_runs<'a>(
+        &'a self,
+        live_since: DateTime<Utc>,
+        idle_before: DateTime<Utc>,
+        forget_before: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        self.inner
+            .list_unclaimed_runs(live_since, idle_before, forget_before, limit)
+    }
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.inner.subscribe()
     }

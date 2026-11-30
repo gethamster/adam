@@ -58,9 +58,25 @@ impl Worker {
             let deployments: Option<Vec<&str>> =
                 config.claimed_deployments().map(Iterator::collect);
             let mut deployment_cursor = 0;
+            // Recorded claims tell sweepers in every process which deployments still have a
+            // worker, so only runs of deployments nobody runs any more are retired.
+            let claims = config.recorded_claims();
+            let heartbeat = chrono::Duration::from_std(config.claims_heartbeat())
+                .unwrap_or(chrono::Duration::seconds(60));
+            let mut recorded_at: Option<chrono::DateTime<chrono::Utc>> = None;
             loop {
                 if *stopped.borrow() {
                     break;
+                }
+                let now = engine.clock().now();
+                if recorded_at.is_none_or(|at| now - at >= heartbeat) {
+                    match store
+                        .record_worker_claims(engine.worker_id(), claims.as_deref(), now)
+                        .await
+                    {
+                        Ok(()) => recorded_at = Some(now),
+                        Err(error) => tracing::error!(%error, "recording worker claims failed"),
+                    }
                 }
                 let mut discarded_duplicate = false;
                 let capacity = config.worker_concurrency.saturating_sub(tasks.len());

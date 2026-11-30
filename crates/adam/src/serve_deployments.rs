@@ -9,6 +9,9 @@ use crate::serve::BoxError;
 
 /// Operator-reviewed exact prior deployment IDs; omitted means current deployment only.
 pub const COMPATIBLE_DEPLOYMENTS_ENV: &str = "ADAM_COMPATIBLE_DEPLOYMENTS_JSON";
+/// Seconds a run may wait with no live worker claiming its deployment before it is ended as
+/// "deployment retired"; `off` keeps such runs forever. Defaults to a day.
+pub const RETIRE_UNCLAIMED_AFTER_ENV: &str = "ADAM_RETIRE_UNCLAIMED_RUNS_AFTER_SECONDS";
 /// Serve a packaged compiled snapshot even when its original authored tree still exists.
 pub const FROZEN_ARTIFACTS_ENV: &str = "ADAM_FROZEN_ARTIFACTS";
 const MAX_DEPLOYMENTS: usize = 32;
@@ -22,6 +25,30 @@ pub(super) fn frozen_artifacts_from_environment() -> Result<bool, BoxError> {
         Ok(value) if value == "0" => Ok(false),
         Err(std::env::VarError::NotPresent) => Ok(false),
         _ => Err(format!("{FROZEN_ARTIFACTS_ENV} must be 0 or 1.").into()),
+    }
+}
+
+pub(super) fn retire_unclaimed_after_from_environment()
+-> Result<Option<std::time::Duration>, BoxError> {
+    match std::env::var(RETIRE_UNCLAIMED_AFTER_ENV) {
+        Ok(value) => parse_retire_unclaimed_after(&value),
+        Err(std::env::VarError::NotPresent) => {
+            Ok(Some(adam_workflow::DEFAULT_RETIRE_UNCLAIMED_AFTER))
+        }
+        Err(_) => Err(format!("{RETIRE_UNCLAIMED_AFTER_ENV} must be UTF-8.").into()),
+    }
+}
+
+fn parse_retire_unclaimed_after(value: &str) -> Result<Option<std::time::Duration>, BoxError> {
+    if value == "off" {
+        return Ok(None);
+    }
+    match value.parse::<u64>() {
+        Ok(seconds) if seconds > 0 => Ok(Some(std::time::Duration::from_secs(seconds))),
+        _ => Err(format!(
+            "{RETIRE_UNCLAIMED_AFTER_ENV} must be a positive number of seconds or off."
+        )
+        .into()),
     }
 }
 
@@ -147,6 +174,14 @@ mod tests {
     #[test]
     fn compatible_deployment_configuration_is_exact_bounded_and_fail_closed() {
         assert!(parse_compatible_deployments("[]").unwrap().is_empty());
+        assert_eq!(parse_retire_unclaimed_after("off").unwrap(), None);
+        assert_eq!(
+            parse_retire_unclaimed_after("3600").unwrap(),
+            Some(std::time::Duration::from_secs(3600))
+        );
+        for invalid in ["", "0", "-5", "1.5", "1h"] {
+            assert!(parse_retire_unclaimed_after(invalid).is_err(), "{invalid}");
+        }
         assert_eq!(
             parse_compatible_deployments(r#"["build:old","build:new"]"#).unwrap(),
             vec!["build:old", "build:new"]

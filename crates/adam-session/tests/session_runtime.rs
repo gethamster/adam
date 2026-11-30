@@ -593,6 +593,126 @@ async fn a_send_to_a_session_of_an_admitted_older_build_is_accepted() {
     assert!(appended > 0, "the accepted message was not enqueued");
 }
 
+/// A message waits in the inbox of a `build:a` session after every `build:a` worker is gone. Once
+/// no live worker has claimed `build:a` for the grace period, the sweeper ends the session as
+/// "deployment retired": its history stays readable, a send by session ID is refused as no
+/// longer active (Studio then carries the conversation on in a new session from its
+/// transcript), and its continuation token opens a new session instead of waiting.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test host waits out the real-time grace period outside workflow bodies"
+)]
+#[tokio::test]
+async fn a_session_left_on_a_retired_deployment_ends_visibly_instead_of_waiting_forever() {
+    let _process_globals = install_bundle().await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("retired.db");
+    let reply = || MockModel::respond(|_| "ok".to_string());
+    let open = || async { Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap()) };
+    let session_id = {
+        let harness = harness_with_engine_config(
+            reply(),
+            None,
+            open().await,
+            EngineConfig::for_deployment("build:a"),
+        );
+        let handle = harness
+            .runtime
+            .create_session(run_input("first"))
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        // Accepted into the inbox, but no `build:a` worker runs again to read it.
+        let accepted = harness
+            .runtime
+            .dispatch_session(
+                &handle.session_id,
+                SessionCommand::Send(SendCommand {
+                    payload: DeliverPayload {
+                        message: Some(UserContent::text("stranded")),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect("send");
+        assert!(
+            matches!(
+                accepted,
+                SessionCommandResult::Send(SessionSendCommandResult::Accepted { .. })
+            ),
+            "{accepted:?}"
+        );
+        handle.session_id
+    };
+
+    let grace = std::time::Duration::from_millis(300);
+    let store = open().await;
+    let harness = harness_with_engine_config(
+        reply(),
+        None,
+        store.clone(),
+        EngineConfig {
+            retire_unclaimed_after: Some(grace),
+            ..EngineConfig::for_deployment("build:b")
+        },
+    );
+    tokio::time::sleep(grace + std::time::Duration::from_millis(100)).await;
+    store
+        .record_worker_claims(
+            "worker-b",
+            Some(&["build:b".to_string()]),
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    // The session run and every other run `build:a` left unfinished.
+    assert!(harness.engine.retire_unclaimed_once(10).await.unwrap() >= 1);
+
+    let run = store.get_run(&session_id).await.unwrap();
+    assert_eq!(run.status, adam_workflow::RunStatus::Cancelled);
+    assert_eq!(
+        run.cancel_reason.as_deref(),
+        Some(adam_workflow::DEPLOYMENT_RETIRED)
+    );
+    assert!(
+        !recorded_events(&harness.runtime, &session_id)
+            .await
+            .is_empty(),
+        "the retired session's history stays readable"
+    );
+    let refused = harness
+        .runtime
+        .dispatch_session(
+            &session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("after retirement")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("send");
+    assert!(
+        matches!(
+            refused,
+            SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive {
+                retryable: None
+            })
+        ),
+        "{refused:?}"
+    );
+    let next = harness
+        .runtime
+        .create_session(run_input("carry on"))
+        .await
+        .expect("a new session for the same conversation");
+    assert_ne!(next.session_id, session_id);
+}
+
 #[tokio::test]
 async fn compact_and_clear_are_accepted_and_run_a_maintenance_pass() {
     let _process_globals = install_bundle().await;

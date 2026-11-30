@@ -566,6 +566,7 @@ pub async fn build_deployment(
     options: &ServeOptions,
 ) -> Result<Deployment, BoxError> {
     let compatible_deployments = deployments::compatible_deployments_from_environment()?;
+    let retire_unclaimed_after = deployments::retire_unclaimed_after_from_environment()?;
     crate::channels::set_development_mode(options.development);
     let app_root = resolve_app_root(manifest, options);
     // Generated channel modules read their stored credentials from this agent's vault.
@@ -600,6 +601,7 @@ pub async fn build_deployment(
             // is the whole point of `dev:<generation>` (decision 5).
             claim_any_deployment: options.development,
             compatible_deployments,
+            retire_unclaimed_after,
             lease_ms: inline_ownership_lease_ms(),
             ..EngineConfig::for_deployment(deployment_id.clone())
         },
