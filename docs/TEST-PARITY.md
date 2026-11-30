@@ -1,5 +1,7 @@
 # Test parity: eve unit/integration tests vs adam
 
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+
 Every `*.test.ts` in the eve checkout (`packages/eve/src`, `packages/eve/test`, `packages/eve-buzz-acp-adapter/src`,
 `packages/eve-catalog/src`; 1056 files, 9523 non-skipped `it`/`test` cases) mapped to the adam test that ports it.
 Companion to [PARITY.md](PARITY.md), which tracks features; this file tracks tests. First generated on 2026-09-22;
@@ -61,7 +63,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 ## Eve #3478 task reporting follow-up
 
 This bounded follow-up uses the immutable [Eve #3478 merge](https://github.com/vercel/eve/commit/3be0b749e2ce276bda3eca0940819b5c01468e37).
-Its [partial receipt](upstream/receipts/eve-task-mode-3478.json) records the integrated Adam
+Its partial receipt (upstream ledger: `receipts/eve-task-mode-3478.json`) records the integrated Adam
 commit `c04b4867ed5affe71198f2c3817a73c41809afe2`. The six owning source/test files match
 the qualified worker commits `89201d86`, `f5c8eb6b` and `a32ce127`. These behavioral
 assertions supplement the historical name-matching table; its counts and collection
@@ -118,7 +120,7 @@ parent `d88aedeef375c654a04da7e81bb06e7098478306`. The captured source commits a
 `a071b66391951ffc8e522b2f959bb63115b09cf2`,
 `0fd4286b57eaab3d8637fbe2f223067c043f7812` and
 `210914f1e8fb72e295925f0e0b262159d5f7e252`. The
-[partial receipt](upstream/receipts/eve-background-subagent-hooks-3565.json)
+partial receipt (upstream ledger: `receipts/eve-background-subagent-hooks-3565.json`)
 retains all ten captured paths. Whole-PR disposition and release remain **pending**;
 this section does not change the historical table or ledger counts.
 

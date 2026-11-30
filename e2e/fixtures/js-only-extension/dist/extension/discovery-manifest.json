@@ -1,7 +1,7 @@
 {
   "agentId": "extension",
-  "agentRoot": "/Users/andrew/code/adam/.claude/worktrees/magical-pike-8e607e/e2e/fixtures/js-only-extension/dist/extension",
-  "appRoot": "/Users/andrew/code/adam/.claude/worktrees/magical-pike-8e607e/e2e/fixtures/js-only-extension",
+  "agentRoot": "/workspace/adam/e2e/fixtures/js-only-extension/dist/extension",
+  "appRoot": "/workspace/adam/e2e/fixtures/js-only-extension",
   "channels": [],
   "connections": [],
   "diagnosticsSummary": {

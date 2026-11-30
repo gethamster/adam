@@ -1,5 +1,7 @@
 # Upstream npm packaging source evidence
 
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+
 This bounded review uses the existing frozen ledgers: AI `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`, Eve `8aba0f6a6ee3c719bd4465e5849b9a53011c126a`, interval September 20 through October 20, 2026 at `22:37:13Z`. It does not move collection cutoffs, implement behavior or certify a release. Explicit source-disposition corrections are recorded below.
 
 Metadata selection found 96 AI and 40 Eve rows titled `Version Packages`. That is an inventory, not completed review. This first batch fully reads 16 such rows and 19 narrowly selected release/Changesets entries. After the release-authority follow-up below, the receipt records 31 packaging-only exclusions and keeps four changes pending: one real dependency activation and three Changesets action rollbacks. Every other row remains governed by its own ledger/receipt; no whole-backlog completion is claimed.
@@ -102,7 +104,7 @@ At the end of this first batch, the other 120 `Version Packages` rows had only b
 
 ## Follow-up: remaining 120 version-package rows
 
-This separate follow-up completes source review of the remaining 120 metadata-selected rows (88 AI, 32 Eve) from the same frozen heads and interval. The version-package follow-up is separate from the three release-action corrections above. The new [packaging-next receipt](upstream/receipts/packaging-next.json) records **90 inapplicable version-bookkeeping deltas and 30 partial/pending changes**: 28 AI example dependency activations and two Eve registry compatibility requirements. These counts describe source review, not implementation, publication, consumer qualification or completion of the broader backlog.
+This separate follow-up completes source review of the remaining 120 metadata-selected rows (88 AI, 32 Eve) from the same frozen heads and interval. The version-package follow-up is separate from the three release-action corrections above. The new packaging-next receipt (upstream ledger: `receipts/packaging-next.json`) records **90 inapplicable version-bookkeeping deltas and 30 partial/pending changes**: 28 AI example dependency activations and two Eve registry compatibility requirements. These counts describe source review, not implementation, publication, consumer qualification or completion of the broader backlog.
 
 All 120 complete first-parent deltas were collected and structurally inspected: 4,232,391 AI bytes and 566,595 Eve bytes, 142,441 lines and 8,502 changed-path occurrences. Full path lists were checked against the frozen ledgers; there were no binary patches. Complete parsed package objects were compared, not selected fields alone. Every changed changelog and deleted changeset body was read, including multiline examples; repeated release boilerplate was deduplicated only for reading. All 1,067 consumed changesets were traced with `git log -1 --format=%H SOURCE^1 -- PATH`, and their actual last source commit was linked alongside explicit changelog commit references. Source IDs refer to the frozen ledger records, not an inference from a release version.
 

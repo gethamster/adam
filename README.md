@@ -291,5 +291,7 @@ Hamster-authored work and modifications are source-available under the
 [Apache License 2.0 with Commons Clause License Condition v1.0](LICENSE).
 The Commons Clause restricts selling the software as defined in that license;
 this combination is not an OSI-approved open source license. Separately licensed
-upstream and third-party materials retain their existing licenses and notices.
+upstream and third-party materials retain their existing licenses and notices:
+Adam began as a Rust port of Vercel's [eve](https://github.com/vercel/eve), and
+[NOTICE](NOTICE) credits eve and the other upstream projects ported here.
 Licenses already granted for earlier versions remain in effect.
