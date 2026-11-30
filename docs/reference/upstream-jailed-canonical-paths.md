@@ -67,8 +67,7 @@ mapped production lines 368/374 (98.40%); complete touched function lines 468/48
 platform variants are hidden. Independent source/security review cleared the
 implementation and the namespace, predicate and framing corrections.
 
-Private local proof is retained under
-`~/.local/share/hamster-system/upstream-maintenance/source-reviews/jailed-canonical-paths-20989/`:
+Private local proof is retained by the maintainers outside this repository:
 immutable source manifest/diff, actual RED logs, both GREEN attempts, successful
 source freeze, strict Clippy result, independently reviewed source hashes, exact
 three archived test objects/profiles, and JSON/LCOV binding and analysis. Public

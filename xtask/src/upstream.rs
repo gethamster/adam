@@ -101,12 +101,20 @@ struct Manifest {
     repositories: Vec<Snapshot>,
 }
 
+/// Environment variable naming the maintainers' upstream ledger directory. The ledger holds
+/// copied upstream PR text, so it is kept outside this repository.
+pub const LEDGER_ENV: &str = "ADAM_UPSTREAM_LEDGER";
+
+/// The configured ledger directory, if a maintainer set one.
+pub fn configured_ledger() -> Option<std::path::PathBuf> {
+    std::env::var_os(LEDGER_ENV)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 pub fn run(args: &[String]) -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .context("workspace")?;
     let command = args.first().map(String::as_str).unwrap_or("report");
-    let mut output = root.join("docs/upstream");
+    let mut output = configured_ledger();
     let mut since = SINCE.to_string();
     let mut until = None;
     let mut heads_file = None;
@@ -118,7 +126,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--output" | "--since" | "--until" | "--heads-file" => {
                 let value = args.get(index + 1).context("option requires a value")?;
                 match args[index].as_str() {
-                    "--output" => output = value.into(),
+                    "--output" => output = Some(value.into()),
                     "--since" => since = value.clone(),
                     "--until" => until = Some(value.clone()),
                     _ => heads_file = Some(std::path::PathBuf::from(value)),
@@ -136,6 +144,11 @@ pub fn run(args: &[String]) -> Result<()> {
             other => bail!("unknown upstream option {other}"),
         }
     }
+    let output = output.with_context(|| {
+        format!(
+            "the upstream ledger is kept outside this repository: pass --output DIR or set {LEDGER_ENV}"
+        )
+    })?;
     match command {
         "collect" => collect::run(
             &output,

@@ -20,7 +20,7 @@ The user wants a Rust version. Decisions made with the user:
 - **Tools:** written in Rust, compiled in. An agent directory is a cargo crate; `tools/*.rs` + a `#[tool]` macro.
 - **Deploy target:** self-hosted single static binary + SQLite (and Postgres) for durability. No Vercel dependency.
   Model calls via provider APIs directly (or any OpenAI/Anthropic-compatible gateway).
-- **Structure:** one crate per component in a cargo workspace, named `adam`, in `/Users/andrew/code/adam` (empty).
+- **Structure:** one crate per component in a cargo workspace, named `adam`.
 
 A reference clone of eve is at
 `/private/tmp/claude-501/-Users-andrew-code-adam/3fa4dedc-b6fe-4119-ad22-d1d20850174f/scratchpad/eve` (scratchpad;
@@ -300,7 +300,7 @@ input.requested, session.failed/completed/waiting, authorization.required/comple
 ## Workspace layout
 
 ```
-/Users/andrew/code/adam/
+adam/
 ├── Cargo.toml                 # [workspace] members = ["crates/*", "xtask"], resolver = "3"
 ├── rust-toolchain.toml        # stable, edition 2024
 ├── deny.toml, clippy.toml, .cargo/config.toml (lld/mold if present)
@@ -496,7 +496,7 @@ fixture) ticked.
 
 ## First implementation steps (Phase 0, concrete)
 
-1. `cargo new --lib` the workspace at `/Users/andrew/code/adam` with `Cargo.toml` `[workspace] members = ["crates/*",
+1. `cargo new --lib` the `adam` workspace with `Cargo.toml` `[workspace] members = ["crates/*",
    "xtask"]`, `rust-toolchain.toml` (stable), `deny.toml`, `clippy.toml`, `.cargo/config.toml`, `.gitignore` (`target/`,
    `.adam/`), `git init`.
 2. Create `crates/adam-protocol` and port `packages/eve/src/protocol/message.ts` variant-by-variant, then

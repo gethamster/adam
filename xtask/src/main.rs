@@ -367,8 +367,15 @@ fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
         println!("xtask ci: cargo xtask check-deps");
         check_deps()?;
 
-        println!("xtask ci: cargo xtask upstream check");
-        upstream::run(&["check".to_string()])?;
+        if upstream::configured_ledger().is_some() {
+            println!("xtask ci: cargo xtask upstream check");
+            upstream::run(&["check".to_string()])?;
+        } else {
+            println!(
+                "xtask ci: skipping upstream check ({} is not set; the ledger is kept outside this repository)",
+                upstream::LEDGER_ENV
+            );
+        }
 
         run_ci_step(
             "cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings)",

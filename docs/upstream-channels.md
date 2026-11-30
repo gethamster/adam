@@ -1,5 +1,7 @@
 # Chat SDK and channel upstream receipts
 
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+
 The inventory below records all 69 Chat SDK PRs in the collector’s frozen September 20–October 20, 2026 window. A pending row has no completed behavioral disposition. This file does not establish whole-repository parity or release qualification.
 
 The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channel-slack -p adam-channel-github -p adam-channel-chat --lib`: 26 adapter, 468 Slack, 85 GitHub, and 28 Chat channel tests. The catch-all tests failed to compile before the new method existed. No live vendor request or external release was performed.
@@ -182,7 +184,7 @@ Chat #964 and #970 remain pending for a project-owned private reporting policy a
 
 ## Native typing and Teams output labels
 
-This follow-up is based on candidate `0fabccd55d458bf09547b5bc7ddd0f83156540fa` and preserves the earlier channel receipt file. Its separate `docs/upstream/receipts/channels-followup.json` adds partial evidence for Chat #918 and #1028. Both whole-PR dispositions remain pending, with no release claim.
+This follow-up is based on candidate `0fabccd55d458bf09547b5bc7ddd0f83156540fa` and preserves the earlier channel receipt file. Its separate `upstream ledger: receipts/channels-followup.json` adds partial evidence for Chat #918 and #1028. Both whole-PR dispositions remain pending, with no release claim.
 
 For #918, `TwilioHandle::start_typing()` is a best-effort operation on a private inbound capability. Cold text hooks capture the verified SID before the callback; restored contexts read the persisted inbound tuple. A native adapter delivery hook merges the authorized state patch, and typing snapshots that state under one lock before any network or credential await. Changing the public reply-address fields cannot retarget typing. WhatsApp uses the current inbound SID and also marks that message read. Direct RCS senders work without a SID; an MG sender requires a configured RCS agent, a real inbound SID and an explicit RCS transport prefix. This stricter native proof avoids treating an ordinary SMS Messaging Service conversation as RCS. SMS, missing/empty/synthetic WhatsApp IDs and voice contexts are no-ops before outbound credential resolution.
 
@@ -198,7 +200,7 @@ The implementation is committed as `972266e3e4b8ae4e251edea695b1d72af3af5565`. T
 
 ## Restored native text streams (#967)
 
-This batch reads the complete ten-file first-parent diff at Chat `6f17495b2e703fcffbd0c328c7f759088b5fb150`, including all changed serialization regressions, and implements a bounded native Thread subset on base `87c482fc9f5845d4c5ebd2811096adba6222755a`. Whole-PR coverage remains partial. The earlier inventory row records the pre-batch gaps; the implemented scope and remaining work are distinguished here and in `docs/upstream/receipts/channels-stream-restoration.json`. Existing machine receipts are preserved.
+This batch reads the complete ten-file first-parent diff at Chat `6f17495b2e703fcffbd0c328c7f759088b5fb150`, including all changed serialization regressions, and implements a bounded native Thread subset on base `87c482fc9f5845d4c5ebd2811096adba6222755a`. Whole-PR coverage remains partial. The earlier inventory row records the pre-batch gaps; the implemented scope and remaining work are distinguished here and in `upstream ledger: receipts/channels-stream-restoration.json`. Existing machine receipts are preserved.
 
 `Chat::new_with_streaming_options` captures immutable receiving-bot defaults without changing the existing `ChatConfig` literal surface. `Chat::restore_thread` resolves only that receiver's registry. The explicit-adapter variant accepts the exact registered `Arc`, including registration aliases; a same-name foreign adapter cannot borrow settings or state. Restored threads retain the adapter, state store and defaults after the creating Chat handle is dropped or another bot is constructed. Native `state`, `set_state` and `subscribe_owned` methods use that captured owner, and replacing the public adapter field fails those bound operations and streaming before effects. Explicit standalone `Thread::from_serialized` remains available with standard defaults and no ambient state lookup. No process singleton, user principal or admission authority is created from a serialized thread.
 
@@ -300,7 +302,7 @@ and cancellation follows Rust future ownership. The default subscription/lock
 store remains explicitly in-process. The separate completion receipt marks the
 applicable native #1006 behavior complete/adapted and preserves earlier partial
 receipts as historical evidence. See the committed
-[qualification record](upstream/integration/gitlab-completion-evidence.json).
+qualification record (upstream ledger: `integration/gitlab-completion-evidence.json`).
 
 Named live GitLab.com, Self-Managed, and Dedicated qualification is separate from
 these implementable native behaviors. No live account, paid model, cloud change,
@@ -370,7 +372,7 @@ The implementation is committed as
 clears the four findings and the receiving-runtime authority boundary. The unique
 ownership receipt marks the applicable three-PR contracts complete/adapted and
 preserves earlier partial receipts as historical evidence. See the
-[qualification record](upstream/integration/comment-ownership-evidence.json).
+qualification record (upstream ledger: `integration/comment-ownership-evidence.json`).
 Live provider accounts, paid models, cloud, publication, and assembled System
 qualification remain separate; this candidate makes no such qualification claim.
 

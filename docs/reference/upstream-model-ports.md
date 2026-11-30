@@ -1,5 +1,7 @@
 # Model upstream port evidence
 
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+
 This records bounded native behavior reviewed against `vercel/ai` at frozen commit
 `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`. It does not establish exhaustive
 coverage or release qualification. The upstream ledger owns collection, whole-PR
@@ -1177,7 +1179,7 @@ the main branch delta is a TypeScript type/doc/example change, while the two
 backports also change runtime schema validation. Their version-consuming ledger
 rows remain umbrella reviews; this source-specific work does not complete all
 other changes consumed by those releases. The new
-`docs/upstream/gateway-prebaseline-review.md` records exact source hashes and
+`upstream ledger: gateway-prebaseline-review.md` records exact source hashes and
 native evidence without fabricating pre-cutoff PR rows.
 
 Full frozen #18960/#21409/#21415 quantization and #21467/#21473/#21477

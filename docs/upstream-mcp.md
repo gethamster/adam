@@ -45,8 +45,8 @@ This record does not qualify a stdio MCP transport.
 Validation performed:
 
 ```sh
-CARGO_TARGET_DIR=/Users/andrew/code/adam/target cargo test -p adam-channel-mcp -p adam-connections --lib
-CARGO_TARGET_DIR=/Users/andrew/code/adam/target cargo clippy -p adam-channel-mcp -p adam-connections --all-targets -- -D warnings
+cargo test -p adam-channel-mcp -p adam-connections --lib
+cargo clippy -p adam-channel-mcp -p adam-connections --all-targets -- -D warnings
 ```
 
 The server suite passed 74 tests and the connection suite passed 357 tests. Meaningful
