@@ -56,7 +56,7 @@ fn auth() -> SessionAuthContext {
 struct FakeRuns {
     /// `mockResolvedValueOnce` queue; the last entry doubles as `mockResolvedValue`.
     runs: Mutex<VecDeque<InvocationRun>>,
-    events: Mutex<Vec<JsonValue>>,
+    events: Mutex<VecDeque<Vec<JsonValue>>>,
     trailing_newline: Mutex<bool>,
     readable_calls: Mutex<Vec<i64>>,
     raw_history: Mutex<Option<(i64, Vec<Bytes>, bool)>>,
@@ -79,7 +79,7 @@ impl FakeRuns {
         *self.runs.lock() = sequence.into();
     }
     fn set_events(&self, events: Vec<JsonValue>) {
-        *self.events.lock() = events;
+        *self.events.lock() = VecDeque::from([events]);
     }
     fn readable_calls(&self) -> Vec<i64> {
         self.readable_calls.lock().clone()
@@ -115,7 +115,15 @@ impl InvocationRuns for FakeRuns {
                 },
             });
         }
-        let events = self.events.lock().clone();
+        let events = {
+            let mut snapshots = self.events.lock();
+            if snapshots.len() > 1 {
+                snapshots.pop_front()
+            } else {
+                snapshots.front().cloned()
+            }
+            .unwrap_or_default()
+        };
         let trailing_newline = *self.trailing_newline.lock();
         let count = events.len();
         let chunks: Vec<Result<Bytes, BoxError>> = events
@@ -721,6 +729,19 @@ async fn keeps_first_question_stable() {
 
 #[tokio::test]
 async fn replays_after_queued_withdrawal() {
+    assert_queued_replay(input_withdrawn_event("event_snack_withdrawn", "snack")).await;
+}
+
+#[tokio::test]
+async fn replays_after_queued_answer() {
+    assert_queued_replay(input_resolved_event(
+        "event_snack_resolved",
+        &[json!({ "requestId": "snack", "text": "Fruit" })],
+    ))
+    .await;
+}
+
+async fn assert_queued_replay(resolution: JsonValue) {
     let harness = Harness::new();
     harness.runs.resolve_run(run(InvocationRunStatus::Running));
     let mut events = vec![
@@ -747,7 +768,7 @@ async fn replays_after_queued_withdrawal() {
         "event_drink_resolved",
         &[json!({ "requestId": "drink", "text": "Tea" })],
     ));
-    events.push(input_withdrawn_event("event_snack_withdrawn", "snack"));
+    events.push(resolution);
     harness.runs.set_events(events);
 
     let current = execution
@@ -773,6 +794,50 @@ async fn replays_after_queued_withdrawal() {
         vec![json!([{ "requestId": "drink", "text": "Tea" }])]
     );
     assert_eq!(harness.delivered_auth(), vec![to_json(&caller)]);
+}
+
+#[tokio::test]
+async fn replays_from_one_history_snapshot() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let accepted = vec![
+        turn_started("event_turn", 0, "turn_1"),
+        input_requested_event("event_drink", &["drink"]),
+        input_resolved_event(
+            "event_drink_resolved",
+            &[json!({ "requestId": "drink", "text": "Tea" })],
+        ),
+    ];
+    let mut later = accepted.clone();
+    later.push(input_requested_event("event_seat", &["seat"]));
+    *harness.runs.events.lock() = VecDeque::from([accepted, later]);
+    let execution = harness.execution();
+    let caller = auth();
+    let drink = invocation_input_request_id("event_drink", "drink");
+
+    let replay = execution
+        .update(
+            Some(&caller),
+            "wrun_invocation",
+            &[response(&drink, None, Some("Tea"))],
+        )
+        .await
+        .unwrap();
+    let AgentInvocationMutationResult::Success { invocation } = replay else {
+        panic!("expected exact replay, got {replay:?}");
+    };
+    assert_eq!(invocation.status(), AgentInvocationStatus::Working);
+    assert_eq!(harness.runs.readable_calls(), vec![0]);
+    assert_eq!(
+        execution
+            .read(Some(&caller), "wrun_invocation")
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        AgentInvocationStatus::InputRequired
+    );
+    assert!(harness.delivered().is_empty());
 }
 
 #[tokio::test]

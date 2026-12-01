@@ -284,9 +284,11 @@ impl WorkflowAgentInvocationExecution {
         invocation_id: &str,
         responses: &[InputResponse],
     ) -> Result<AgentInvocationMutationResult, BoxError> {
-        let Some(current) = self.read(auth, invocation_id).await? else {
+        let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
             return Ok(AgentInvocationMutationResult::NotFound);
         };
+        let events = self.read_persisted_events(invocation_id).await?;
+        let current = self.project_invocation(&run, &events).await?;
         let pending_run = if matches!(current.state, AgentInvocationState::InputRequired { .. }) {
             let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
                 return Ok(AgentInvocationMutationResult::NotFound);
@@ -295,17 +297,14 @@ impl WorkflowAgentInvocationExecution {
         } else {
             None
         };
-        let events = self.read_persisted_events(invocation_id).await?;
         let batches = fold_input_batches(&events);
         if batches.resolved.as_ref().is_some_and(|resolved| {
             (pending_run.is_none() || resolved.advanced_current_batch)
                 && resolved.matches(responses)
         }) {
-            let invocation = match &pending_run {
-                Some(run) => self.project_invocation(run, &events).await?,
-                None => current,
-            };
-            return Ok(AgentInvocationMutationResult::Success { invocation });
+            return Ok(AgentInvocationMutationResult::Success {
+                invocation: current,
+            });
         }
         let Some(run) = pending_run else {
             return Ok(conflict("Invocation is not waiting for input."));
@@ -708,9 +707,9 @@ impl InputBatches {
             }
             matched = true;
             let batch_drained = batch.requests.is_empty();
-            if responses.values().all(Option::is_some) {
+            if was_current && responses.values().all(Option::is_some) {
                 self.resolved = Some(ResolvedInputBatch {
-                    advanced_current_batch: was_current && batch_drained,
+                    advanced_current_batch: batch_drained,
                     responses,
                 });
             }
