@@ -284,31 +284,33 @@ impl WorkflowAgentInvocationExecution {
         invocation_id: &str,
         responses: &[InputResponse],
     ) -> Result<AgentInvocationMutationResult, BoxError> {
-        let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
+        let Some(mut run) = self.read_invocation_run(invocation_id, auth).await? else {
             return Ok(AgentInvocationMutationResult::NotFound);
         };
-        let events = self.read_persisted_events(invocation_id).await?;
-        let current = self.project_invocation(&run, &events).await?;
-        let pending_run = if matches!(current.state, AgentInvocationState::InputRequired { .. }) {
-            let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
+        let mut events = self.read_persisted_events(invocation_id).await?;
+        let mut current = self.project_invocation(&run, &events).await?;
+        if matches!(current.state, AgentInvocationState::InputRequired { .. }) {
+            let Some(verified) = self.read_invocation_run(invocation_id, auth).await? else {
                 return Ok(AgentInvocationMutationResult::NotFound);
             };
-            Some(run)
-        } else {
-            None
-        };
+            run = verified;
+            if run.status.is_terminal() {
+                events = self.read_persisted_events(invocation_id).await?;
+                current = self.project_invocation(&run, &events).await?;
+            }
+        }
+        let input_required = matches!(current.state, AgentInvocationState::InputRequired { .. });
         let batches = fold_input_batches(&events);
         if batches.resolved.as_ref().is_some_and(|resolved| {
-            (pending_run.is_none() || resolved.advanced_current_batch)
-                && resolved.matches(responses)
+            (!input_required || resolved.advanced_current_batch) && resolved.matches(responses)
         }) {
             return Ok(AgentInvocationMutationResult::Success {
                 invocation: current,
             });
         }
-        let Some(run) = pending_run else {
+        if !input_required {
             return Ok(conflict("Invocation is not waiting for input."));
-        };
+        }
         let Some(pending_batch) = batches.pending.first() else {
             return Ok(conflict(
                 "Invocation input changed before the update could be applied.",
@@ -723,9 +725,7 @@ fn event_id(event: &StreamEvent) -> &str {
     event.id().unwrap_or("")
 }
 
-/// Folds the event window into the currently pending batch and the most recently resolved
-/// batch. Both are needed: the first to accept an answer, the second to recognize a client
-/// re-sending an answer that already landed.
+/// Finds live input batches and the last replayable acknowledgment of an advertised batch.
 fn fold_input_batches(events: &[StreamEvent]) -> InputBatches {
     let mut batches = InputBatches::default();
     let mut latest_turn: Option<(String, u64)> = None;
