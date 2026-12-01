@@ -201,3 +201,5 @@ versions remain in effect.
 [hamster-oss]: https://github.com/gethamster/oss-system
 [openshell]: https://github.com/gethamster/oss-openshell
 [microvm]: https://github.com/gethamster/oss-openshell-kata
+
+CLA check test.
