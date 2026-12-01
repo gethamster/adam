@@ -8,8 +8,11 @@
     { "whenUserMessageIncludes": "\"limit pong\"", "text": "limit pong" },
     { "whenUserMessageIncludes": "\"stop ping\"", "text": "stop ping" },
 
-    { "whenUserMessageIncludes": "delegate to quota-child",
+    { "whenUserMessageIncludes": "delegate to policy-child",
       "toolCalls": [{ "name": "workflow",
-        "input": { "js": "return await ctx.agent(\"quota-child\", { message: \"QUOTA-CHILD-NEVER-RUNS\" });" } }] }
+        "input": { "js": "return await ctx.agent(\"policy-child\", { message: \"POLICY-CHILD-MESSAGE\" });" } }] }
+  ],
+  "policy-child": [
+    { "text": "POLICY-CHILD-RAN" }
   ]
 }

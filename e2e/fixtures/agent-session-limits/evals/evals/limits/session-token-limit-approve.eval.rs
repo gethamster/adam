@@ -1,11 +1,18 @@
 use adam_evals::EvalAssertions;
-use adam_evals::{EventMatch, InputRequestMatchOptions};
+use adam_evals::EventMatch;
 
-/// Approving a session token-limit continuation over HTTP while messages queue behind an active
-/// model turn.
+/// Approving a session usage-limit continuation over HTTP while messages queue behind an active
+/// turn, under adam's current `session_usage` policy contract (`docs/agent-config.md`, "Session
+/// usage limits").
+///
+/// The hold-open tool keeps the turn active while two messages queue. Its model follow-up is the
+/// next policy check, so the same turn holds on one continuation prompt (no turn epilogue).
+/// Queued text that answers neither option stays behind that prompt. Approving resumes the held
+/// turn's stopped model call; the queued messages then run once, coalesced in order, as the next
+/// turn, whose own model call meets the fresh window's policy and holds on a distinct prompt.
 #[adam::eval(
-    description: "Messages queued during an active turn preserve one limit prompt, and approve resets the budget.",
-    timeout_ms: 90_000
+    description: "Messages queued behind a held limit prompt keep one prompt; approve resumes the turn and the next window re-prompts.",
+    timeout_ms: 120_000
 )]
 async fn session_token_limit_approve(
     t: adam_evals::EvalContext,
@@ -15,7 +22,7 @@ async fn session_token_limit_approve(
     let active = conversation
         .start(
             "Call the `hold-open` tool exactly once with marker \"limit-race\". Wait for its result, then reply with exactly \"approved\".",
-            adam_client::types::SendTurnOptions::default(),
+            Default::default(),
         )
         .await?;
     active.wait_for_event("actions.requested", None).await?;
@@ -38,76 +45,40 @@ async fn session_token_limit_approve(
             Ok::<(), adam_evals::EvalAbort>(())
         }
     };
-
     deliver_while_active("Queued message A: preserve the original reply \"approved\".").await?;
     deliver_while_active("Queued message B: preserve the original reply \"approved\".").await?;
 
-    let prompted = active.result().await?;
-    prompted.event(EventMatch::new("input.requested").count(1));
-    let request = conversation.require_input_request(InputRequestMatchOptions {
-        display: Some("confirmation".into()),
-        option_ids: Some(serde_json::json!(["continue", "stop"]).into()),
-        tool_name: Some("session_limit_continuation".to_string()),
-        ..Default::default()
-    })?;
-
-    let active_state = conversation.client_state();
-    // These requests have the same local-dev auth, so they can batch while the session-limit
-    // prompt remains pending.
-    let queued_session = target.watch_turn(&active_state.session_id, Some(active_state.stream_index))?;
-    let queued = queued_session.result().await?;
-    queued.event(EventMatch::new("message.received").count(1));
-    queued.not_event(EventMatch::new("input.requested"));
-    queued.events_satisfy(
-        "coalesces messages A and B in order while preserving the pending prompt",
-        |events| {
-            let Some(received) = events
-                .iter()
-                .find(|event| event.event_type() == "message.received")
-            else {
-                return false;
-            };
-            let Some(data) = adam_evals::r#match::event_data(received) else {
-                return false;
-            };
-            let Some(message) = data.get("message").and_then(|v| v.as_str()) else {
-                return false;
-            };
-            match (
-                message.find("Queued message A"),
-                message.find("Queued message B"),
-            ) {
-                (Some(a), Some(b)) => b > a,
-                _ => false,
-            }
-        },
-    );
-    let input_requested_count = prompted
-        .events
+    let request = crate::helpers::held_limit_prompt(&active).await?;
+    let held_events = active.events();
+    let prompts = held_events
         .iter()
-        .chain(queued.events.iter())
         .filter(|event| event.event_type() == "input.requested")
         .count();
-    if input_requested_count != 1 {
+    if prompts != 1 {
         return Err(adam_evals::EvalAbort::failed(format!(
-            "expected exactly one input.requested event, found {input_requested_count}"
+            "the held turn raises exactly one prompt, found {prompts}"
         )));
     }
+    let count = |kind: &str| {
+        held_events
+            .iter()
+            .filter(|event| event.event_type() == kind)
+            .count()
+    };
+    if count("turn.completed") != 0 || count("message.received") != 1 {
+        return Err(adam_evals::EvalAbort::failed(
+            "queued messages stay behind the prompt and the held turn stays open",
+        ));
+    }
 
-    let resumed = queued_session
-        .session()
+    let resumed = conversation
         .respond(
-            vec![adam_protocol::InputResponse {
-                option_id: Some("continue".to_string()),
-                request_id: request.request_id.clone(),
-                text: None,
-            }],
-            adam_client::types::SendTurnOptions::default(),
+            crate::helpers::limit_answer(&request, "continue"),
+            Default::default(),
         )
         .await?;
     resumed.expect_ok()?;
-    resumed.event(EventMatch::new("step.started"));
-    resumed.not_event(EventMatch::new("input.requested"));
+    resumed.not_event(EventMatch::new("turn.started"));
     resumed.message_includes("approved");
     if resumed.session_id != active.session_id() {
         return Err(adam_evals::EvalAbort::failed(
@@ -115,36 +86,47 @@ async fn session_token_limit_approve(
         ));
     }
 
-    let next_prompt = queued_session
-        .session()
-        .send_text("Post-approval probe: reply with exactly \"same session\".")
-        .await?;
-    next_prompt.event(EventMatch::new("input.requested").count(1));
-    next_prompt.not_event(EventMatch::new("message.completed"));
-    if next_prompt.session_id != active.session_id() {
+    // The queued messages run once, coalesced in order, as the next turn. The fresh window's
+    // policy is met again before its model call, so it holds on a distinct prompt.
+    let queued = conversation.watch_turn(Some(conversation.client_state().stream_index))?;
+    let next_request = crate::helpers::held_limit_prompt(&queued).await?;
+    if next_request.request_id == request.request_id {
         return Err(adam_evals::EvalAbort::failed(
-            "the next prompt stays on the same session",
+            "the next window creates a distinct continuation request",
         ));
     }
-    if next_prompt.status != adam_evals::EvalOutcome::Waiting {
+    let queued_events = queued.events();
+    let received: Vec<_> = queued_events
+        .iter()
+        .filter(|event| event.event_type() == "message.received")
+        .collect();
+    let coalesced = received.as_slice().first().and_then(|event| {
+        let message = adam_evals::r#match::event_data(event)?
+            .get("message")?
+            .as_str()?
+            .to_string();
+        Some((
+            message.find("Queued message A")?,
+            message.find("Queued message B")?,
+        ))
+    });
+    if received.len() != 1 || !coalesced.is_some_and(|(a, b)| b > a) {
         return Err(adam_evals::EvalAbort::failed(
-            "the next prompt parks the session",
+            "the queued messages arrive once, as one message with A before B",
         ));
     }
 
-    let next_request = queued_session
-        .session()
-        .require_input_request(InputRequestMatchOptions {
-            display: Some("confirmation".into()),
-            option_ids: Some(serde_json::json!(["continue", "stop"]).into()),
-            tool_name: Some("session_limit_continuation".to_string()),
-            ..Default::default()
-        })?;
-    if next_request.request_id == request.request_id {
-        return Err(adam_evals::EvalAbort::failed(
-            "the next token window creates a distinct continuation request",
-        ));
-    }
+    // Settle the re-raised prompt so the run does not end parked on unanswered input.
+    let declined = conversation
+        .respond(
+            crate::helpers::limit_answer(&next_request, "stop"),
+            Default::default(),
+        )
+        .await?;
+    declined.expect_ok()?;
+    declined.event(EventMatch::new("turn.cancelled").count(1));
+    conversation.not_event(EventMatch::new("turn.failed"));
+    conversation.not_event(EventMatch::new("session.failed"));
 
     Ok(())
 }

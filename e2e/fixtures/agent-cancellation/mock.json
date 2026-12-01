@@ -1,5 +1,8 @@
 {
   "agent-cancellation": [
+    { "whenUserMessageIncludes": "Tool wait-for-cancellation errored",
+      "text": "Checkpoint: the wait-for-cancellation call was cancelled; nothing is pending." },
+
     { "whenUserMessageIncludes": "wait for cancellation",
       "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
 
@@ -13,6 +16,8 @@
     { "whenUserMessageIncludes": "COMPACT-INITIAL-OK", "text": "COMPACT-INITIAL-OK" },
     { "whenUserMessageIncludes": "COMPACT-FOLLOW-UP-OK", "text": "COMPACT-FOLLOW-UP-OK" },
 
+    { "whenUserMessageIncludes": "marker \"bob-first\"",
+      "text": "NEVER-SERVED: this position belongs to the cancelled wait turn's retained tool result" },
     { "whenUserMessageIncludes": "marker \"bob-first\"",
       "toolCalls": [{ "name": "record-request", "input": { "marker": "bob-first" } }] },
     { "whenUserMessageIncludes": "marker \"bob-first\"", "text": "request=bob-first;actor=bob" },

@@ -2,7 +2,7 @@
 // conversation turn deterministically parks on the session-limit continuation prompt.
 //
 // `experimental.workflow` enables the `workflow` program tool
-// (`session-limit-child-quota-continuation.eval.rs` delegates through it to `quota-child`).
+// (`session-limit-delegated-child-policy.eval.rs` delegates through it to `policy-child`).
 adam::agent! {
     description: "A helpful assistant used to exercise session token-limit continuation.",
     model: e2e_config::e2e_model("agent-session-limits"),
