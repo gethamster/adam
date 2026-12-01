@@ -258,15 +258,23 @@ impl WorkflowAgentInvocationExecution {
             return Ok(Some(self.terminal_invocation(&run, &[]).await?));
         }
         let events = self.read_persisted_events(invocation_id).await?;
+        Ok(Some(self.project_invocation(&run, &events).await?))
+    }
+
+    async fn project_invocation(
+        &self,
+        run: &InvocationRun,
+        events: &[StreamEvent],
+    ) -> Result<AgentInvocation, BoxError> {
         if run.status.is_terminal() {
-            return Ok(Some(self.terminal_invocation(&run, &events).await?));
+            return self.terminal_invocation(run, events).await;
         }
-        Ok(Some(self.project_nonterminal(
-            run.run_id,
+        Ok(self.project_nonterminal(
+            run.run_id.clone(),
             iso(&run.created_at),
             run.expired_at.as_ref().map(iso),
-            &events,
-        )))
+            events,
+        ))
     }
 
     /// Answers the pending input batch (`update`).
@@ -276,26 +284,24 @@ impl WorkflowAgentInvocationExecution {
         invocation_id: &str,
         responses: &[InputResponse],
     ) -> Result<AgentInvocationMutationResult, BoxError> {
-        let Some(current) = self.read(auth, invocation_id).await? else {
-            return Ok(AgentInvocationMutationResult::NotFound);
-        };
-        if !matches!(current.state, AgentInvocationState::InputRequired { .. }) {
-            // A retry after a lost response is the common case here: the answer already
-            // landed, so acknowledge it instead of demanding a new one.
-            let events = self.read_persisted_events(invocation_id).await?;
-            if replays_resolved_batch(&events, responses) {
-                return Ok(AgentInvocationMutationResult::Success {
-                    invocation: current,
-                });
-            }
-            return Ok(conflict("Invocation is not waiting for input."));
-        }
         let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
             return Ok(AgentInvocationMutationResult::NotFound);
         };
-        let Some(pending_batch) =
-            latest_pending_input_batch(&self.read_persisted_events(invocation_id).await?)
-        else {
+        let events = self.read_persisted_events(invocation_id).await?;
+        let current = self.project_invocation(&run, &events).await?;
+        let input_required = matches!(current.state, AgentInvocationState::InputRequired { .. });
+        let batches = fold_input_batches(&events);
+        if batches.resolved.as_ref().is_some_and(|resolved| {
+            (!input_required || resolved.advanced_current_batch) && resolved.matches(responses)
+        }) {
+            return Ok(AgentInvocationMutationResult::Success {
+                invocation: current,
+            });
+        }
+        if !input_required {
+            return Ok(conflict("Invocation is not waiting for input."));
+        }
+        let Some(pending_batch) = batches.pending.first() else {
             return Ok(conflict(
                 "Invocation input changed before the update could be applied.",
             ));
@@ -573,7 +579,6 @@ impl WorkflowAgentInvocationExecution {
 }
 
 /// One pending `input.requested` batch re-keyed by batch-scoped request ids.
-#[derive(Clone, Debug)]
 struct PendingInputBatch {
     /// Public (batch-scoped) request id → the harness's raw request id.
     raw_request_ids: BTreeMap<String, String>,
@@ -601,126 +606,117 @@ fn pending_input_batch(event_id: &str, data: &InputRequestedData) -> PendingInpu
     }
 }
 
-/// Removes resolved requests from a batch. The harness resolves a batch as a whole today, but
-/// request-level bookkeeping keeps this correct if it ever resolves them separately.
-fn without_resolved(
-    batch: &PendingInputBatch,
-    resolutions: &[InputResolution],
-) -> Option<PendingInputBatch> {
-    let resolved_raw_ids: BTreeSet<&str> = resolutions
-        .iter()
-        .map(|resolution| resolution.request_id.as_str())
-        .collect();
-    let mut raw_request_ids = BTreeMap::new();
-    let mut requests = BTreeMap::new();
-    for (request_id, raw_request_id) in &batch.raw_request_ids {
-        if resolved_raw_ids.contains(raw_request_id.as_str()) {
-            continue;
-        }
-        raw_request_ids.insert(request_id.clone(), raw_request_id.clone());
-        if let Some(request) = batch.requests.get(request_id) {
-            requests.insert(request_id.clone(), request.clone());
-        }
-    }
-    (!raw_request_ids.is_empty()).then_some(PendingInputBatch {
-        raw_request_ids,
-        requests,
-    })
-}
-
 struct ResolvedInputBatch {
-    batch: PendingInputBatch,
-    /// Raw request id → the accepted response (absent for e.g. an ignored request).
+    advanced_current_batch: bool,
     responses: BTreeMap<String, Option<InputResponse>>,
 }
 
-struct FoldedInputBatches {
-    pending: Option<PendingInputBatch>,
+impl ResolvedInputBatch {
+    fn matches(&self, responses: &[InputResponse]) -> bool {
+        if responses.is_empty() || responses.len() != self.responses.len() {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        responses.iter().all(|response| {
+            seen.insert(&response.request_id)
+                && self
+                    .responses
+                    .get(&response.request_id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|recorded| {
+                        recorded.option_id == response.option_id && recorded.text == response.text
+                    })
+        })
+    }
+}
+
+#[derive(Default)]
+struct InputBatches {
+    pending: Vec<PendingInputBatch>,
     resolved: Option<ResolvedInputBatch>,
+}
+
+impl InputBatches {
+    fn observe(&mut self, event: &StreamEvent, turn: Option<&(String, u64)>) -> bool {
+        let compatible = |id: &str, sequence: u64| {
+            turn.is_none_or(|(owner, order)| owner == id && *order == sequence)
+        };
+        match &event.body {
+            StreamEventBody::TurnStarted(_) => self.start_turn(),
+            StreamEventBody::InputRequested(data) if compatible(&data.turn_id, data.sequence) => {
+                self.request(event_id(event), data);
+            }
+            StreamEventBody::InputResolved(data) if compatible(&data.turn_id, data.sequence) => {
+                return self.resolve(&data.resolutions);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn start_turn(&mut self) {
+        self.pending.clear();
+        if let Some(resolved) = &mut self.resolved {
+            resolved.advanced_current_batch = false;
+        }
+    }
+
+    fn request(&mut self, event_id: &str, data: &InputRequestedData) {
+        if !data.requests.is_empty() {
+            self.pending.push(pending_input_batch(event_id, data));
+        }
+    }
+
+    fn resolve(&mut self, resolutions: &[InputResolution]) -> bool {
+        let by_raw_id: BTreeMap<_, _> = resolutions
+            .iter()
+            .map(|resolution| (&resolution.request_id, resolution.response.as_ref()))
+            .collect();
+        let mut matched = false;
+        let mut first_batch = true;
+        self.pending.retain_mut(|batch| {
+            let was_current = std::mem::take(&mut first_batch);
+            let mut responses = BTreeMap::new();
+            batch.raw_request_ids.retain(|public_id, raw_id| {
+                let Some(response) = by_raw_id.get(raw_id) else {
+                    return true;
+                };
+                batch.requests.remove(public_id);
+                responses.insert(public_id.clone(), response.cloned());
+                false
+            });
+            if responses.is_empty() {
+                return true;
+            }
+            matched = true;
+            let batch_drained = batch.requests.is_empty();
+            if was_current && responses.values().all(Option::is_some) {
+                self.resolved = Some(ResolvedInputBatch {
+                    advanced_current_batch: batch_drained,
+                    responses,
+                });
+            }
+            !batch_drained
+        });
+        matched
+    }
 }
 
 fn event_id(event: &StreamEvent) -> &str {
     event.id().unwrap_or("")
 }
 
-/// Folds the event window into the currently pending batch and the most recently resolved
-/// batch. Both are needed: the first to accept an answer, the second to recognize a client
-/// re-sending an answer that already landed.
-fn fold_input_batches(events: &[StreamEvent]) -> FoldedInputBatches {
-    let mut pending: Option<PendingInputBatch> = None;
-    let mut requested: Option<PendingInputBatch> = None;
-    let mut resolved: Option<ResolvedInputBatch> = None;
+/// Finds live input batches and the last replayable acknowledgment of an advertised batch.
+fn fold_input_batches(events: &[StreamEvent]) -> InputBatches {
+    let mut batches = InputBatches::default();
     let mut latest_turn: Option<(String, u64)> = None;
     for event in events {
-        let compatible = |id: &str, sequence: u64| {
-            latest_turn
-                .as_ref()
-                .is_none_or(|(owner, order)| owner == id && *order == sequence)
-        };
-        match &event.body {
-            StreamEventBody::InputRequested(data) if compatible(&data.turn_id, data.sequence) => {
-                let batch = pending_input_batch(event_id(event), data);
-                requested = Some(batch.clone());
-                pending = Some(batch);
-            }
-            StreamEventBody::InputResolved(data) if compatible(&data.turn_id, data.sequence) => {
-                let Some(batch) = &requested else { continue };
-                let responses = data
-                    .resolutions
-                    .iter()
-                    .map(|resolution| (resolution.request_id.clone(), resolution.response.clone()))
-                    .collect();
-                resolved = Some(ResolvedInputBatch {
-                    batch: batch.clone(),
-                    responses,
-                });
-                if let Some(current) = &pending {
-                    pending = without_resolved(current, &data.resolutions);
-                }
-            }
-            StreamEventBody::TurnStarted(data) => {
-                latest_turn = Some((data.turn_id.clone(), data.sequence));
-                pending = None;
-                requested = None;
-            }
-            _ => {}
+        batches.observe(event, latest_turn.as_ref());
+        if let StreamEventBody::TurnStarted(data) = &event.body {
+            latest_turn = Some((data.turn_id.clone(), data.sequence));
         }
     }
-    FoldedInputBatches { pending, resolved }
-}
-
-fn latest_pending_input_batch(events: &[StreamEvent]) -> Option<PendingInputBatch> {
-    fold_input_batches(events).pending
-}
-
-/// True when `responses` exactly repeats the answers eve already accepted for the last batch.
-fn replays_resolved_batch(events: &[StreamEvent], responses: &[InputResponse]) -> bool {
-    let Some(resolved) = fold_input_batches(events).resolved else {
-        return false;
-    };
-    if responses.len() != resolved.responses.len() {
-        return false;
-    }
-    let mut seen = BTreeSet::new();
-    for response in responses {
-        let Some(raw_request_id) = resolved.batch.raw_request_ids.get(&response.request_id) else {
-            return false;
-        };
-        if !seen.insert(raw_request_id.clone()) {
-            return false;
-        }
-        let Some(accepted) = resolved.responses.get(raw_request_id) else {
-            return false;
-        };
-        let accepted_option = accepted.as_ref().and_then(|a| a.option_id.as_deref());
-        let accepted_text = accepted.as_ref().and_then(|a| a.text.as_deref());
-        if accepted_option != response.option_id.as_deref()
-            || accepted_text != response.text.as_deref()
-        {
-            return false;
-        }
-    }
-    true
+    batches
 }
 
 fn parse_invocation_history_event(

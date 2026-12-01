@@ -17,7 +17,7 @@ impl WorkflowAgentInvocationExecution {
         events: &[StreamEvent],
     ) -> AgentInvocation {
         let mut authorizations: Vec<AuthorizationRequiredData> = Vec::new();
-        let mut input_batch: Option<PendingInputBatch> = None;
+        let mut input_batches = InputBatches::default();
         let mut latest_turn: Option<(String, u64)> = None;
         let mut result: Option<JsonValue> = None;
         let mut structured = false;
@@ -30,34 +30,16 @@ impl WorkflowAgentInvocationExecution {
                     .is_some_and(|(owner, order)| owner == id && *order == sequence)
             };
             let compatible = |id: &str, sequence: u64| latest_turn.is_none() || owns(id, sequence);
+            if input_batches.observe(event, latest_turn.as_ref()) {
+                settled = None;
+            }
             match &event.body {
                 StreamEventBody::TurnStarted(data) => {
                     latest_turn = Some((data.turn_id.clone(), data.sequence));
                     authorizations.clear();
-                    input_batch = None;
                     result = None;
                     structured = false;
                     settled = None;
-                }
-                StreamEventBody::InputRequested(data)
-                    if compatible(&data.turn_id, data.sequence) =>
-                {
-                    input_batch = Some(pending_input_batch(event_id(event), data));
-                }
-                StreamEventBody::InputResolved(data)
-                    if compatible(&data.turn_id, data.sequence) =>
-                {
-                    if let Some(batch) = &input_batch {
-                        if data.resolutions.iter().any(|resolution| {
-                            batch
-                                .raw_request_ids
-                                .values()
-                                .any(|raw| raw == &resolution.request_id)
-                        }) {
-                            settled = None;
-                        }
-                        input_batch = without_resolved(batch, &data.resolutions);
-                    }
                 }
                 StreamEventBody::AuthorizationRequired(data)
                     if compatible(&data.turn_id, data.sequence) =>
@@ -149,7 +131,7 @@ impl WorkflowAgentInvocationExecution {
                 poll_after_ms: INVOCATION_POLL_AFTER_MS,
                 result,
             }
-        } else if !session_ended && let Some(batch) = input_batch {
+        } else if !session_ended && let Some(batch) = input_batches.pending.into_iter().next() {
             AgentInvocationState::InputRequired {
                 input_requests: batch.requests,
                 result,
