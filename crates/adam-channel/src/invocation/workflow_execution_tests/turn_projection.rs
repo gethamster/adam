@@ -9,6 +9,73 @@ fn result_event(value: JsonValue) -> JsonValue {
 }
 
 #[tokio::test]
+async fn uses_workflow_return_value_when_session_ends_without_turn_outcome() {
+    let harness = Harness::new();
+    harness
+        .runs
+        .resolve_run(run(InvocationRunStatus::Completed));
+    harness.runs.set_events(vec![
+        turn_started("opening", 0, "turn_1"),
+        json!({ "type": "session.completed" }),
+    ]);
+    let output = json!({ "answer": 42 });
+    *harness.runs.return_value.lock() = Some(json!({ "output": output }));
+
+    let invocation = harness
+        .execution()
+        .read(Some(&auth()), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        invocation.state,
+        AgentInvocationState::Completed {
+            result: Some(output),
+        }
+    );
+}
+
+#[tokio::test]
+async fn native_turn_outcomes_take_precedence_over_saved_workflow_output() {
+    let harness = Harness::new();
+    harness
+        .runs
+        .resolve_run(run(InvocationRunStatus::Completed));
+    *harness.runs.return_value.lock() = Some(json!({ "output": "workflow output" }));
+
+    for (event, expected) in [
+        (
+            turn_event("turn.completed", 0, "turn_1"),
+            AgentInvocationState::Completed { result: None },
+        ),
+        (
+            result_event(JsonValue::Null),
+            AgentInvocationState::Completed {
+                result: Some(JsonValue::Null),
+            },
+        ),
+        (
+            turn_event("turn.cancelled", 0, "turn_1"),
+            AgentInvocationState::Cancelled,
+        ),
+    ] {
+        harness.runs.set_events(vec![
+            turn_started("opening", 0, "turn_1"),
+            event,
+            json!({ "type": "session.completed" }),
+        ]);
+        let invocation = harness
+            .execution()
+            .read(Some(&auth()), "wrun_invocation")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(invocation.state, expected);
+    }
+}
+
+#[tokio::test]
 async fn latest_completed_turn_projects_structured_output_without_ending_the_workflow() {
     for output in [json!({"artifact":"built"}), JsonValue::Null] {
         let h = Harness::new();
