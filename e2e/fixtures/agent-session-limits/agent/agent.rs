@@ -7,6 +7,8 @@ adam::agent! {
     description: "A helpful assistant used to exercise session token-limit continuation.",
     model: e2e_config::e2e_model("agent-session-limits"),
     model_context_window_tokens: 200_000,
-    limits: { max_input_tokens_per_session: 1 },
+    limits: {
+        session_usage: adam::SessionUsageLimit::new(|usage| Ok(usage.window.input_tokens >= 1)),
+    },
     experimental: { workflow: { model_calls_per_step: 1, retention: "default" } },
 }

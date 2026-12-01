@@ -20,6 +20,7 @@ const REMOTE_SLEEPER_AUTHORIZATION: &str = "Bearer e2e-cancellation-remote-sleep
 
 adam::dynamic!(subagent |_ctx: adam::DynamicResolveContext| async move {
     let definition = adam::define_remote_agent(adam::RemoteAgentInput {
+        remote_protocol: adam::RemoteAgentProtocol::NativeUnversioned,
         auth: None,
         description: "Remote loopback sleeper. Call only when explicitly asked to use remote-sleeper, passing the message through unchanged.".to_string(),
         forward_principal: None,

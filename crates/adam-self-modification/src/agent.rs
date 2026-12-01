@@ -65,6 +65,7 @@ mod tests {
     fn context() -> DynamicResolveContext {
         let mut context = adam_context::ContextContainer::new();
         context.set(&adam_context::keys::SESSION_ID_KEY, "session".into());
+        context.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
         adam_context::dynamic_resolve_context::build_resolve_context(&context, Vec::new(), None)
             .unwrap()
     }

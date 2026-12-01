@@ -9,5 +9,7 @@ adam::agent! {
     description: "Helps Alice and Bob prepare purchasing reviews for a community centre event.",
     model: adam::models::anthropic::default(),
     reasoning: "high",
-    limits: { max_input_tokens_per_session: 300_000 },
+    limits: {
+        session_usage: adam::SessionUsageLimit::new(|usage| Ok(usage.window.input_tokens >= 300_000)),
+    },
 }

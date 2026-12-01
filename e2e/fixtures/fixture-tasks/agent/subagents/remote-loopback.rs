@@ -12,6 +12,7 @@ const REMOTE_CHILD_AUTHORIZATION: &str = "Bearer e2e-task-remote-loopback";
 
 adam::dynamic!(subagent |_ctx: adam::DynamicResolveContext| async move {
     let definition = adam::define_remote_agent(adam::RemoteAgentInput {
+        remote_protocol: adam::RemoteAgentProtocol::NativeUnversioned,
         auth: None,
         description: "Loopback remote child for deterministic task HITL coverage.".to_string(),
         forward_principal: None,

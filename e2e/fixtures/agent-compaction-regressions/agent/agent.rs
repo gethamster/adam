@@ -17,5 +17,7 @@ adam::agent! {
         model_context_window_tokens: 32_000,
         threshold_percent: crate::task_model::compaction_threshold_percent(),
     },
-    limits: { max_input_tokens_per_session: 100_000 },
+    limits: {
+        session_usage: adam::SessionUsageLimit::new(|usage| Ok(usage.window.input_tokens >= 100_000)),
+    },
 }

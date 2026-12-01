@@ -173,6 +173,7 @@ mod tests {
     fn context() -> DynamicResolveContext {
         let mut context = adam_context::ContextContainer::new();
         context.set(&adam_context::keys::SESSION_ID_KEY, "session".into());
+        context.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
         context.set(
             &adam_context::keys::AUTH_KEY,
             Some(adam_protocol::SessionAuthContext {
@@ -266,6 +267,8 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_only_the_verified_development_user_identity() {
+        use std::collections::BTreeMap;
+
         use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 
         let config = resolve_self_modification_config(&SelfModificationConfig::default()).unwrap();
