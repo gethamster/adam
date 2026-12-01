@@ -8,6 +8,18 @@ running the C compiler under emulation while preserving the target ABI and check
 The tests and binary build share their target cache. System assembly consumes the
 retained release archive and does not compile Adam again.
 
+The cargo registry, Git and target caches persist between builds of the same
+project and branch: `dagger.json` declares `"releases": {"caches": "freshness-guarded"}`,
+and Releases then keys this module's cache volumes by the recipe and that scope
+instead of by each commit. Every cargo run goes through `scripts/cache-guard.sh`.
+It holds a lock on the caches, empties any over its bound (registry 8 GiB, Git
+4 GiB, each target 40 GiB), and stamps the source newer than every cached output
+before cargo runs. Git checkouts carry a 1970 mtime and cargo judges workspace
+crates by mtime, so without that stamp a changed crate would look fresh and the
+previous commit's binary would ship. The build also fails unless `adam` was
+written by this run. Targets are named by platform, toolchain and profile.
+`scripts/cache-guard-test.sh` shows the failure and the guard in a Rust container.
+
 The Linux AMD64 build also runs the `cargo xtask ci test` group (extension
 fixtures, then `cargo test --workspace` in the dev profile) as a report, not a gate.
 Its Releases project requires no checks, so the recipe's `test` check does not
@@ -15,9 +27,9 @@ run there. After the binary is built, `scripts/test-report.py` runs the workspac
 tests for up to 40 minutes (less when a slow binary build leaves less of the
 worker's time limit, skipped under a minute) and publishes `adam-test-report.json` (pass, fail and
 ignored test names with counts) and `adam-test-report.log` beside the archive.
-The test binaries build without debug info in their own cache; the run is
-skipped when the disk lacks room for them, and that cache is emptied after
-every run. Failures, compile errors, a timeout and a skip are recorded
+The test binaries build without debug info in their own persistent cache, under
+the same guard; the run is skipped when the disk's free space plus what that
+cache holds is under 60 GiB, or when another build holds the cache lock for 10 minutes. Failures, compile errors, a timeout and a skip are recorded
 in the report; the build still publishes. Making `test` a required check is a Releases configuration change.
 
 `release.json` lists every managed build input in `source_paths`: the workspace
