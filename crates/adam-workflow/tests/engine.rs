@@ -283,7 +283,10 @@ async fn retries_failed_steps_and_reports_exhaustion_like_eve() {
                     .step_with(
                         "doomed",
                         json!({}),
-                        StepOptions { max_retries: 1 },
+                        StepOptions {
+                            max_retries: 1,
+                            ..Default::default()
+                        },
                         |_step, _input| async move { Err(StepError::failed("boom")) },
                     )
                     .await;
