@@ -127,6 +127,146 @@ async fn current_history_recent_cursor_counts_records_instead_of_byte_chunks() {
 }
 
 #[tokio::test]
+async fn snapshot_during_write() {
+    for (store, _dir) in stores().await {
+        let id = "writing";
+        let mut recorded = records();
+        seed_history(&store, id, &recorded).await;
+        store
+            .create_event(
+                Some(id),
+                adam_workflow::CreateEvent::new(None, adam_workflow::EventData::RunStarted {}),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let stream = adam_workflow::stream_name(None);
+        let later = json!({"type":"message.received","data":{"turnId":"t","message":"later"}});
+        let bytes = adam_protocol::ndjson::encode_ndjson_line(&later);
+        let split = bytes.len() / 2;
+        store
+            .stream_write(id, &stream, vec![bytes.slice(..split)])
+            .await
+            .unwrap();
+
+        let runtime = runtime(store.clone());
+        let expected = adam_protocol::current_history::current_history_lines(&recorded, 3);
+        for cursor in [3, -5] {
+            let snapshot = runtime
+                .get_current_history_snapshot(id, Some(cursor))
+                .await
+                .unwrap();
+            assert_eq!(snapshot.tail_index, 7);
+            assert_eq!(values(snapshot.lines).await, expected);
+        }
+
+        store
+            .stream_write(id, &stream, vec![bytes.slice(split..bytes.len() - 1)])
+            .await
+            .unwrap();
+        let metadata = store.get_run_metadata(id).await.unwrap();
+        assert_eq!(metadata.status, adam_workflow::RunStatus::Running);
+        assert!(!store.stream_info(id, &stream).await.unwrap().done);
+        recorded.push(later);
+        let snapshot = runtime
+            .get_current_history_snapshot(id, Some(8))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.tail_index, 8);
+        assert_eq!(
+            values(snapshot.lines).await,
+            adam_protocol::current_history::current_history_lines(&recorded, 8)
+        );
+
+        store
+            .create_event(
+                Some(id),
+                adam_workflow::CreateEvent::new(
+                    None,
+                    adam_workflow::EventData::RunCompleted { output: None },
+                ),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let snapshot = runtime
+            .get_current_history_snapshot(id, None)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.tail_index, 8);
+        assert_eq!(
+            values(snapshot.lines).await,
+            adam_protocol::current_history::current_history_lines(&recorded, 0)
+        );
+    }
+}
+
+#[tokio::test]
+async fn snapshot_rejects_invalid_open_tail() {
+    for (store, _dir) in stores().await {
+        let id = "invalid-tail";
+        seed_history(&store, id, &records()).await;
+        store
+            .create_event(
+                Some(id),
+                adam_workflow::CreateEvent::new(None, adam_workflow::EventData::RunStarted {}),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let stream = adam_workflow::stream_name(None);
+        store
+            .stream_write(id, &stream, vec![Bytes::from_static(b"{bad}")])
+            .await
+            .unwrap();
+        let metadata = store.get_run_metadata(id).await.unwrap();
+        assert_eq!(metadata.status, adam_workflow::RunStatus::Running);
+        assert!(!store.stream_info(id, &stream).await.unwrap().done);
+
+        let error = runtime(store)
+            .get_current_history_snapshot(id, None)
+            .await
+            .err()
+            .expect("invalid JSON must fail the snapshot");
+        let error = error.downcast_ref::<serde_json::Error>().unwrap();
+        assert!(error.is_syntax());
+    }
+}
+
+#[tokio::test]
+async fn snapshot_after_stream_close() {
+    for (store, _dir) in stores().await {
+        let id = "closed-stream";
+        let mut recorded = records();
+        seed_history(&store, id, &recorded).await;
+        let stream = adam_workflow::stream_name(None);
+        let final_record = json!({
+            "type": "message.received",
+            "data": {"turnId": "t", "message": "last"}
+        });
+        let bytes = adam_protocol::ndjson::encode_ndjson_line(&final_record);
+        store
+            .stream_write(id, &stream, vec![bytes.slice(..bytes.len() - 1)])
+            .await
+            .unwrap();
+        store.stream_close(id, &stream).await.unwrap();
+        let metadata = store.get_run_metadata(id).await.unwrap();
+        assert!(!metadata.status.is_terminal());
+
+        recorded.push(final_record);
+        let snapshot = runtime(store)
+            .get_current_history_snapshot(id, Some(-1))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.tail_index, 8);
+        assert_eq!(
+            values(snapshot.lines).await,
+            adam_protocol::current_history::current_history_lines(&recorded, 8)
+        );
+    }
+}
+
+#[tokio::test]
 async fn finite_http_history_serves_current_facts_and_keeps_live_receipt_guard() {
     for (store, _dir) in stores().await {
         let records = records();
