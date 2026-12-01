@@ -8,6 +8,14 @@ from dagger import DefaultPath, dag, function, object_type
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
 UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
 TARGETS = {"linux/amd64": "x86_64-unknown-linux-gnu", "linux/arm64": "aarch64-unknown-linux-gnu"}
+TOOLCHAIN = "1.98.0"
+# Every cargo run holds scripts/cache-guard.sh's lock on the cache volumes, stamps
+# the source newer than any cached output (Git checkouts carry a 1970 mtime, which
+# would make cargo reuse the previous commit's workspace crates) and keeps each
+# volume under its bound. Targets are keyed by platform, toolchain and profile.
+CACHE_LOCK = "/usr/local/cargo/registry/.cache-guard.lock"
+CACHE_BOUNDS = ["--bound", "/usr/local/cargo/registry", "8", "--bound", "/usr/local/cargo/git", "4"]
+RELEASE_TARGET_GIB = "40"
 # The linux/amd64 build also runs the workspace tests as a report, not a gate:
 # its project requires no checks, so Releases never calls `test` there. The
 # report is published beside the archive and the build always continues.
@@ -23,12 +31,15 @@ WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-
 WORKSPACE_TEST_SECONDS = 2400
 TEST_DEADLINE_SECONDS = 3060
 # The dev-profile test binaries are statically linked and large, so they build
-# without debug info in their own cache. The run is skipped when the disk lacks
-# room for them, and that cache is emptied when it leaves the disk low, so the
-# archive export always has space.
+# without debug info in their own cache. That cache persists like the release
+# target, emptied by the guard once it holds more than TEST_TARGET_GIB; the run is
+# skipped when the disk lacks room for it beyond what the cache already holds.
 TEST_TARGET = "/test-target"
+TEST_TARGET_GIB = "40"
 TEST_MIN_FREE_GB = 60
-TEST_KEEP_FREE_GB = 20
+# A busy lock (another build of this project on the engine) costs the report its
+# time, never the publish.
+TEST_LOCK_WAIT_SECONDS = 600
 
 
 @object_type
@@ -50,9 +61,9 @@ class AdamBuild:
                   .with_env_variable("CARGO_HOME", "/usr/local/cargo")
                   .with_mounted_cache("/usr/local/cargo/registry", dag.cache_volume("adam-cargo-registry"))
                   .with_mounted_cache("/usr/local/cargo/git", dag.cache_volume("adam-cargo-git"))
-                  .with_mounted_cache("/target", dag.cache_volume("adam-cross-arm64" if platform == "linux/arm64" else "adam-target-linux-amd64"))
+                  .with_mounted_cache("/target", dag.cache_volume(f"adam-target-{platform.replace('/', '-')}-{TOOLCHAIN}-release"))
                   .with_env_variable("CARGO_TARGET_DIR", "/target")
-                  .with_env_variable("RUSTUP_TOOLCHAIN", "1.98.0")
+                  .with_env_variable("RUSTUP_TOOLCHAIN", TOOLCHAIN)
                   .with_env_variable("CARGO_INCREMENTAL", "0")
                   .with_env_variable("CC", "clang"))
         if platform == "linux/arm64":
@@ -70,16 +81,23 @@ class AdamBuild:
             result = result.with_env_variable(name, value)
         return result
 
+    @staticmethod
+    def guarded(command: list[str], *fresh: str) -> list[str]:
+        """COMMAND under the cache guard on the release target; each FRESH file must come from this run."""
+        checks = [arg for path in fresh for arg in ("--fresh", path)]
+        return ["sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, *CACHE_BOUNDS,
+                "--bound", "/target", RELEASE_TARGET_GIB, *checks, "--", *command]
+
     @function
     async def test(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
-        return await self.container(platform, source, variables).with_exec(["cargo", "test", "--locked", "--release", "-p", "adam-cli", "--lib"]).stdout()
+        return await self.container(platform, source, variables).with_exec(self.guarded(["cargo", "test", "--locked", "--release", "-p", "adam-cli", "--lib"])).stdout()
 
     @function
     async def build(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
         started = time.monotonic()
         binary = "/target/" + (TARGETS[platform] + "/" if platform == "linux/arm64" else "") + "release/adam"
         compiled = (self.container(platform, source, variables)
-                    .with_exec(["cargo", "build", "--locked", "--release", "-p", "adam-cli", "--bin", "adam"])
+                    .with_exec(self.guarded(["cargo", "build", "--locked", "--release", "-p", "adam-cli", "--bin", "adam"], binary))
                     .with_exec(["sh", "-ec", "mkdir -p /retained && cp " + binary + " /retained/adam"]))
         await (dag.container(platform=dagger.Platform(platform)).from_(UBUNTU)
                .with_file("/usr/local/bin/adam", compiled.file("/retained/adam"))
@@ -89,12 +107,13 @@ class AdamBuild:
             return output
         output = await output.sync()
         budget = min(WORKSPACE_TEST_SECONDS, int(TEST_DEADLINE_SECONDS - (time.monotonic() - started)))
-        report = (compiled.with_mounted_cache(TEST_TARGET, dag.cache_volume("adam-test-target-linux-amd64"))
+        report = (compiled.with_mounted_cache(TEST_TARGET, dag.cache_volume(f"adam-test-target-linux-amd64-{TOOLCHAIN}-dev"))
                   .with_env_variable("CARGO_TARGET_DIR", TEST_TARGET)
                   .with_env_variable("CARGO_PROFILE_DEV_DEBUG", "0")
                   .with_env_variable("CARGO_PROFILE_TEST_DEBUG", "0")
                   .with_exec(["python3", "scripts/test-report.py", "--output", "/test-report", "--timeout", str(max(budget, 0)),
-                              "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB),
-                              "--keep-free-gb", str(TEST_KEEP_FREE_GB), "--", *WORKSPACE_TESTS])
+                              "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB), "--",
+                              "sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, "--wait", str(TEST_LOCK_WAIT_SECONDS),
+                              *CACHE_BOUNDS, "--bound", TEST_TARGET, TEST_TARGET_GIB, "--", *WORKSPACE_TESTS])
                   .directory("/test-report"))
         return output.with_directory(".", report)
