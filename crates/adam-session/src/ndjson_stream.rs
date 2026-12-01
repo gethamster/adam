@@ -141,6 +141,34 @@ async fn capture_snapshot_chunks(
     })
 }
 
+enum TailPolicy {
+    Ignore,
+    ValidOnly,
+    Strict,
+}
+
+async fn decode_captured_records(
+    mut chunks: BoxStream<'static, Result<Bytes, BoxError>>,
+    tail_policy: TailPolicy,
+    mut observe: impl FnMut(JsonValue) -> Result<(), BoxError>,
+) -> Result<(), BoxError> {
+    let mut decoder = NdjsonDecoder::new();
+    while let Some(chunk) = chunks.next().await {
+        for record in decoder.push(&chunk?) {
+            observe(record?)?;
+        }
+    }
+
+    if matches!(tail_policy, TailPolicy::Ignore) {
+        return Ok(());
+    }
+    match decoder.finish() {
+        Some(Ok(record)) => observe(record),
+        Some(Err(error)) if matches!(tail_policy, TailPolicy::Strict) => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Captures retained history before decoding, preserving original event slots across raw chunks.
 /// Prefix reconstruction is read-only and never registers a delivery publication baseline.
 pub async fn snapshot_current_history(
@@ -151,9 +179,13 @@ pub async fn snapshot_current_history(
     use adam_protocol::current_history::CurrentHistoryReader;
     let metadata = store.get_run_metadata(run_id).await?;
     let terminal = metadata.status.is_terminal();
-    let ChunkSnapshot { mut chunks, closed } =
+    let ChunkSnapshot { chunks, closed } =
         capture_snapshot_chunks(store, run_id, GetEventStreamOptions::default(), 256).await?;
-    let mut decoder = NdjsonDecoder::new();
+    let tail_policy = if terminal || closed {
+        TailPolicy::Strict
+    } else {
+        TailPolicy::ValidOnly
+    };
     let mut reader = CurrentHistoryReader::default();
     let mut position = 0_u64;
     let from = start_index.unwrap_or(0);
@@ -161,7 +193,7 @@ pub async fn snapshot_current_history(
     let mut recent_bytes = 0_usize;
     let mut last_budget_drop = None;
 
-    let mut observe = |record: JsonValue| -> Result<(), BoxError> {
+    decode_captured_records(chunks, tail_policy, |record| {
         let line = reader.read(&record, position);
         if from < 0 || position >= from as u64 {
             let value = line
@@ -187,18 +219,8 @@ pub async fn snapshot_current_history(
             .checked_add(1)
             .ok_or("History position overflow.")?;
         Ok(())
-    };
-
-    while let Some(chunk) = chunks.next().await {
-        for record in decoder.push(&chunk?) {
-            observe(record?)?;
-        }
-    }
-    if (terminal || closed)
-        && let Some(record) = decoder.finish()
-    {
-        observe(record?)?;
-    }
+    })
+    .await?;
     // A negative cursor's requested window must not silently shrink to the recent-read budget.
     if from < 0 && from.unsigned_abs().min(position) > RECENT_SNAPSHOT_MAX_RECORDS as u64 {
         return Err("Recent current history snapshot exceeded its record budget.".into());

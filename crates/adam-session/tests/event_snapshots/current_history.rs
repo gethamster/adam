@@ -132,6 +132,14 @@ async fn snapshot_during_write() {
         let id = "writing";
         let mut recorded = records();
         seed_history(&store, id, &recorded).await;
+        store
+            .create_event(
+                Some(id),
+                adam_workflow::CreateEvent::new(None, adam_workflow::EventData::RunStarted {}),
+                Default::default(),
+            )
+            .await
+            .unwrap();
         let stream = adam_workflow::stream_name(None);
         let later = json!({"type":"message.received","data":{"turnId":"t","message":"later"}});
         let bytes = adam_protocol::ndjson::encode_ndjson_line(&later);
@@ -156,6 +164,20 @@ async fn snapshot_during_write() {
             .stream_write(id, &stream, vec![bytes.slice(split..bytes.len() - 1)])
             .await
             .unwrap();
+        let metadata = store.get_run_metadata(id).await.unwrap();
+        assert_eq!(metadata.status, adam_workflow::RunStatus::Running);
+        assert!(!store.stream_info(id, &stream).await.unwrap().done);
+        recorded.push(later);
+        let snapshot = runtime
+            .get_current_history_snapshot(id, Some(8))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.tail_index, 8);
+        assert_eq!(
+            values(snapshot.lines).await,
+            adam_protocol::current_history::current_history_lines(&recorded, 8)
+        );
+
         store
             .create_event(
                 Some(id),
@@ -167,7 +189,6 @@ async fn snapshot_during_write() {
             )
             .await
             .unwrap();
-        recorded.push(later);
         let snapshot = runtime
             .get_current_history_snapshot(id, None)
             .await

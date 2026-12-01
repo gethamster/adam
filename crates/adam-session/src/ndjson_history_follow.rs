@@ -1,5 +1,6 @@
 //! Read-only retained-history follow; only the durable source owner ends its byte stream.
 use super::{RECENT_SNAPSHOT_MAX_BYTES, RECENT_SNAPSHOT_MAX_RECORDS, snapshot_chunks};
+use super::{TailPolicy, decode_captured_records};
 use adam_channel::{BoxError, delivery::SessionLineStream};
 use adam_protocol::{GetEventStreamOptions, JsonValue, current_history::CurrentHistoryReader};
 use adam_workflow::Engine;
@@ -21,14 +22,17 @@ fn line(reader: &mut CurrentHistoryReader, record: &JsonValue, position: u64) ->
 async fn recent_start(engine: &Engine, id: &str, requested: u64) -> Result<u64, BoxError> {
     let store = engine.store();
     let terminal = store.get_run(id).await?.status.is_terminal();
-    let mut chunks =
-        snapshot_chunks(store.clone(), id, GetEventStreamOptions::default(), 256).await?;
-    let mut decoder = adam_protocol::ndjson::NdjsonDecoder::new();
+    let chunks = snapshot_chunks(store.clone(), id, GetEventStreamOptions::default(), 256).await?;
+    let tail_policy = if terminal {
+        TailPolicy::Strict
+    } else {
+        TailPolicy::Ignore
+    };
     let mut reader = CurrentHistoryReader::default();
     let mut position = 0_u64;
     let mut sizes = VecDeque::new();
     let mut recent_bytes = 0_usize;
-    let mut observe = |record: JsonValue| -> Result<(), BoxError> {
+    decode_captured_records(chunks, tail_policy, |record| {
         let next = position
             .checked_add(1)
             .ok_or("History position overflow.")?;
@@ -43,15 +47,8 @@ async fn recent_start(engine: &Engine, id: &str, requested: u64) -> Result<u64, 
             recent_bytes -= sizes.pop_front().expect("nonempty recent history");
         }
         Ok(())
-    };
-    while let Some(chunk) = chunks.next().await {
-        for record in decoder.push(&chunk?) {
-            observe(record?)?;
-        }
-    }
-    if terminal && let Some(record) = decoder.finish() {
-        observe(record?)?;
-    }
+    })
+    .await?;
     if requested.min(position) > RECENT_SNAPSHOT_MAX_RECORDS as u64 {
         return Err("Recent current history snapshot exceeded its record budget.".into());
     }
