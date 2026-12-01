@@ -24,11 +24,10 @@ WORKSPACE_TEST_SECONDS = 2400
 TEST_DEADLINE_SECONDS = 3060
 # The dev-profile test binaries are statically linked and large, so they build
 # without debug info in their own cache. The run is skipped when the disk lacks
-# room for them, and that cache is emptied when it leaves the disk low, so the
-# archive export always has space.
+# room for them, and that cache is emptied after every run, so the tests hold
+# no disk once the report is written.
 TEST_TARGET = "/test-target"
 TEST_MIN_FREE_GB = 60
-TEST_KEEP_FREE_GB = 20
 
 
 @object_type
@@ -94,7 +93,6 @@ class AdamBuild:
                   .with_env_variable("CARGO_PROFILE_DEV_DEBUG", "0")
                   .with_env_variable("CARGO_PROFILE_TEST_DEBUG", "0")
                   .with_exec(["python3", "scripts/test-report.py", "--output", "/test-report", "--timeout", str(max(budget, 0)),
-                              "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB),
-                              "--keep-free-gb", str(TEST_KEEP_FREE_GB), "--", *WORKSPACE_TESTS])
+                              "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB), "--", *WORKSPACE_TESTS])
                   .directory("/test-report"))
         return output.with_directory(".", report)
