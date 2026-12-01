@@ -254,7 +254,13 @@ impl TestRuntime {
         input.name = Some(app.name.clone());
         input.app_root = Some("/virtual/adam-test-app".into());
         input.agent_root = Some("/virtual/adam-test-app/agent".into());
-        input.agent = app.agent;
+        input.agent = Some(retain_runs_by_default(app.agent.unwrap_or_else(|| {
+            // `compile_from_memory`'s own default agent, built here so retention can be set.
+            let mut agent = adam_definitions::agent::AgentDefinition::new(app.model.as_str());
+            agent.limits = app.limits.clone();
+            agent.output_schema = app.output_schema.clone();
+            agent
+        })));
         input.limits = app.limits;
         input.output_schema = app.output_schema.clone();
         input.grammar = Some(grammar.clone());
@@ -877,4 +883,20 @@ mod tests {
 
         capture.next_turn().await;
     }
+}
+
+/// Keeps each test run's record after it ends unless the app chose a retention itself.
+///
+/// The test runtime installs no tracing, and an untraced session defaults to zero retention,
+/// which purges a run's output as soon as it ends: the harness could then never read a
+/// result (`RunExpired`). Tests of zero retention still opt in explicitly.
+fn retain_runs_by_default(
+    mut agent: adam_definitions::agent::AgentDefinition,
+) -> adam_definitions::agent::AgentDefinition {
+    let experimental = agent.experimental.get_or_insert_with(Default::default);
+    let workflow = experimental.workflow.get_or_insert_with(Default::default);
+    workflow
+        .retention
+        .get_or_insert(adam_definitions::agent::WorkflowRetention::Default);
+    agent
 }
