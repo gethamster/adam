@@ -404,13 +404,18 @@ impl UsageHandoff {
                 }
             }
         }
+        // The runtime projects both abandoned and failed native model attempts (and never a
+        // completed one), so a projected id must name a recorded Failed or Abandoned fact.
         for record in result.values() {
             for id in record.projected_models.iter().flatten() {
                 if !result.values().any(|prior| {
                     prior.attempt <= record.attempt
                         && prior.models.iter().flatten().any(|model| {
                             model.attempt_id == *id
-                                && model.outcome == ModelAttemptOutcome::Abandoned
+                                && matches!(
+                                    model.outcome,
+                                    ModelAttemptOutcome::Failed | ModelAttemptOutcome::Abandoned
+                                )
                         })
                 }) {
                     return Err(invalid());
