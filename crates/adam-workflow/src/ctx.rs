@@ -72,17 +72,65 @@ pub type StepBody = Arc<
     dyn Fn(StepCtx, JsonValue) -> BoxFuture<'static, Result<JsonValue, StepError>> + Send + Sync,
 >;
 
+/// What a step's body does to the world outside the run, which decides what a resume may do
+/// with an attempt that started and never recorded its result.
+///
+/// Neither eve nor its workflow SDK has this: there every step runs at least once and a tool
+/// passes an idempotency key to the destination. The once-only rule follows AgentRun's recovery
+/// journal and its TLA+ receipts model (Parcha-ai/agentrun `spec/receipts`, Apache-2.0): an
+/// effect is admitted to the journal before it goes out, and a resume refuses one admitted and
+/// never completed instead of sending it again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StepEffect {
+    /// Safe to run again: reads, writes to the run's own journal, streams or sandbox, and outside
+    /// calls that carry an idempotency key the destination honours. Runs at least once and
+    /// retries up to [`StepOptions::max_retries`].
+    #[default]
+    Repeatable,
+    /// Sends something outside the system that the destination cannot recognise as a repeat
+    /// (post a comment, push, raise a change, send a message). The attempt is admitted to the
+    /// journal (`step_started`) before the body runs, and the step gets exactly one attempt:
+    /// `max_retries` is ignored. A body error is a known outcome and fails the step. A resume that
+    /// finds the attempt started with no recorded result does not run the body again: the step
+    /// fails with [`STEP_INTERRUPTED`] (see [`WorkflowError::is_interrupted`]).
+    OnceOnly,
+}
+
+/// The error code of a once-only step a resume found started and unfinished.
+pub const STEP_INTERRUPTED: &str = "STEP_INTERRUPTED";
+
 /// Per-step options.
 #[derive(Clone, Debug)]
 pub struct StepOptions {
-    /// Retries after the first attempt (eve's default is 3).
+    /// Retries after the first attempt (eve's default is 3). Ignored for a once-only step.
     pub max_retries: u32,
+    /// Whether a cut-off attempt may run again. See [`StepEffect`].
+    pub effect: StepEffect,
 }
 
 impl Default for StepOptions {
     fn default() -> Self {
         Self {
             max_retries: DEFAULT_STEP_MAX_RETRIES,
+            effect: StepEffect::Repeatable,
+        }
+    }
+}
+
+impl StepOptions {
+    /// Options for a once-only step: one attempt, marked interrupted if a resume finds it cut off.
+    pub fn once_only() -> Self {
+        Self {
+            max_retries: 0,
+            effect: StepEffect::OnceOnly,
+        }
+    }
+
+    /// Retries a step's attempts may use: none for a once-only step.
+    pub(crate) fn effective_max_retries(&self) -> u32 {
+        match self.effect {
+            StepEffect::Repeatable => self.max_retries,
+            StepEffect::OnceOnly => 0,
         }
     }
 }
@@ -260,6 +308,16 @@ impl WorkflowCtx {
         Fut: Future<Output = Result<JsonValue, StepError>> + Send + 'static,
     {
         self.step_with(name, input, StepOptions::default(), body)
+    }
+
+    /// Runs `body` as a once-only step ([`StepEffect::OnceOnly`]): at most one attempt, and an
+    /// attempt cut off before its result was recorded settles as interrupted, never sent again.
+    pub fn step_once<F, Fut>(&self, name: &str, input: JsonValue, body: F) -> StepFuture
+    where
+        F: Fn(StepCtx, JsonValue) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<JsonValue, StepError>> + Send + 'static,
+    {
+        self.step_with(name, input, StepOptions::once_only(), body)
     }
 
     pub fn step_with<F, Fut>(

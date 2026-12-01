@@ -147,7 +147,7 @@ fn register_retry_fixture(registry: &WorkflowRegistry) {
                     .step_with(
                         "write-with-retry",
                         write_step_input("after-retry", 9, &session_id),
-                        StepOptions { max_retries: 3 },
+                        StepOptions { max_retries: 3, ..Default::default() },
                         |step, input| async move {
                             if step.attempt == 1 {
                                 return Err(StepError::retryable(

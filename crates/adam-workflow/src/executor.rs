@@ -660,7 +660,7 @@ impl Executor {
             correlation.to_string(),
             step.name.clone(),
             step.input.clone(),
-            step.options.max_retries,
+            step.options.clone(),
             workflow_name,
             body,
         );
@@ -946,7 +946,7 @@ impl Executor {
                         correlation.clone(),
                         step.name.clone(),
                         step.input.clone(),
-                        step.options.max_retries,
+                        step.options.clone(),
                         workflow_name.clone(),
                         body,
                     );
@@ -1173,11 +1173,13 @@ fn spawn_step(
     step_id: String,
     step_name: String,
     input: JsonValue,
-    max_retries: u32,
+    options: crate::ctx::StepOptions,
     workflow_name: String,
     body: crate::ctx::StepBody,
 ) -> AbortHandle {
     let correlation = step_id.clone();
+    let once_only = options.effect == crate::ctx::StepEffect::OnceOnly;
+    let max_retries = options.effective_max_retries();
     tasks.spawn(async move {
         let store = OwnedEvents::new(&engine, &lease);
         let run_id = lease.run_id.clone();
@@ -1189,6 +1191,21 @@ fn spawn_step(
             };
             if native.status.is_terminal() {
                 return StepTaskResult::Done(correlation);
+            }
+            // A once-only step whose attempt was admitted and never settled (a crash, a lost
+            // lease or a lost write) may already have gone out: settle it as interrupted rather
+            // than send it again (AgentRun's receipts rule: refuse an admitted, uncompleted effect).
+            if once_only && native.attempt > 0 {
+                let result = store.for_step(&step_id, native.attempt)
+                    .create_event(
+                        Some(&run_id),
+                        CreateEvent::new(Some(&step_id), EventData::StepFailed { step_name: Some(step_name.clone()), error: interrupted_error(&step_name, native.attempt) }),
+                        CreateEventParams::default(),
+                    ).await;
+                return match result {
+                    Ok(_) => StepTaskResult::Done(correlation),
+                    Err(error) => step_append_failure(error, correlation),
+                };
             }
             // The native attempt is authoritative. StepStarted compares this predecessor
             // atomically, so two executors cannot both publish the same new attempt.
@@ -1275,4 +1292,16 @@ fn spawn_step(
             tokio::time::sleep(delay).await;
         }
     })
+}
+
+/// The failure a once-only step settles with when a resume finds it started and unfinished.
+fn interrupted_error(step_name: &str, attempt: u32) -> StructuredError {
+    let mut error = StructuredError::new(format!(
+        "Step \"{step_name}\" was cut off before it finished, so it may or may not have happened. \
+         It was not run again: check before trying it again."
+    ))
+    .with_code(crate::ctx::STEP_INTERRUPTED)
+    .with_name("StepInterruptedError");
+    error.data = Some(serde_json::json!({ "attempt": attempt }));
+    error
 }

@@ -236,6 +236,16 @@ impl WorkflowError {
         WorkflowError::Failed(StructuredError::new(message))
     }
 
+    /// Whether this is a once-only step that a resume found cut off: it may or may not have
+    /// happened, and it was not run again ([`crate::ctx::StepEffect::OnceOnly`]).
+    pub fn is_interrupted(&self) -> bool {
+        matches!(
+            self,
+            WorkflowError::StepFailed { error, .. }
+                if error.code.as_deref() == Some(crate::ctx::STEP_INTERRUPTED)
+        )
+    }
+
     /// The structured form persisted in `run_failed`.
     pub fn to_structured(&self) -> StructuredError {
         match self {

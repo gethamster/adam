@@ -38,7 +38,7 @@ pub struct ChaosStore {
     atomic_publication: bool,
     calls: AtomicUsize,
     fail_at: AtomicUsize,
-    mode: ChaosMode,
+    before_commit: std::sync::atomic::AtomicBool,
     failures: AtomicUsize,
     stream_namespace: Option<String>,
     stream_run: Option<String>,
@@ -55,7 +55,7 @@ impl ChaosStore {
             atomic_publication: true,
             calls: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(fail_at_call),
-            mode,
+            before_commit: std::sync::atomic::AtomicBool::new(mode == ChaosMode::BeforeCommit),
             failures: AtomicUsize::new(0),
             stream_namespace: None,
             stream_run: None,
@@ -198,6 +198,14 @@ impl ChaosStore {
         self.stream_calls.load(Ordering::SeqCst)
     }
 
+    /// Arms one more `create_event` failure at the absolute call number `fail_at_call`, landing
+    /// as `mode` says: a later failure through the same store, as a restarted process meets one.
+    pub fn rearm(&self, fail_at_call: usize, mode: ChaosMode) {
+        self.before_commit
+            .store(mode == ChaosMode::BeforeCommit, Ordering::SeqCst);
+        self.fail_at.store(fail_at_call, Ordering::SeqCst);
+    }
+
     /// Disables further injected failures.
     pub fn disarm(&self) {
         self.fail_at.store(usize::MAX, Ordering::SeqCst);
@@ -246,7 +254,7 @@ impl WorldStore for ChaosStore {
             let fail = request.appends.iter().any(|append| {
                 self.stream_should_fail_for_run(run_id, &append.name, &append.chunks)
             });
-            if fail && self.mode == ChaosMode::BeforeCommit {
+            if fail && self.before_commit.load(Ordering::SeqCst) {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::PublicationWriteNotCommitted(
                     "chaos: publication failed before commit".into(),
@@ -273,7 +281,7 @@ impl WorldStore for ChaosStore {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             let targeted = self.event_should_fail(run_id, &request, &params);
             let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
-            if fail && self.mode == ChaosMode::BeforeCommit {
+            if fail && self.before_commit.load(Ordering::SeqCst) {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage("chaos: failed before commit".into()));
             }
@@ -296,7 +304,7 @@ impl WorldStore for ChaosStore {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             let targeted = self.event_should_fail(run_id, &request, &params);
             let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
-            if fail && self.mode == ChaosMode::BeforeCommit {
+            if fail && self.before_commit.load(Ordering::SeqCst) {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(
                     "chaos: Session event failed before commit".into(),
@@ -333,7 +341,7 @@ impl WorldStore for ChaosStore {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             let targeted = self.event_should_fail(Some(run_id), &request, &params);
             let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
-            if fail && self.mode == ChaosMode::BeforeCommit {
+            if fail && self.before_commit.load(Ordering::SeqCst) {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage("chaos: failed before commit".into()));
             }
@@ -416,7 +424,7 @@ impl WorldStore for ChaosStore {
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
             let fail = self.stream_should_fail_for_run(run_id, name, &chunks);
-            if fail && self.mode == ChaosMode::BeforeCommit {
+            if fail && self.before_commit.load(Ordering::SeqCst) {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(
                     "chaos: stream append failed before commit".into(),
@@ -441,7 +449,7 @@ impl WorldStore for ChaosStore {
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
             let fail = self.stream_should_fail_for_run(run_id, name, &chunks);
-            if fail && self.mode == ChaosMode::BeforeCommit {
+            if fail && self.before_commit.load(Ordering::SeqCst) {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(
                     "chaos: stream append failed before commit".into(),
