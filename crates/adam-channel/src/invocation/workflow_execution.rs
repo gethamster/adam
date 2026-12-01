@@ -21,7 +21,7 @@ use adam_protocol::message::{
 };
 use adam_protocol::ndjson::NdjsonDecoder;
 use adam_protocol::{
-    InputResolutionOutcome, SessionAuthContext, SessionCapabilities, StreamEvent, UserContent,
+    SessionAuthContext, SessionCapabilities, StreamEvent, UserContent,
     normalize_persisted_message_stream_event,
 };
 use async_trait::async_trait;
@@ -284,21 +284,11 @@ impl WorkflowAgentInvocationExecution {
         invocation_id: &str,
         responses: &[InputResponse],
     ) -> Result<AgentInvocationMutationResult, BoxError> {
-        let Some(mut run) = self.read_invocation_run(invocation_id, auth).await? else {
+        let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
             return Ok(AgentInvocationMutationResult::NotFound);
         };
-        let mut events = self.read_persisted_events(invocation_id).await?;
-        let mut current = self.project_invocation(&run, &events).await?;
-        if matches!(current.state, AgentInvocationState::InputRequired { .. }) {
-            let Some(verified) = self.read_invocation_run(invocation_id, auth).await? else {
-                return Ok(AgentInvocationMutationResult::NotFound);
-            };
-            run = verified;
-            if run.status.is_terminal() {
-                events = self.read_persisted_events(invocation_id).await?;
-                current = self.project_invocation(&run, &events).await?;
-            }
-        }
+        let events = self.read_persisted_events(invocation_id).await?;
+        let current = self.project_invocation(&run, &events).await?;
         let input_required = matches!(current.state, AgentInvocationState::InputRequired { .. });
         let batches = fold_input_batches(&events);
         if batches.resolved.as_ref().is_some_and(|resolved| {
@@ -633,8 +623,8 @@ impl ResolvedInputBatch {
                     .responses
                     .get(&response.request_id)
                     .and_then(Option::as_ref)
-                    .is_some_and(|accepted| {
-                        accepted.option_id == response.option_id && accepted.text == response.text
+                    .is_some_and(|recorded| {
+                        recorded.option_id == response.option_id && recorded.text == response.text
                     })
         })
     }
@@ -680,16 +670,7 @@ impl InputBatches {
     fn resolve(&mut self, resolutions: &[InputResolution]) -> bool {
         let by_raw_id: BTreeMap<_, _> = resolutions
             .iter()
-            .map(|resolution| {
-                let accepted = !matches!(
-                    resolution.outcome,
-                    InputResolutionOutcome::Ignored | InputResolutionOutcome::Invalid
-                );
-                (
-                    &resolution.request_id,
-                    resolution.response.as_ref().filter(|_| accepted),
-                )
-            })
+            .map(|resolution| (&resolution.request_id, resolution.response.as_ref()))
             .collect();
         let mut matched = false;
         let mut first_batch = true;

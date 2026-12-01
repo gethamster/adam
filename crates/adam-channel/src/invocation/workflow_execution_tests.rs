@@ -841,58 +841,6 @@ async fn replays_from_one_history_snapshot() {
 }
 
 #[tokio::test]
-async fn does_not_dispatch_after_completion() {
-    let request = input_requested_event("event_drink", &["drink"]);
-    let drink = invocation_input_request_id("event_drink", "drink");
-    let answer = [response(&drink, None, Some("Tea"))];
-    let caller = auth();
-
-    for accepted in [false, true] {
-        let harness = Harness::new();
-        harness.runs.resolve_runs(vec![
-            run(InvocationRunStatus::Running),
-            run(InvocationRunStatus::Completed),
-        ]);
-        *harness.runs.return_value.lock() = Some(json!({ "output": "Complete" }));
-        let pending = vec![request.clone()];
-        let mut finished = pending.clone();
-        if accepted {
-            finished.push(input_resolved_event(
-                "event_drink_resolved",
-                &[json!({ "requestId": "drink", "text": "Tea" })],
-            ));
-        }
-        *harness.runs.events.lock() = VecDeque::from([pending, finished]);
-
-        let result = harness
-            .execution()
-            .update(Some(&caller), "wrun_invocation", &answer)
-            .await
-            .unwrap();
-        assert!(harness.delivered().is_empty());
-        assert_eq!(harness.runs.readable_calls(), vec![0, 0]);
-        if accepted {
-            let AgentInvocationMutationResult::Success { invocation } = result else {
-                panic!("expected an accepted replay, got {result:?}");
-            };
-            assert_eq!(
-                invocation.state,
-                AgentInvocationState::Completed {
-                    result: Some(json!("Complete"))
-                }
-            );
-        } else {
-            assert_eq!(
-                result,
-                AgentInvocationMutationResult::Conflict {
-                    message: "Invocation is not waiting for input.".to_string(),
-                }
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn fences_question_withdrawals() {
     let harness = Harness::new();
     harness.runs.resolve_run(run(InvocationRunStatus::Running));
@@ -1071,6 +1019,44 @@ async fn acknowledges_a_repeated_answer_that_eve_already_accepted() {
         AgentInvocationMutationResult::Conflict { .. }
     ));
     assert!(harness.delivered().is_empty());
+}
+
+#[tokio::test]
+async fn replays_a_recorded_response() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let request_id = invocation_input_request_id("event_drink", "drink");
+    let mut recorded = input_resolved_event(
+        "event_drink_resolved",
+        &[json!({ "requestId": "drink", "text": "Tea" })],
+    );
+    recorded["data"]["resolutions"][0]["outcome"] = json!("invalid");
+    harness.runs.set_events(vec![
+        input_requested_event("event_drink", &["drink"]),
+        recorded,
+    ]);
+    let execution = harness.execution();
+    let caller = auth();
+    let current = execution
+        .read(Some(&caller), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        execution
+            .update(
+                Some(&caller),
+                "wrun_invocation",
+                &[response(&request_id, None, Some("Tea"))],
+            )
+            .await
+            .unwrap(),
+        AgentInvocationMutationResult::Success {
+            invocation: current
+        }
+    );
+    assert!(harness.delivered().is_empty());
+    assert!(harness.from_calls.lock().is_empty());
 }
 
 #[tokio::test]
