@@ -590,6 +590,157 @@ async fn requires_one_update_to_answer_the_complete_pending_input_batch() {
 }
 
 #[tokio::test]
+async fn keeps_first_question_stable() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let mut first = input_requested_event("event_drink", &["drink"]);
+    first["data"]["requests"][0]["prompt"] = json!("Tea or coffee?");
+    let mut second = input_requested_event("event_seat", &["seat"]);
+    second["data"]["requests"][0]["prompt"] = json!("Window or aisle?");
+    let drink = invocation_input_request_id("event_drink", "drink");
+    let seat = invocation_input_request_id("event_seat", "seat");
+    let mut events = vec![turn_started("event_turn", 0, "turn_1"), first];
+    let execution = harness.execution();
+    let caller = auth();
+
+    harness.runs.set_events(events.clone());
+    let before = execution
+        .read(Some(&caller), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+    events.push(second);
+    harness.runs.set_events(events.clone());
+    let concurrent = execution
+        .read(Some(&caller), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+    let AgentInvocationState::InputRequired { input_requests, .. } = &concurrent.state else {
+        panic!("expected the current question, got {:?}", concurrent.state);
+    };
+    assert_eq!(input_requests.keys().collect::<Vec<_>>(), vec![&drink]);
+    assert_eq!(input_requests[&drink].prompt, "Tea or coffee?");
+    assert_eq!(concurrent, before);
+
+    let drink_answer = [response(&drink, None, Some("Tea"))];
+    assert!(matches!(
+        execution
+            .update(Some(&caller), "wrun_invocation", &drink_answer)
+            .await
+            .unwrap(),
+        AgentInvocationMutationResult::Success { .. }
+    ));
+    events.push(input_resolved_event(
+        "event_drink_resolved",
+        &[json!({ "requestId": "drink", "text": "Tea" })],
+    ));
+    harness.runs.set_events(events.clone());
+    let next = execution
+        .read(Some(&caller), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+    let AgentInvocationState::InputRequired { input_requests, .. } = &next.state else {
+        panic!("expected the next question, got {:?}", next.state);
+    };
+    assert_eq!(input_requests.keys().collect::<Vec<_>>(), vec![&seat]);
+    assert_eq!(input_requests[&seat].prompt, "Window or aisle?");
+    assert_eq!(
+        execution
+            .update(Some(&caller), "wrun_invocation", &drink_answer)
+            .await
+            .unwrap(),
+        AgentInvocationMutationResult::Success { invocation: next }
+    );
+    assert!(matches!(
+        execution
+            .update(
+                Some(&caller),
+                "wrun_invocation",
+                &[response(&drink, None, Some("Coffee"))]
+            )
+            .await
+            .unwrap(),
+        AgentInvocationMutationResult::Conflict { .. }
+    ));
+    assert_eq!(
+        harness.delivered(),
+        vec![json!([{ "requestId": "drink", "text": "Tea" }])]
+    );
+
+    assert!(matches!(
+        execution
+            .update(
+                Some(&caller),
+                "wrun_invocation",
+                &[response(&seat, None, Some("Window"))]
+            )
+            .await
+            .unwrap(),
+        AgentInvocationMutationResult::Success { .. }
+    ));
+    assert_eq!(
+        harness.delivered(),
+        vec![
+            json!([{ "requestId": "drink", "text": "Tea" }]),
+            json!([{ "requestId": "seat", "text": "Window" }]),
+        ]
+    );
+    assert_eq!(harness.delivered_auth(), vec![to_json(&caller); 2]);
+}
+
+#[tokio::test]
+async fn fences_question_withdrawals() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let mut withdrawn = input_resolved_event("event_withdrawn", &[json!({ "requestId": "drink" })]);
+    withdrawn["data"]["resolutions"][0]["outcome"] = json!("ignored");
+    withdrawn["data"]["resolutions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("response");
+    let mut stale = withdrawn.clone();
+    stale["data"]["sequence"] = json!(1);
+
+    let drink = invocation_input_request_id("event_drink", "drink");
+    let seat = invocation_input_request_id("event_seat", "seat");
+    let mut events = vec![
+        turn_started("event_turn", 0, "turn_1"),
+        input_requested_event("event_drink", &["drink"]),
+        input_requested_event("event_seat", &["seat"]),
+        stale,
+    ];
+
+    let execution = harness.execution();
+    for (request_id, withdrawal) in [(&drink, None), (&seat, Some(withdrawn))] {
+        events.extend(withdrawal);
+        harness.runs.set_events(events.clone());
+        let invocation = execution
+            .read(Some(&auth()), "wrun_invocation")
+            .await
+            .unwrap()
+            .unwrap();
+        let AgentInvocationState::InputRequired { input_requests, .. } = invocation.state else {
+            panic!("expected a pending question");
+        };
+        assert_eq!(input_requests.keys().collect::<Vec<_>>(), vec![request_id]);
+    }
+    assert!(matches!(
+        execution
+            .update(
+                Some(&auth()),
+                "wrun_invocation",
+                &[response(&drink, None, None)]
+            )
+            .await
+            .unwrap(),
+        AgentInvocationMutationResult::Conflict { .. }
+    ));
+    assert!(harness.delivered().is_empty());
+}
+
+#[tokio::test]
 async fn rejects_delayed_retries_when_a_later_batch_reuses_an_internal_request_id() {
     let harness = Harness::new();
     harness.runs.resolve_run(run(InvocationRunStatus::Running));
@@ -611,6 +762,11 @@ async fn rejects_delayed_retries_when_a_later_batch_reuses_an_internal_request_i
     second_request["data"]["sequence"] = json!(1);
     second_request["data"]["turnId"] = json!("turn_2");
     harness.runs.set_events(vec![
+        input_requested_event("event_first", &["question"]),
+        input_resolved_event(
+            "event_first_resolved",
+            &[json!({ "requestId": "question", "optionId": "yes" })],
+        ),
         turn_started("event_turn", 1, "turn_2"),
         second_request,
     ]);
