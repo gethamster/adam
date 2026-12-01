@@ -188,9 +188,9 @@ versions remain in effect.
 - **Can I sell a product I built with Adam?** Ask us first. The Commons Clause
   covers products whose value comes entirely or mainly from Adam's own
   functionality.
-- **I want to offer it commercially.** Contact us at support@tryhamster.com about
+- **I want to offer it commercially.** Contact us at max@tryhamster.com about
   a commercial licence.
-  <!-- TODO(Max): confirm the commercial licence contact, and whether Adam stays under the Commons Clause. -->
+  <!-- TODO(Max): confirm whether Adam stays under the Commons Clause. -->
 
 <!-- Repository addresses. When a repository is renamed, change it here, and in
      crates/adam-setup/src/scaffold/distribution.rs, which `adam init` writes into new projects. -->
