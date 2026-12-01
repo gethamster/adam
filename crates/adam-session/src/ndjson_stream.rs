@@ -56,9 +56,26 @@ async fn snapshot_chunks(
     options: GetEventStreamOptions,
     page_size: u64,
 ) -> Result<BoxStream<'static, Result<Bytes, BoxError>>, BoxError> {
+    Ok(capture_snapshot_chunks(store, run_id, options, page_size)
+        .await?
+        .chunks)
+}
+
+struct ChunkSnapshot {
+    chunks: BoxStream<'static, Result<Bytes, BoxError>>,
+    closed: bool,
+}
+
+async fn capture_snapshot_chunks(
+    store: SharedStore,
+    run_id: &str,
+    options: GetEventStreamOptions,
+    page_size: u64,
+) -> Result<ChunkSnapshot, BoxError> {
     let name = adam_workflow::stream_name(None);
-    let tail = store.stream_info(run_id, &name).await?.tail_index;
-    let end = tail
+    let info = store.stream_info(run_id, &name).await?;
+    let end = info
+        .tail_index
         .checked_add(1)
         .and_then(|end| u64::try_from(end).ok())
         .ok_or("Invalid event stream tail index.")?;
@@ -118,7 +135,10 @@ async fn snapshot_chunks(
                 .map(|chunk| (chunk, (store, run_id, name, next, buffered, budget))))
         },
     );
-    Ok(Box::pin(chunks))
+    Ok(ChunkSnapshot {
+        chunks: Box::pin(chunks),
+        closed: info.done,
+    })
 }
 
 /// Captures retained history before decoding, preserving original event slots across raw chunks.
@@ -129,8 +149,10 @@ pub async fn snapshot_current_history(
     start_index: Option<i64>,
 ) -> Result<adam_channel::runtime::CurrentHistorySnapshot, BoxError> {
     use adam_protocol::current_history::CurrentHistoryReader;
-    let terminal = store.get_run(run_id).await?.status.is_terminal();
-    let mut chunks = snapshot_chunks(store, run_id, GetEventStreamOptions::default(), 256).await?;
+    let metadata = store.get_run_metadata(run_id).await?;
+    let terminal = metadata.status.is_terminal();
+    let ChunkSnapshot { mut chunks, closed } =
+        capture_snapshot_chunks(store, run_id, GetEventStreamOptions::default(), 256).await?;
     let mut decoder = NdjsonDecoder::new();
     let mut reader = CurrentHistoryReader::default();
     let mut position = 0_u64;
@@ -172,7 +194,9 @@ pub async fn snapshot_current_history(
             observe(record?)?;
         }
     }
-    if terminal && let Some(record) = decoder.finish() {
+    if (terminal || closed)
+        && let Some(record) = decoder.finish()
+    {
         observe(record?)?;
     }
     // A negative cursor's requested window must not silently shrink to the recent-read budget.

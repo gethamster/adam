@@ -181,6 +181,39 @@ async fn snapshot_during_write() {
 }
 
 #[tokio::test]
+async fn snapshot_after_stream_close() {
+    for (store, _dir) in stores().await {
+        let id = "closed-stream";
+        let mut recorded = records();
+        seed_history(&store, id, &recorded).await;
+        let stream = adam_workflow::stream_name(None);
+        let final_record = json!({
+            "type": "message.received",
+            "data": {"turnId": "t", "message": "last"}
+        });
+        let bytes = adam_protocol::ndjson::encode_ndjson_line(&final_record);
+        store
+            .stream_write(id, &stream, vec![bytes.slice(..bytes.len() - 1)])
+            .await
+            .unwrap();
+        store.stream_close(id, &stream).await.unwrap();
+        let metadata = store.get_run_metadata(id).await.unwrap();
+        assert!(!metadata.status.is_terminal());
+
+        recorded.push(final_record);
+        let snapshot = runtime(store)
+            .get_current_history_snapshot(id, Some(-1))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.tail_index, 8);
+        assert_eq!(
+            values(snapshot.lines).await,
+            adam_protocol::current_history::current_history_lines(&recorded, 8)
+        );
+    }
+}
+
+#[tokio::test]
 async fn finite_http_history_serves_current_facts_and_keeps_live_receipt_guard() {
     for (store, _dir) in stores().await {
         let records = records();
