@@ -22,6 +22,13 @@ WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-
 # report says so, so a slow build never loses its publish.
 WORKSPACE_TEST_SECONDS = 2400
 TEST_DEADLINE_SECONDS = 3060
+# The dev-profile test binaries are statically linked and large, so they build
+# without debug info in their own cache. The run is skipped when the disk lacks
+# room for them, and that cache is emptied when it leaves the disk low, so the
+# archive export always has space.
+TEST_TARGET = "/test-target"
+TEST_MIN_FREE_GB = 60
+TEST_KEEP_FREE_GB = 20
 
 
 @object_type
@@ -82,6 +89,12 @@ class AdamBuild:
             return output
         output = await output.sync()
         budget = min(WORKSPACE_TEST_SECONDS, int(TEST_DEADLINE_SECONDS - (time.monotonic() - started)))
-        report = compiled.with_exec(["python3", "scripts/test-report.py", "--output", "/test-report",
-                                     "--timeout", str(max(budget, 0)), "--", *WORKSPACE_TESTS]).directory("/test-report")
+        report = (compiled.with_mounted_cache(TEST_TARGET, dag.cache_volume("adam-test-target-linux-amd64"))
+                  .with_env_variable("CARGO_TARGET_DIR", TEST_TARGET)
+                  .with_env_variable("CARGO_PROFILE_DEV_DEBUG", "0")
+                  .with_env_variable("CARGO_PROFILE_TEST_DEBUG", "0")
+                  .with_exec(["python3", "scripts/test-report.py", "--output", "/test-report", "--timeout", str(max(budget, 0)),
+                              "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB),
+                              "--keep-free-gb", str(TEST_KEEP_FREE_GB), "--", *WORKSPACE_TESTS])
+                  .directory("/test-report"))
         return output.with_directory(".", report)
