@@ -238,6 +238,7 @@ impl Deployment {
         let remote_session = start_remote_agent_session(
             &self.http,
             StartRemoteAgentSession {
+                capabilities: None,
                 before_dispatch: None,
                 action: &action,
                 auth: None,

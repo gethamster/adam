@@ -21,7 +21,9 @@ adam::agent! {
     // eve additionally spreads `e2eAgentConfig()`; adam fixtures author every field explicitly.
     model: fixture_tasks_root_model(),
     model_context_window_tokens: 10_000_000,
-    limits: { max_input_tokens_per_session: 1_000_000 },
+    limits: {
+        session_usage: adam::SessionUsageLimit::new(|usage| Ok(usage.window.input_tokens >= 1_000_000)),
+    },
 }
 
 fn fixture_tasks_root_model() -> adam::StaticModel {
