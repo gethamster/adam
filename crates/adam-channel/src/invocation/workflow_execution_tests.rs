@@ -1219,28 +1219,29 @@ async fn decodes_a_final_persisted_event_without_a_trailing_newline() {
 
 #[tokio::test]
 async fn uses_workflow_return_value_as_terminal_result() {
-    let harness = Harness::new();
-    harness
-        .runs
-        .resolve_run(run(InvocationRunStatus::Completed));
-    harness
-        .runs
-        .set_events(vec![json!({ "type": "session.completed" })]);
-    *harness.runs.return_value.lock() = Some(json!({ "output": { "answer": 42 } }));
+    for mut events in [vec![], vec![turn_started("opening", 0, "turn_1")]] {
+        let harness = Harness::new();
+        harness
+            .runs
+            .resolve_run(run(InvocationRunStatus::Completed));
+        events.push(json!({ "type": "session.completed" }));
+        harness.runs.set_events(events);
+        *harness.runs.return_value.lock() = Some(json!({ "output": { "answer": 42 } }));
 
-    let invocation = harness
-        .execution()
-        .read(Some(&auth()), "wrun_invocation")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        invocation.state,
-        AgentInvocationState::Completed {
-            result: Some(json!({ "answer": 42 }))
-        }
-    );
-    assert_eq!(harness.runs.readable_calls(), vec![0]);
+        let invocation = harness
+            .execution()
+            .read(Some(&auth()), "wrun_invocation")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            invocation.state,
+            AgentInvocationState::Completed {
+                result: Some(json!({ "answer": 42 }))
+            }
+        );
+        assert_eq!(harness.runs.readable_calls(), vec![0]);
+    }
 }
 
 fn session_failed(data: JsonValue) -> JsonValue {

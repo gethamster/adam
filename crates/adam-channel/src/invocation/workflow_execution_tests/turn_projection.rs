@@ -1,4 +1,5 @@
 use super::*;
+use crate::invocation::AgentInvocationError;
 
 fn turn_event(kind: &str, sequence: u64, id: &str) -> JsonValue {
     json!({"type":kind,"data":{"sequence":sequence,"turnId":id},"meta":meta(kind,"2026-07-20T00:00:02.000Z")})
@@ -9,40 +10,16 @@ fn result_event(value: JsonValue) -> JsonValue {
 }
 
 #[tokio::test]
-async fn uses_workflow_return_value_when_session_ends_without_turn_outcome() {
-    let harness = Harness::new();
-    harness
-        .runs
-        .resolve_run(run(InvocationRunStatus::Completed));
-    harness.runs.set_events(vec![
-        turn_started("opening", 0, "turn_1"),
-        json!({ "type": "session.completed" }),
-    ]);
-    let output = json!({ "answer": 42 });
-    *harness.runs.return_value.lock() = Some(json!({ "output": output }));
-
-    let invocation = harness
-        .execution()
-        .read(Some(&auth()), "wrun_invocation")
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(
-        invocation.state,
-        AgentInvocationState::Completed {
-            result: Some(output),
-        }
-    );
-}
-
-#[tokio::test]
 async fn native_turn_outcomes_take_precedence_over_saved_workflow_output() {
     let harness = Harness::new();
     harness
         .runs
         .resolve_run(run(InvocationRunStatus::Completed));
     *harness.runs.return_value.lock() = Some(json!({ "output": "workflow output" }));
+
+    let mut failed = turn_event("turn.failed", 0, "turn_1");
+    failed["data"]["code"] = json!("MODEL_FAILURE");
+    failed["data"]["message"] = json!("The turn could not finish.");
 
     for (event, expected) in [
         (
@@ -58,6 +35,19 @@ async fn native_turn_outcomes_take_precedence_over_saved_workflow_output() {
         (
             turn_event("turn.cancelled", 0, "turn_1"),
             AgentInvocationState::Cancelled,
+        ),
+        (
+            failed,
+            AgentInvocationState::Failed {
+                error: AgentInvocationError {
+                    code: -32603,
+                    message: "The turn could not finish.".to_string(),
+                    data: Some(json!({
+                        "runId": "wrun_invocation",
+                        "eveCode": "MODEL_FAILURE",
+                    })),
+                },
+            },
         ),
     ] {
         harness.runs.set_events(vec![

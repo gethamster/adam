@@ -481,35 +481,34 @@ impl WorkflowAgentInvocationExecution {
             state,
         };
         match run.status {
-            InvocationRunStatus::Cancelled => return Ok(base(AgentInvocationState::Cancelled)),
-            InvocationRunStatus::Failed => {
-                return Ok(base(AgentInvocationState::Failed {
-                    error: self.public_invocation_failure(&run.run_id, events),
-                }));
+            InvocationRunStatus::Cancelled => Ok(base(AgentInvocationState::Cancelled)),
+            InvocationRunStatus::Failed => Ok(base(AgentInvocationState::Failed {
+                error: self.public_invocation_failure(&run.run_id, events),
+            })),
+            _ => {
+                if events
+                    .iter()
+                    .any(|event| matches!(event.body, StreamEventBody::TurnStarted(_)))
+                {
+                    let projected = self.project_history(
+                        run.run_id.clone(),
+                        iso(&run.created_at),
+                        run.expired_at.as_ref().map(iso),
+                        events,
+                    );
+                    if !projected.session_ended_without_turn_outcome
+                        && projected.invocation.status().is_terminal()
+                    {
+                        return Ok(projected.invocation);
+                    }
+                }
+                let returned = self.runs.return_value(&run.run_id).await?;
+                let output = returned.get("output").cloned().unwrap_or(JsonValue::Null);
+                Ok(base(AgentInvocationState::Completed {
+                    result: Some(output),
+                }))
             }
-            _ => {}
         }
-        if events
-            .iter()
-            .any(|event| matches!(event.body, StreamEventBody::TurnStarted(_)))
-        {
-            let projected = self.project_history(
-                run.run_id.clone(),
-                iso(&run.created_at),
-                run.expired_at.as_ref().map(iso),
-                events,
-            );
-            if !projected.session_ended_without_turn_outcome
-                && projected.invocation.status().is_terminal()
-            {
-                return Ok(projected.invocation);
-            }
-        }
-        let returned = self.runs.return_value(&run.run_id).await?;
-        let output = returned.get("output").cloned().unwrap_or(JsonValue::Null);
-        Ok(base(AgentInvocationState::Completed {
-            result: Some(output),
-        }))
     }
 
     fn public_invocation_failure(
