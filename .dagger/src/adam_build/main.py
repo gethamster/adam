@@ -1,5 +1,6 @@
 """Build Adam once and package that executable for managed publication."""
 import json
+import time
 from typing import Annotated
 import dagger
 from dagger import DefaultPath, dag, function, object_type
@@ -10,8 +11,17 @@ TARGETS = {"linux/amd64": "x86_64-unknown-linux-gnu", "linux/arm64": "aarch64-un
 # The linux/amd64 build also runs the workspace tests as a report, not a gate:
 # its project requires no checks, so Releases never calls `test` there. The
 # report is published beside the archive and the build always continues.
-WORKSPACE_TESTS = ["cargo", "test", "--workspace", "--locked", "--release", "--no-fail-fast"]
-WORKSPACE_TEST_SECONDS = 1500
+# This is the `cargo xtask ci test` group: extension fixtures first, then the
+# dev-profile suite. Release-profile test binaries each take a thin-LTO link
+# and did not finish compiling within the budget.
+WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-extensions && cargo test --workspace --locked --no-fail-fast"]
+# The Releases worker stops the whole build call at 3540 s. The tests get what
+# the binary build left of TEST_DEADLINE_SECONDS (counted from this function's
+# start, leaving room for engine start-up, export and a margin), at most
+# WORKSPACE_TEST_SECONDS; with under a minute left they are skipped and the
+# report says so, so a slow build never loses its publish.
+WORKSPACE_TEST_SECONDS = 2400
+TEST_DEADLINE_SECONDS = 3060
 
 
 @object_type
@@ -59,6 +69,7 @@ class AdamBuild:
 
     @function
     async def build(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
+        started = time.monotonic()
         binary = "/target/" + (TARGETS[platform] + "/" if platform == "linux/arm64" else "") + "release/adam"
         compiled = (self.container(platform, source, variables)
                     .with_exec(["cargo", "build", "--locked", "--release", "-p", "adam-cli", "--bin", "adam"])
@@ -69,6 +80,8 @@ class AdamBuild:
         output = compiled.with_exec(["python3", "scripts/package-release.py", "--binary", "/retained/adam", "--target", TARGETS[platform], "--output", "/output"]).directory("/output")
         if platform != "linux/amd64":
             return output
+        output = await output.sync()
+        budget = min(WORKSPACE_TEST_SECONDS, int(TEST_DEADLINE_SECONDS - (time.monotonic() - started)))
         report = compiled.with_exec(["python3", "scripts/test-report.py", "--output", "/test-report",
-                                     "--timeout", str(WORKSPACE_TEST_SECONDS), "--", *WORKSPACE_TESTS]).directory("/test-report")
+                                     "--timeout", str(max(budget, 0)), "--", *WORKSPACE_TESTS]).directory("/test-report")
         return output.with_directory(".", report)
