@@ -703,9 +703,12 @@ impl InputBatches {
                 responses.insert(public_id.clone(), response.cloned());
                 false
             });
+            if responses.is_empty() {
+                return true;
+            }
+            matched = true;
             let batch_drained = batch.requests.is_empty();
-            if !responses.is_empty() {
-                matched = true;
+            if responses.values().all(Option::is_some) {
                 self.resolved = Some(ResolvedInputBatch {
                     advanced_current_batch: was_current && batch_drained,
                     responses,
