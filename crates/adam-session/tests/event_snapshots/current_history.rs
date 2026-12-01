@@ -127,6 +127,60 @@ async fn current_history_recent_cursor_counts_records_instead_of_byte_chunks() {
 }
 
 #[tokio::test]
+async fn snapshot_during_write() {
+    for (store, _dir) in stores().await {
+        let id = "writing";
+        let mut recorded = records();
+        seed_history(&store, id, &recorded).await;
+        let stream = adam_workflow::stream_name(None);
+        let later = json!({"type":"message.received","data":{"turnId":"t","message":"later"}});
+        let bytes = adam_protocol::ndjson::encode_ndjson_line(&later);
+        let split = bytes.len() / 2;
+        store
+            .stream_write(id, &stream, vec![bytes.slice(..split)])
+            .await
+            .unwrap();
+
+        let runtime = runtime(store.clone());
+        let expected = adam_protocol::current_history::current_history_lines(&recorded, 3);
+        for cursor in [3, -5] {
+            let snapshot = runtime
+                .get_current_history_snapshot(id, Some(cursor))
+                .await
+                .unwrap();
+            assert_eq!(snapshot.tail_index, 7);
+            assert_eq!(values(snapshot.lines).await, expected);
+        }
+
+        store
+            .stream_write(id, &stream, vec![bytes.slice(split..bytes.len() - 1)])
+            .await
+            .unwrap();
+        store
+            .create_event(
+                Some(id),
+                adam_workflow::CreateEvent::new(
+                    None,
+                    adam_workflow::EventData::RunCompleted { output: None },
+                ),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        recorded.push(later);
+        let snapshot = runtime
+            .get_current_history_snapshot(id, None)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.tail_index, 8);
+        assert_eq!(
+            values(snapshot.lines).await,
+            adam_protocol::current_history::current_history_lines(&recorded, 0)
+        );
+    }
+}
+
+#[tokio::test]
 async fn finite_http_history_serves_current_facts_and_keeps_live_receipt_guard() {
     for (store, _dir) in stores().await {
         let records = records();

@@ -6,9 +6,9 @@
 
 use adam_channel::BoxError;
 use adam_channel::runtime::EventStream;
-use adam_protocol::GetEventStreamOptions;
-use adam_protocol::ndjson::parse_ndjson_stream;
+use adam_protocol::ndjson::{NdjsonDecoder, parse_ndjson_stream};
 use adam_protocol::normalize_persisted_message_stream_event;
+use adam_protocol::{GetEventStreamOptions, JsonValue};
 use adam_workflow::{RunReadable, SharedStore};
 use bytes::Bytes;
 use futures::StreamExt;
@@ -129,16 +129,17 @@ pub async fn snapshot_current_history(
     start_index: Option<i64>,
 ) -> Result<adam_channel::runtime::CurrentHistorySnapshot, BoxError> {
     use adam_protocol::current_history::CurrentHistoryReader;
-    let chunks = snapshot_chunks(store, run_id, GetEventStreamOptions::default(), 256).await?;
-    let mut records = parse_ndjson_stream(chunks, std::convert::identity);
+    let terminal = store.get_run(run_id).await?.status.is_terminal();
+    let mut chunks = snapshot_chunks(store, run_id, GetEventStreamOptions::default(), 256).await?;
+    let mut decoder = NdjsonDecoder::new();
     let mut reader = CurrentHistoryReader::default();
     let mut position = 0_u64;
     let from = start_index.unwrap_or(0);
     let mut lines = VecDeque::new();
     let mut recent_bytes = 0_usize;
     let mut last_budget_drop = None;
-    while let Some(record) = records.next().await {
-        let record = record?;
+
+    let mut observe = |record: JsonValue| -> Result<(), BoxError> {
         let line = reader.read(&record, position);
         if from < 0 || position >= from as u64 {
             let value = line
@@ -163,6 +164,16 @@ pub async fn snapshot_current_history(
         position = position
             .checked_add(1)
             .ok_or("History position overflow.")?;
+        Ok(())
+    };
+
+    while let Some(chunk) = chunks.next().await {
+        for record in decoder.push(&chunk?) {
+            observe(record?)?;
+        }
+    }
+    if terminal && let Some(record) = decoder.finish() {
+        observe(record?)?;
     }
     // A negative cursor's requested window must not silently shrink to the recent-read budget.
     if from < 0 && from.unsigned_abs().min(position) > RECENT_SNAPSHOT_MAX_RECORDS as u64 {
