@@ -9,3 +9,9 @@
 
 # Guest agent build output (built out of workspace)
 /crates/adam-sandbox-microvm/guest/target/
+
+# Upstream review dumps stay out of the repository (removed before going public)
+/docs/upstream/
+
+# adam-web trunk build output (also covered by crates/adam-web/dist/.gitignore)
+/crates/adam-web/dist/*.wasm
