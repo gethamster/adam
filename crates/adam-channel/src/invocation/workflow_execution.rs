@@ -269,12 +269,14 @@ impl WorkflowAgentInvocationExecution {
         if run.status.is_terminal() {
             return self.terminal_invocation(run, events).await;
         }
-        Ok(self.project_nonterminal(
-            run.run_id.clone(),
-            iso(&run.created_at),
-            run.expired_at.as_ref().map(iso),
-            events,
-        ))
+        Ok(self
+            .project_history(
+                run.run_id.clone(),
+                iso(&run.created_at),
+                run.expired_at.as_ref().map(iso),
+                events,
+            )
+            .invocation)
     }
 
     /// Answers the pending input batch (`update`).
@@ -488,14 +490,16 @@ impl WorkflowAgentInvocationExecution {
                     .iter()
                     .any(|event| matches!(event.body, StreamEventBody::TurnStarted(_)))
                 {
-                    let projected = self.project_nonterminal(
+                    let projected = self.project_history(
                         run.run_id.clone(),
                         iso(&run.created_at),
                         run.expired_at.as_ref().map(iso),
                         events,
                     );
-                    if projected.status().is_terminal() {
-                        return Ok(projected);
+                    if !projected.session_ended_without_turn_outcome
+                        && projected.invocation.status().is_terminal()
+                    {
+                        return Ok(projected.invocation);
                     }
                 }
                 let returned = self.runs.return_value(&run.run_id).await?;

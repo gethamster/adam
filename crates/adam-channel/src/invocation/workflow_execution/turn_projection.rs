@@ -8,14 +8,19 @@ enum Settlement {
     Failed(AgentInvocationError),
 }
 
+pub(super) struct InvocationProjection {
+    pub(super) invocation: AgentInvocation,
+    pub(super) session_ended_without_turn_outcome: bool,
+}
+
 impl WorkflowAgentInvocationExecution {
-    pub(super) fn project_nonterminal(
+    pub(super) fn project_history(
         &self,
         invocation_id: String,
         created_at: String,
         expires_at: Option<String>,
         events: &[StreamEvent],
-    ) -> AgentInvocation {
+    ) -> InvocationProjection {
         let mut authorizations: Vec<AuthorizationRequiredData> = Vec::new();
         let mut input_batches = InputBatches::default();
         let mut latest_turn: Option<(String, u64)> = None;
@@ -98,12 +103,7 @@ impl WorkflowAgentInvocationExecution {
                         self.public_invocation_failure(&invocation_id, &[failure]),
                     ));
                 }
-                StreamEventBody::SessionCompleted => {
-                    session_ended = true;
-                    if settled.is_none() {
-                        settled = Some(Settlement::Completed);
-                    }
-                }
+                StreamEventBody::SessionCompleted => session_ended = true,
                 StreamEventBody::SessionFailed(data) if data.session_id == invocation_id => {
                     session_ended = true;
                     settled = Some(Settlement::Failed(self.public_invocation_failure(
@@ -117,6 +117,8 @@ impl WorkflowAgentInvocationExecution {
                 break;
             }
         }
+        let session_ended_without_turn_outcome =
+            session_ended && settled.is_none() && result.is_none();
         let state = if !session_ended && !authorizations.is_empty() {
             AgentInvocationState::AuthorizationRequired {
                 authorizations: authorizations
@@ -141,17 +143,21 @@ impl WorkflowAgentInvocationExecution {
                 Some(Settlement::Completed) => AgentInvocationState::Completed { result },
                 Some(Settlement::Cancelled) => AgentInvocationState::Cancelled,
                 Some(Settlement::Failed(error)) => AgentInvocationState::Failed { error },
+                None if session_ended => AgentInvocationState::Completed { result },
                 None => AgentInvocationState::Working {
                     poll_after_ms: INVOCATION_POLL_AFTER_MS,
                     result,
                 },
             }
         };
-        AgentInvocation {
-            invocation_id,
-            created_at,
-            expires_at,
-            state,
+        InvocationProjection {
+            invocation: AgentInvocation {
+                invocation_id,
+                created_at,
+                expires_at,
+                state,
+            },
+            session_ended_without_turn_outcome,
         }
     }
 }
