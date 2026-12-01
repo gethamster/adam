@@ -22,6 +22,9 @@ RESULT = re.compile(r'^test (?P<name>\S.*?) \.\.\. (?P<status>ok|FAILED|ignored)
 # `Running unittests src/lib.rs (/target/release/deps/adam_cli-0f1e2d3c)` or `Doc-tests adam_cli`.
 RUNNING = re.compile(r'^\s+Running .*\((?P<path>[^)]+)\)\s*$')
 DOCTESTS = re.compile(r'^\s+Doc-tests (?P<crate>\S+)')
+# Cargo names every test target that failed, including one that crashed or
+# failed to build before printing any per-test result.
+TARGET = re.compile(r'^error: (?:test failed, to rerun pass `(?P<rerun>[^`]+)`|could not compile `(?P<crate>[^`]+)` \((?P<kind>[^)]+)\))')
 STATUS = {'ok': 'passed', 'FAILED': 'failed', 'ignored': 'ignored'}
 MIN_SECONDS = 60
 
@@ -53,9 +56,14 @@ def run(command, log_path, timeout):
 
 def parse(lines):
     """Group libtest result lines by status, each named <binary>::<test>."""
-    results = {status: [] for status in STATUS.values()}
+    results = {**{status: [] for status in STATUS.values()}, 'failed_targets': []}
     binary = ''
     for line in lines:
+        found = TARGET.match(line)
+        if found:
+            target = found.group('rerun') or f"{found.group('crate')} ({found.group('kind')}) did not compile"
+            results['failed_targets'].append(target)
+            continue
         found = RUNNING.match(line)
         if found:
             binary = re.sub(r'-[0-9a-f]{8,}$', '', Path(found.group('path')).name)
@@ -127,6 +135,9 @@ def main():
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f"test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
           f"{counts['ignored']} ignored, exit {code}{', timed out' if timed_out else ''}{', skipped' if skipped else ''}")
+    print(f"{counts['failed_targets']} failed test targets")
+    for name in results['failed_targets']:
+        print(f'FAILED TARGET {name}')
     for name in results['failed']:
         print(f'FAILED {name}')
 

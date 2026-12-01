@@ -111,6 +111,10 @@ class AdamBuild:
                   .with_env_variable("CARGO_TARGET_DIR", TEST_TARGET)
                   .with_env_variable("CARGO_PROFILE_DEV_DEBUG", "0")
                   .with_env_variable("CARGO_PROFILE_TEST_DEBUG", "0")
+                  # Unoptimised futures overflow the default 2 MiB thread stack and
+                  # abort whole test binaries; release builds don't, so report the
+                  # tests themselves.
+                  .with_env_variable("RUST_MIN_STACK", "16777216")
                   .with_exec(["python3", "scripts/test-report.py", "--output", "/test-report", "--timeout", str(max(budget, 0)),
                               "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB), "--",
                               "sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, "--wait", str(TEST_LOCK_WAIT_SECONDS),
