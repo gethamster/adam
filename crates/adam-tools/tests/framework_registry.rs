@@ -54,6 +54,7 @@ fn compiles_real_framework_tools() {
             "load_skill",
             "read_file",
             "task_cancel",
+            "task_wait",
             "todo",
             "web_fetch",
             "web_search",

@@ -11,7 +11,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "sandbox.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50",
+        "revision": "adam@<version>:compiled-manifest-v51",
         "semanticRevision": "eve:default-sandbox:v1"
       },
       "logicalPath": "sandbox.rs",
@@ -29,7 +29,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/bash.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/bash.rs",
       "owner": {
@@ -46,7 +46,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/read_file.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/read_file.rs",
       "owner": {
@@ -63,7 +63,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/write_file.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/write_file.rs",
       "owner": {
@@ -80,7 +80,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/todo.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/todo.rs",
       "owner": {
@@ -97,7 +97,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/web_fetch.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/web_fetch.rs",
       "owner": {
@@ -114,7 +114,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/load_skill.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/load_skill.rs",
       "owner": {
@@ -131,7 +131,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/connection_tools.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/connection_tools.rs",
       "owner": {
@@ -148,9 +148,26 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/task_cancel.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/task_cancel.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:defaults:tools/task_wait.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/task_wait.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@<version>:compiled-manifest-v51"
+      },
+      "logicalPath": "tools/task_wait.rs",
       "owner": {
         "feature": "eve:defaults",
         "kind": "framework"
@@ -165,7 +182,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/web_search.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/web_search.rs",
       "owner": {
@@ -182,7 +199,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/agent.rs",
         "registryId": "eve:root-defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "tools/agent.rs",
       "owner": {
@@ -199,7 +216,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "channels/eve.rs",
         "registryId": "eve:root-defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "channels/eve.rs",
       "owner": {
@@ -216,7 +233,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "channels/home.rs",
         "registryId": "eve:root-defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v51"
       },
       "logicalPath": "channels/home.rs",
       "owner": {
@@ -528,6 +545,16 @@ expression: normalized
       },
       {
         "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/session/:sessionId/descendants/stream",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
         "name": "home",
         "logicalPath": "channels/home.rs",
         "method": "GET",
@@ -565,7 +592,7 @@ expression: normalized
             "kind": "programmatic",
             "moduleId": "agent.rs",
             "registryId": "eve:defaults",
-            "revision": "adam@<version>:compiled-manifest-v50"
+            "revision": "adam@<version>:compiled-manifest-v51"
           },
           "form": "direct",
           "layer": "framework-default",
@@ -717,9 +744,9 @@ expression: normalized
           "suspend": "none"
         }
       },
-      "description": "Read a file from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path or begin with $HOME/.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\".\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.",
+      "description": "Read a file from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path or begin with $HOME/.\n- PNG, JPEG, GIF, and WebP images up to 3 MiB and 8000 pixels per side, and PDFs up to 20 MiB, are shown as files.\n- By default, text reads return up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\".\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.",
       "hasExecute": true,
-      "hasModelOutputProjection": false,
+      "hasModelOutputProjection": true,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -750,6 +777,35 @@ expression: normalized
         "properties": {
           "content": {
             "type": "string"
+          },
+          "file": {
+            "type": "object",
+            "properties": {
+              "mediaType": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "pages": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "mediaType",
+              "size"
+            ],
+            "additionalProperties": false
           },
           "nextOffset": {
             "type": "integer",
@@ -1199,6 +1255,41 @@ expression: normalized
       "behavior": {
         "availability": [],
         "handling": {
+          "action": "task-wait",
+          "kind": "dispatch"
+        },
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Wait silently for the first task result, a new message, or the timeout. Use this sparingly when you want to withhold a reply until a result arrives; otherwise reply now. Tasks continue running and their results arrive automatically without waiting or checking. Waiting never stops a task.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timeoutSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional seconds to wait. Defaults to 1800 seconds (30 minutes); specify a larger value to wait longer. Do not use short waits to poll: task results arrive automatically."
+          }
+        },
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/task_wait.rs",
+      "name": "task_wait",
+      "outputSchema": {
+        "type": "string"
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/task_wait.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "handling": {
           "kind": "provider-tool",
           "provider": "exa"
         }
@@ -1408,7 +1499,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "sandbox.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50",
+              "revision": "adam@<version>:compiled-manifest-v51",
               "semanticRevision": "eve:default-sandbox:v1"
             },
             "logicalPath": "sandbox.rs",
@@ -1426,7 +1517,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/bash.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/bash.rs",
             "owner": {
@@ -1443,7 +1534,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/read_file.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/read_file.rs",
             "owner": {
@@ -1460,7 +1551,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/write_file.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/write_file.rs",
             "owner": {
@@ -1477,7 +1568,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/todo.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/todo.rs",
             "owner": {
@@ -1494,7 +1585,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/web_fetch.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/web_fetch.rs",
             "owner": {
@@ -1511,7 +1602,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/load_skill.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/load_skill.rs",
             "owner": {
@@ -1528,7 +1619,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/connection_tools.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/connection_tools.rs",
             "owner": {
@@ -1545,9 +1636,26 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/task_cancel.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/task_cancel.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": false
+            }
+          },
+          "eve:defaults:tools/task_wait.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/task_wait.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@<version>:compiled-manifest-v51"
+            },
+            "logicalPath": "tools/task_wait.rs",
             "owner": {
               "feature": "eve:defaults",
               "kind": "framework"
@@ -1562,7 +1670,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/web_search.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v51"
             },
             "logicalPath": "tools/web_search.rs",
             "owner": {
@@ -1610,7 +1718,7 @@ expression: normalized
                   "kind": "programmatic",
                   "moduleId": "agent.rs",
                   "registryId": "eve:defaults",
-                  "revision": "adam@<version>:compiled-manifest-v50"
+                  "revision": "adam@<version>:compiled-manifest-v51"
                 },
                 "form": "direct",
                 "layer": "framework-default",
@@ -1724,9 +1832,9 @@ expression: normalized
                 "suspend": "none"
               }
             },
-            "description": "Read a file from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path or begin with $HOME/.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\".\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.",
+            "description": "Read a file from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path or begin with $HOME/.\n- PNG, JPEG, GIF, and WebP images up to 3 MiB and 8000 pixels per side, and PDFs up to 20 MiB, are shown as files.\n- By default, text reads return up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\".\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.",
             "hasExecute": true,
-            "hasModelOutputProjection": false,
+            "hasModelOutputProjection": true,
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -1757,6 +1865,35 @@ expression: normalized
               "properties": {
                 "content": {
                   "type": "string"
+                },
+                "file": {
+                  "type": "object",
+                  "properties": {
+                    "mediaType": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "pages": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "mediaType",
+                    "size"
+                  ],
+                  "additionalProperties": false
                 },
                 "nextOffset": {
                   "type": "integer",
@@ -2200,6 +2337,41 @@ expression: normalized
             },
             "requiresApproval": false,
             "sourceId": "eve:defaults:tools/task_cancel.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [],
+              "handling": {
+                "action": "task-wait",
+                "kind": "dispatch"
+              },
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Wait silently for the first task result, a new message, or the timeout. Use this sparingly when you want to withhold a reply until a result arrives; otherwise reply now. Tasks continue running and their results arrive automatically without waiting or checking. Waiting never stops a task.",
+            "hasExecute": false,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Optional seconds to wait. Defaults to 1800 seconds (30 minutes); specify a larger value to wait longer. Do not use short waits to poll: task results arrive automatically."
+                }
+              },
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/task_wait.rs",
+            "name": "task_wait",
+            "outputSchema": {
+              "type": "string"
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/task_wait.rs",
             "sourceKind": "module"
           },
           {
