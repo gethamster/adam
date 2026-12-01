@@ -30,6 +30,12 @@ ignored test names with counts) and `adam-test-report.log` beside the archive.
 The report lists failed test targets as well as failed tests, since a target
 can fail without naming a test. Tests run with a 16 MiB minimum thread stack:
 unoptimised futures otherwise overflow tokio's default and abort whole binaries.
+The shell sandbox's own tests and the two runtime tests that use it (`bounded_grep`,
+`sandbox_workspace_folders_scenario`) need an unprivileged user namespace, which the
+default container refuses. They re-run after the workspace run in a separate step with
+root capabilities, the only privileged step, and `scripts/test-report-merge.py` puts
+their results in place of the unprivileged ones (`adam-test-report-main` and
+`adam-test-report-shell` are published too).
 The test binaries build without debug info in their own persistent cache, under
 the same guard; the run is skipped when the disk's free space plus what that
 cache holds is under 60 GiB, or when another build holds the cache lock for 10 minutes. Failures, compile errors, a timeout and a skip are recorded

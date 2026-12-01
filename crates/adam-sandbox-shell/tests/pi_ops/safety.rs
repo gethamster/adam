@@ -112,6 +112,15 @@ async fn partial_grep_keeps_useful_matches_and_separately_caps_diagnostics() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         denied.push(path);
     }
+    // Root (as in a build container) reads mode-000 files, so the fixture cannot produce
+    // permission diagnostics there; the contract is checked where permissions apply.
+    if std::fs::read(&denied[0]).is_ok() {
+        for path in denied {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        eprintln!("skipped: file permissions are not enforced for this user");
+        return;
+    }
     let result = fixture
         .ops()
         .await
