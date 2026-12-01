@@ -27,6 +27,9 @@ run there. After the binary is built, `scripts/test-report.py` runs the workspac
 tests for up to 40 minutes (less when a slow binary build leaves less of the
 worker's time limit, skipped under a minute) and publishes `adam-test-report.json` (pass, fail and
 ignored test names with counts) and `adam-test-report.log` beside the archive.
+The report lists failed test targets as well as failed tests, since a target
+can fail without naming a test. Tests run with a 16 MiB minimum thread stack:
+unoptimised futures otherwise overflow tokio's default and abort whole binaries.
 The test binaries build without debug info in their own persistent cache, under
 the same guard; the run is skipped when the disk's free space plus what that
 cache holds is under 60 GiB, or when another build holds the cache lock for 10 minutes. Failures, compile errors, a timeout and a skip are recorded
