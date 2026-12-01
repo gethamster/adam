@@ -7,6 +7,11 @@ from dagger import DefaultPath, dag, function, object_type
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
 UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
 TARGETS = {"linux/amd64": "x86_64-unknown-linux-gnu", "linux/arm64": "aarch64-unknown-linux-gnu"}
+# The linux/amd64 build also runs the workspace tests as a report, not a gate:
+# its project requires no checks, so Releases never calls `test` there. The
+# report is published beside the archive and the build always continues.
+WORKSPACE_TESTS = ["cargo", "test", "--workspace", "--locked", "--release", "--no-fail-fast"]
+WORKSPACE_TEST_SECONDS = 1500
 
 
 @object_type
@@ -61,4 +66,9 @@ class AdamBuild:
         await (dag.container(platform=dagger.Platform(platform)).from_(UBUNTU)
                .with_file("/usr/local/bin/adam", compiled.file("/retained/adam"))
                .with_exec(["adam", "--version"]).sync())
-        return compiled.with_exec(["python3", "scripts/package-release.py", "--binary", "/retained/adam", "--target", TARGETS[platform], "--output", "/output"]).directory("/output")
+        output = compiled.with_exec(["python3", "scripts/package-release.py", "--binary", "/retained/adam", "--target", TARGETS[platform], "--output", "/output"]).directory("/output")
+        if platform != "linux/amd64":
+            return output
+        report = compiled.with_exec(["python3", "scripts/test-report.py", "--output", "/test-report",
+                                     "--timeout", str(WORKSPACE_TEST_SECONDS), "--", *WORKSPACE_TESTS]).directory("/test-report")
+        return output.with_directory(".", report)

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Run a test command as a report, never as a gate.
+
+Streams and saves the command's output, records each libtest result line
+under its test binary, and writes the summary as JSON. Test failures, compile
+errors and timeouts are recorded in the report and this script still exits 0,
+so the caller's build continues. Only a failure to write the report is an error.
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+RESULT = re.compile(r'^test (?P<name>\S.*?) \.\.\. (?P<status>ok|FAILED|ignored)\b')
+# `Running unittests src/lib.rs (/target/release/deps/adam_cli-0f1e2d3c)` or `Doc-tests adam_cli`.
+RUNNING = re.compile(r'^\s+Running .*\((?P<path>[^)]+)\)\s*$')
+DOCTESTS = re.compile(r'^\s+Doc-tests (?P<crate>\S+)')
+STATUS = {'ok': 'passed', 'FAILED': 'failed', 'ignored': 'ignored'}
+
+
+def run(command, log_path, timeout):
+    """Stream combined output to stdout and the log; return lines, exit code and whether it timed out."""
+    lines = []
+    expired = threading.Event()
+    with log_path.open('w', encoding='utf-8') as log:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, errors='replace', start_new_session=True)
+
+        def stop():
+            expired.set()
+            os.killpg(process.pid, signal.SIGKILL)
+
+        timer = threading.Timer(timeout, stop)
+        timer.start()
+        try:
+            for line in process.stdout:
+                sys.stdout.write(line)
+                log.write(line)
+                lines.append(line.rstrip('\n'))
+            code = process.wait()
+        finally:
+            timer.cancel()
+    return lines, code, expired.is_set()
+
+
+def parse(lines):
+    """Group libtest result lines by status, each named <binary>::<test>."""
+    results = {status: [] for status in STATUS.values()}
+    binary = ''
+    for line in lines:
+        found = RUNNING.match(line)
+        if found:
+            binary = re.sub(r'-[0-9a-f]{8,}$', '', Path(found.group('path')).name)
+            continue
+        found = DOCTESTS.match(line)
+        if found:
+            binary = found.group('crate') + '(doc)'
+            continue
+        found = RESULT.match(line)
+        if found:
+            name = found.group('name')
+            results[STATUS[found.group('status')]].append(f'{binary}::{name}' if binary else name)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True, help='directory for the report files')
+    parser.add_argument('--name', default='adam-test-report', help='report file stem')
+    parser.add_argument('--timeout', type=int, default=1800, help='seconds before the run is stopped')
+    parser.add_argument('command', nargs=argparse.REMAINDER, help='-- then the test command')
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    if not command or args.timeout <= 0:
+        parser.error('give a positive --timeout and a test command after --')
+    args.output.mkdir(parents=True, exist_ok=True)
+    log_path = args.output / (args.name + '.log')
+    started = time.monotonic()
+    try:
+        lines, code, timed_out = run(command, log_path, args.timeout)
+    except OSError as error:
+        lines, code, timed_out = [f'could not start the test command: {error}'], None, False
+        log_path.write_text(lines[0] + '\n', encoding='utf-8')
+    results = parse(lines)
+    counts = {status: len(names) for status, names in results.items()}
+    report = {'command': command, 'exit_code': code, 'timed_out': timed_out,
+              'duration_seconds': round(time.monotonic() - started, 1), 'counts': counts, **results}
+    (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    print(f"test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
+          f"{counts['ignored']} ignored, exit {code}{', timed out' if timed_out else ''}")
+    for name in results['failed']:
+        print(f'FAILED {name}')
+
+
+if __name__ == '__main__':
+    main()
