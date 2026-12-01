@@ -202,6 +202,38 @@ async fn snapshot_during_write() {
 }
 
 #[tokio::test]
+async fn snapshot_rejects_invalid_open_tail() {
+    for (store, _dir) in stores().await {
+        let id = "invalid-tail";
+        seed_history(&store, id, &records()).await;
+        store
+            .create_event(
+                Some(id),
+                adam_workflow::CreateEvent::new(None, adam_workflow::EventData::RunStarted {}),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let stream = adam_workflow::stream_name(None);
+        store
+            .stream_write(id, &stream, vec![Bytes::from_static(b"{bad}")])
+            .await
+            .unwrap();
+        let metadata = store.get_run_metadata(id).await.unwrap();
+        assert_eq!(metadata.status, adam_workflow::RunStatus::Running);
+        assert!(!store.stream_info(id, &stream).await.unwrap().done);
+
+        let error = runtime(store)
+            .get_current_history_snapshot(id, None)
+            .await
+            .err()
+            .expect("invalid JSON must fail the snapshot");
+        let error = error.downcast_ref::<serde_json::Error>().unwrap();
+        assert!(error.is_syntax());
+    }
+}
+
+#[tokio::test]
 async fn snapshot_after_stream_close() {
     for (store, _dir) in stores().await {
         let id = "closed-stream";

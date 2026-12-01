@@ -164,8 +164,11 @@ async fn decode_captured_records(
     }
     match decoder.finish() {
         Some(Ok(record)) => observe(record),
-        Some(Err(error)) if matches!(tail_policy, TailPolicy::Strict) => Err(error.into()),
-        _ => Ok(()),
+        Some(Err(error)) if matches!(tail_policy, TailPolicy::ValidOnly) && error.is_eof() => {
+            Ok(())
+        }
+        Some(Err(error)) => Err(error.into()),
+        None => Ok(()),
     }
 }
 
