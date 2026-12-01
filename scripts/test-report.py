@@ -88,8 +88,8 @@ def skip_reason(args):
 
 
 def clean(args):
-    """Empty the test target when the run left the disk low, so the build can still export."""
-    if not args.target_dir or free_gb(args.target_dir) >= args.keep_free_gb:
+    """Empty the test target after the run, so it holds no disk while the build exports."""
+    if not args.target_dir or not args.target_dir.is_dir():
         return False
     for entry in args.target_dir.iterdir():
         if entry.is_dir() and not entry.is_symlink():
@@ -104,9 +104,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='directory for the report files')
     parser.add_argument('--name', default='adam-test-report', help='report file stem')
     parser.add_argument('--timeout', type=int, default=1800, help='seconds before the run is stopped')
-    parser.add_argument('--target-dir', type=Path, help='cargo target directory the run writes')
+    parser.add_argument('--target-dir', type=Path, help='cargo target directory the run writes, emptied afterwards')
     parser.add_argument('--min-free-gb', type=float, default=0, help='skip unless the target disk has this much free')
-    parser.add_argument('--keep-free-gb', type=float, default=0, help='empty the target afterwards if less is free')
     parser.add_argument('command', nargs=argparse.REMAINDER, help='-- then the test command')
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
