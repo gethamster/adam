@@ -22,6 +22,7 @@ RESULT = re.compile(r'^test (?P<name>\S.*?) \.\.\. (?P<status>ok|FAILED|ignored)
 RUNNING = re.compile(r'^\s+Running .*\((?P<path>[^)]+)\)\s*$')
 DOCTESTS = re.compile(r'^\s+Doc-tests (?P<crate>\S+)')
 STATUS = {'ok': 'passed', 'FAILED': 'failed', 'ignored': 'ignored'}
+MIN_SECONDS = 60
 
 
 def run(command, log_path, timeout):
@@ -77,23 +78,29 @@ def main():
     parser.add_argument('command', nargs=argparse.REMAINDER, help='-- then the test command')
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
-    if not command or args.timeout <= 0:
-        parser.error('give a positive --timeout and a test command after --')
+    if not command or args.timeout < 0:
+        parser.error('give a --timeout of 0 or more seconds and a test command after --')
     args.output.mkdir(parents=True, exist_ok=True)
     log_path = args.output / (args.name + '.log')
     started = time.monotonic()
-    try:
-        lines, code, timed_out = run(command, log_path, args.timeout)
-    except OSError as error:
-        lines, code, timed_out = [f'could not start the test command: {error}'], None, False
+    skipped = args.timeout < MIN_SECONDS
+    if skipped:
+        lines, code, timed_out = [f'skipped: {args.timeout} s left is under {MIN_SECONDS} s'], None, False
         log_path.write_text(lines[0] + '\n', encoding='utf-8')
+    else:
+        try:
+            lines, code, timed_out = run(command, log_path, args.timeout)
+        except OSError as error:
+            lines, code, timed_out = [f'could not start the test command: {error}'], None, False
+            log_path.write_text(lines[0] + '\n', encoding='utf-8')
     results = parse(lines)
     counts = {status: len(names) for status, names in results.items()}
-    report = {'command': command, 'exit_code': code, 'timed_out': timed_out,
+    report = {'command': command, 'skipped': skipped, 'timeout_seconds': args.timeout,
+              'exit_code': code, 'timed_out': timed_out,
               'duration_seconds': round(time.monotonic() - started, 1), 'counts': counts, **results}
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f"test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
-          f"{counts['ignored']} ignored, exit {code}{', timed out' if timed_out else ''}")
+          f"{counts['ignored']} ignored, exit {code}{', timed out' if timed_out else ''}{', skipped' if skipped else ''}")
     for name in results['failed']:
         print(f'FAILED {name}')
 

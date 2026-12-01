@@ -8,10 +8,12 @@ running the C compiler under emulation while preserving the target ABI and check
 The tests and binary build share their target cache. System assembly consumes the
 retained release archive and does not compile Adam again.
 
-The Linux AMD64 build also runs `cargo test --workspace` as a report, not a gate.
+The Linux AMD64 build also runs the `cargo xtask ci test` group (extension
+fixtures, then `cargo test --workspace` in the dev profile) as a report, not a gate.
 Its Releases project requires no checks, so the recipe's `test` check does not
 run there. After the binary is built, `scripts/test-report.py` runs the workspace
-tests with a time limit and publishes `adam-test-report.json` (pass, fail and
+tests for up to 40 minutes (less when a slow binary build leaves less of the
+worker's time limit, skipped under a minute) and publishes `adam-test-report.json` (pass, fail and
 ignored test names with counts) and `adam-test-report.log` beside the archive.
 Failures, compile errors and a timeout are recorded in the report; the build
 still publishes. Making `test` a required check is a Releases configuration change.
