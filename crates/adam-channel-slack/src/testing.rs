@@ -170,6 +170,29 @@ impl Runtime for FakeRuntime {
         })
     }
 
+    /// Proactive sends to a known thread are receipt-bound deliveries to the pinned session;
+    /// record them with the continuation dispatches so tests see every send the same way.
+    async fn dispatch_delivery_session(
+        &self,
+        session_id: &str,
+        command: adam_channel::delivery::DeliveryCommand,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        if let adam_channel::delivery::DeliveryCommand::Send(send)
+        | adam_channel::delivery::DeliveryCommand::Respond(send) = &command
+        {
+            self.dispatch_calls
+                .lock()
+                .push((session_id.to_string(), SessionCommand::Send(send.clone())));
+        }
+        Ok(adam_channel::delivery::AcceptedCommand {
+            receipt: adam_protocol::DeliveryReceipt {
+                session_id: session_id.to_string(),
+                delivery_id: "fixture-delivery".into(),
+            },
+            acknowledgement: None,
+        })
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         self.create_calls.lock().push(input);
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);

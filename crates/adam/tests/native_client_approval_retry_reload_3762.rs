@@ -280,7 +280,11 @@ impl Fixture {
         let app = configure(app, observed.clone());
         let mut channels = routes(enforce_ownership);
         let runtime = TestRuntime::start(app).await;
-        if let Some(adapter) = adapter {
+        if adapter.is_some() {
+            // Resolution rewrites a custom adapter's kind to the registry key `channel:<name>`
+            // and runs its behavior inside the extension config scope, so neither the declared
+            // kind nor the behavior pointer survives. The authored channel is the one whose
+            // adapter is custom (non-HTTP).
             channels = runtime
                 .bundle()
                 .await
@@ -290,7 +294,7 @@ impl Fixture {
                     channel
                         .adapter
                         .as_ref()
-                        .is_some_and(|resolved| Arc::ptr_eq(&resolved.behavior, &adapter.behavior))
+                        .is_some_and(|resolved| resolved.kind.starts_with("channel:"))
                 })
                 .collect();
             assert!(
