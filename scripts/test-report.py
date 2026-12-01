@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -70,11 +71,42 @@ def parse(lines):
     return results
 
 
+def free_gb(path):
+    return shutil.disk_usage(path).free / 1024**3
+
+
+def skip_reason(args):
+    """Why the run should not start, or None."""
+    if args.timeout < MIN_SECONDS:
+        return f'{args.timeout} s left is under {MIN_SECONDS} s'
+    if args.target_dir and args.min_free_gb:
+        args.target_dir.mkdir(parents=True, exist_ok=True)
+        free = free_gb(args.target_dir)
+        if free < args.min_free_gb:
+            return f'{free:.1f} GiB free is under the {args.min_free_gb} GiB the run needs'
+    return None
+
+
+def clean(args):
+    """Empty the test target when the run left the disk low, so the build can still export."""
+    if not args.target_dir or free_gb(args.target_dir) >= args.keep_free_gb:
+        return False
+    for entry in args.target_dir.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='directory for the report files')
     parser.add_argument('--name', default='adam-test-report', help='report file stem')
     parser.add_argument('--timeout', type=int, default=1800, help='seconds before the run is stopped')
+    parser.add_argument('--target-dir', type=Path, help='cargo target directory the run writes')
+    parser.add_argument('--min-free-gb', type=float, default=0, help='skip unless the target disk has this much free')
+    parser.add_argument('--keep-free-gb', type=float, default=0, help='empty the target afterwards if less is free')
     parser.add_argument('command', nargs=argparse.REMAINDER, help='-- then the test command')
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
@@ -83,9 +115,10 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     log_path = args.output / (args.name + '.log')
     started = time.monotonic()
-    skipped = args.timeout < MIN_SECONDS
+    reason = skip_reason(args)
+    skipped = reason is not None
     if skipped:
-        lines, code, timed_out = [f'skipped: {args.timeout} s left is under {MIN_SECONDS} s'], None, False
+        lines, code, timed_out = [f'skipped: {reason}'], None, False
         log_path.write_text(lines[0] + '\n', encoding='utf-8')
     else:
         try:
@@ -93,9 +126,13 @@ def main():
         except OSError as error:
             lines, code, timed_out = [f'could not start the test command: {error}'], None, False
             log_path.write_text(lines[0] + '\n', encoding='utf-8')
+    try:
+        cleaned = clean(args)
+    except OSError:
+        cleaned = False
     results = parse(lines)
     counts = {status: len(names) for status, names in results.items()}
-    report = {'command': command, 'skipped': skipped, 'timeout_seconds': args.timeout,
+    report = {'command': command, 'skipped': reason, 'timeout_seconds': args.timeout, 'target_cleaned': cleaned,
               'exit_code': code, 'timed_out': timed_out,
               'duration_seconds': round(time.monotonic() - started, 1), 'counts': counts, **results}
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
