@@ -45,7 +45,7 @@ pub struct DynamicToolMetadataBase {
 pub struct CurrentDynamicToolMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback_scope: Option<crate::durable_callbacks::DynamicToolCallbackScope>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_callback_restore: bool,
     /// Exact private evaluation needed to rebuild this selection after a process exits.
     #[serde(default, skip_serializing_if = "Option::is_none")]

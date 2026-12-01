@@ -249,8 +249,10 @@ async fn uses_authored_eve_channel_auth_for_public_hostname_info_requests() {
     adam::channels::set_development_mode(false);
 
     // eve's `issue389Auth`: a request carrying `x-eve-info-token: issue-389` authenticates.
-    let issue_389_auth = || {
-        AuthFn::new(|request: adam_channel::http::ChannelRequest| async move {
+    // It admits a `user` principal, and agent info is served only to operator credentials
+    // unless the authenticator grants it (`allow_agent_info`, see `docs/channels/eve.md`).
+    let issue_389_auth = |allow_info: bool| {
+        let auth = AuthFn::new(|request: adam_channel::http::ChannelRequest| async move {
             if request.header("x-eve-info-token") != Some("issue-389") {
                 return Ok(None);
             }
@@ -263,17 +265,27 @@ async fn uses_authored_eve_channel_auth_for_public_hostname_info_requests() {
                 }))
                 .unwrap(),
             ))
-        })
+        });
+        if allow_info {
+            auth.allow_agent_info(true)
+        } else {
+            auth
+        }
     };
-    let authored = move || {
+    let authored = move |allow_info: bool| {
         compile(vec![ProgrammaticAgentModule::default_export(
             "channels/eve.ts",
-            move || Ok(eve_channel(EveChannelInput::new(vec![issue_389_auth()])).into_export()),
+            move || {
+                Ok(
+                    eve_channel(EveChannelInput::new(vec![issue_389_auth(allow_info)]))
+                        .into_export(),
+                )
+            },
         )])
     };
 
     let (rejected, _, _) = request_agent_info(
-        authored(),
+        authored(true),
         HostMode::Production,
         "weather-agent.vercel.app",
         &[],
@@ -281,8 +293,18 @@ async fn uses_authored_eve_channel_auth_for_public_hostname_info_requests() {
     .await;
     assert_eq!(rejected, StatusCode::UNAUTHORIZED);
 
+    let (forbidden, _, body) = request_agent_info(
+        authored(false),
+        HostMode::Production,
+        "weather-agent.vercel.app",
+        &[("x-eve-info-token", "issue-389")],
+    )
+    .await;
+    assert_eq!(forbidden, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("info_forbidden"), "{body}");
+
     let (accepted, _, body) = request_agent_info(
-        authored(),
+        authored(true),
         HostMode::Production,
         "weather-agent.vercel.app",
         &[("x-eve-info-token", "issue-389")],
