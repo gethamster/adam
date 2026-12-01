@@ -56,7 +56,7 @@ def run(command, log_path, timeout):
 
 def parse(lines):
     """Group libtest result lines by status, each named <binary>::<test>."""
-    results = {**{status: [] for status in STATUS.values()}, 'failed_targets': []}
+    results = {**{status: [] for status in STATUS.values()}, 'failed_targets': [], 'binaries': []}
     binary = ''
     for line in lines:
         found = TARGET.match(line)
@@ -67,6 +67,7 @@ def parse(lines):
         found = RUNNING.match(line)
         if found:
             binary = re.sub(r'-[0-9a-f]{8,}$', '', Path(found.group('path')).name)
+            results['binaries'].append(binary)
             continue
         found = DOCTESTS.match(line)
         if found:
@@ -128,7 +129,7 @@ def main():
             lines, code, timed_out = [f'could not start the test command: {error}'], None, False
             log_path.write_text(lines[0] + '\n', encoding='utf-8')
     results = parse(lines)
-    counts = {status: len(names) for status, names in results.items()}
+    counts = {status: len(names) for status, names in results.items() if status != 'binaries'}
     report = {'command': command, 'skipped': reason, 'timeout_seconds': args.timeout,
               'exit_code': code, 'timed_out': timed_out,
               'duration_seconds': round(time.monotonic() - started, 1), 'counts': counts, **results}

@@ -23,6 +23,13 @@ RELEASE_TARGET_GIB = "40"
 # dev-profile suite. Release-profile test binaries each take a thin-LTO link
 # and did not finish compiling within the budget.
 WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-extensions && cargo test --workspace --locked --no-fail-fast"]
+# The shell sandbox confines its worker in a new user namespace, which the default
+# container refuses ("creating shell worker user namespace: Operation not permitted").
+# Only these targets need it: they re-run after the workspace run in their own step with
+# root capabilities, and their results replace the unprivileged ones in the report.
+SHELL_TESTS = ["sh", "-c", "cargo test --locked --no-fail-fast -p adam-sandbox-shell; "
+               "cargo test --locked --no-fail-fast -p adam-runtime --test bounded_grep --test sandbox_workspace_folders_scenario"]
+SHELL_TEST_SECONDS = 600
 # The Releases worker stops the whole build call at 3540 s. The tests get what
 # the binary build left of TEST_DEADLINE_SECONDS (counted from this function's
 # start, leaving room for engine start-up, export and a margin), at most
@@ -89,6 +96,12 @@ class AdamBuild:
                 "--bound", "/target", RELEASE_TARGET_GIB, *checks, "--", *command]
 
     @function
+    def test_report(self, name: str, seconds: int, tests: list[str]) -> list[str]:
+        return ["python3", "scripts/test-report.py", "--output", "/test-report", "--name", name,
+                "--timeout", str(max(seconds, 0)), "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB), "--",
+                "sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, "--wait", str(TEST_LOCK_WAIT_SECONDS),
+                *CACHE_BOUNDS, "--bound", TEST_TARGET, TEST_TARGET_GIB, "--", *tests]
+
     async def test(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
         return await self.container(platform, source, variables).with_exec(self.guarded(["cargo", "test", "--locked", "--release", "-p", "adam-cli", "--lib"])).stdout()
 
@@ -115,9 +128,10 @@ class AdamBuild:
                   # abort whole test binaries; release builds don't, so report the
                   # tests themselves.
                   .with_env_variable("RUST_MIN_STACK", "16777216")
-                  .with_exec(["python3", "scripts/test-report.py", "--output", "/test-report", "--timeout", str(max(budget, 0)),
-                              "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB), "--",
-                              "sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, "--wait", str(TEST_LOCK_WAIT_SECONDS),
-                              *CACHE_BOUNDS, "--bound", TEST_TARGET, TEST_TARGET_GIB, "--", *WORKSPACE_TESTS])
+                  .with_exec(self.test_report("adam-test-report-main", budget - SHELL_TEST_SECONDS, WORKSPACE_TESTS))
+                  .with_exec(self.test_report("adam-test-report-shell", min(SHELL_TEST_SECONDS, budget), SHELL_TESTS),
+                             insecure_root_capabilities=True)
+                  .with_exec(["python3", "scripts/test-report-merge.py", "--output", "/test-report",
+                              "/test-report/adam-test-report-main.json", "/test-report/adam-test-report-shell.json"])
                   .directory("/test-report"))
         return output.with_directory(".", report)
