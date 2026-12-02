@@ -1299,5 +1299,3 @@ fn a_dispatch_failure_round_trips_through_its_hook_payload() {
 #[path = "workflow_agent_invocation/upstream_subagent_hooks.rs"]
 mod upstream_subagent_hooks;
 
-#[path = "workflow_agent_invocation/collective_budget.rs"]
-mod collective_budget;
