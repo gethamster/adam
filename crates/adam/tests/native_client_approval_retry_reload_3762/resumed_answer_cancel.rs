@@ -195,13 +195,14 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
             .expect("actual accepted answer delivery ID");
         let mut stream = answer.events();
         let mut seen = Vec::new();
-        stage("resumed_turn_started", async {
+        // An approval wait stays inside its owning turn: the answer resumes that turn.
+        stage("approval_resolved", async {
             while let Some(event) = stream.next().await {
                 let event = event.unwrap();
                 let event = serde_json::to_value(event).unwrap();
-                let started = event["type"] == "turn.started";
+                let resolved = event["type"] == "input.resolved";
                 seen.push(event);
-                if started {
+                if resolved {
                     break;
                 }
             }
@@ -222,20 +223,11 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
                 .unwrap()
                 .contains(&json!(delivery))
         );
-        let resumed_starts = matching(&seen, "turn.started");
-        assert_eq!(
-            resumed_starts.len(),
-            1,
-            "native Conversation opens the real execution turn after resolving the old approval"
+        assert!(
+            matching(&seen, "turn.started").is_empty(),
+            "the approved call runs in the turn that held its approval"
         );
-        let resumed_turn = resumed_starts[0]["data"]["turnId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_ne!(
-            resumed_turn, original_turn,
-            "historical resolution must not identify the new execution turn"
-        );
+        let resumed_turn = original_turn.clone();
         stage("tool_entered", gate.entered.notified()).await;
         assert_eq!(gate.active.load(Ordering::SeqCst), 1);
         assert_eq!(
@@ -266,7 +258,7 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
         assert!(gate.saw_cancel.load(Ordering::SeqCst));
         assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
-        assert_eq!(matching(&ended, "turn.started").len(), 2);
+        assert_eq!(matching(&ended, "turn.started").len(), 1);
         let cancelled = matching(&ended, "turn.cancelled");
         assert_eq!(cancelled.len(), 1);
         assert_eq!(cancelled[0]["data"]["turnId"], resumed_turn);
@@ -313,7 +305,7 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         assert_eq!(followup_seen.load(Ordering::SeqCst), 1);
         assert_eq!(drained_results.load(Ordering::SeqCst), 1);
         let final_history = fixture.history(&session_id).await;
-        assert_eq!(matching(&final_history, "turn.started").len(), 3);
+        assert_eq!(matching(&final_history, "turn.started").len(), 2);
         let received = matching(&final_history, "message.received");
         let followup_received = received
             .into_iter()
@@ -331,7 +323,7 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
             "one accepted ordinary follow-up publishes one received event"
         );
         let followup_turn = followup_received[0]["data"]["turnId"].as_str().unwrap();
-        assert_eq!(followup_turn, "turn_2");
+        assert_eq!(followup_turn, "turn_1");
         let drain = final_history
             .iter()
             .position(|event| {
