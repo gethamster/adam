@@ -251,7 +251,7 @@ impl WorkflowAgentInvocationExecution {
         invocation_id: &str,
     ) -> Result<Option<AgentInvocation>, BoxError> {
         let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
-            return Ok(None);
+            return self.read_purged(auth, invocation_id).await;
         };
 
         if run.status == InvocationRunStatus::Cancelled {
@@ -408,6 +408,49 @@ impl WorkflowAgentInvocationExecution {
             };
         }
         self.read(auth, invocation_id).await
+    }
+
+    /// How a run purged at its terminal commit (explicit zero retention) ended, from the
+    /// payload-free tombstone the store keeps: status, timestamps and ownership only. The
+    /// result, error detail and history were deleted, so a completed run has no result and a
+    /// failed one reports a generic error with its run ID. `None` for a run that never existed,
+    /// whose tombstone is gone, that is still live, or that another principal owns.
+    async fn read_purged(
+        &self,
+        auth: Option<&SessionAuthContext>,
+        invocation_id: &str,
+    ) -> Result<Option<AgentInvocation>, BoxError> {
+        let run = match self.runs.metadata(invocation_id).await {
+            Ok(run) => run,
+            Err(InvocationRunError::NotFound(_) | InvocationRunError::Expired(_)) => {
+                return Ok(None);
+            }
+            Err(InvocationRunError::Other(error)) => return Err(error),
+        };
+        let owner = run.attributes.get(INVOCATION_OWNER_ATTRIBUTE);
+        if run.expired_at.is_none()
+            || owner.map(String::as_str) != Some(invocation_owner_key(auth).as_str())
+        {
+            return Ok(None);
+        }
+        let state = match run.status {
+            InvocationRunStatus::Completed => AgentInvocationState::Completed { result: None },
+            InvocationRunStatus::Cancelled => AgentInvocationState::Cancelled,
+            InvocationRunStatus::Failed => AgentInvocationState::Failed {
+                error: AgentInvocationError {
+                    code: -32603,
+                    message: "Invocation failed.".to_string(),
+                    data: Some(serde_json::json!({ "runId": run.run_id })),
+                },
+            },
+            InvocationRunStatus::Pending | InvocationRunStatus::Running => return Ok(None),
+        };
+        Ok(Some(AgentInvocation {
+            invocation_id: run.run_id.clone(),
+            created_at: iso(&run.created_at),
+            expires_at: run.expired_at.as_ref().map(iso),
+            state,
+        }))
     }
 
     async fn read_invocation_run(
