@@ -290,18 +290,33 @@ async fn upstream_task_delivery_ids_real_turn_uses_first_list_id_or_legacy_but_n
         delivery(Some(&["unknown:ready:completed", "B:ready:completed"])),
         empty_batch_json,
     ];
+    let cases_len = cases.len();
     for (index, mut payload) in cases.into_iter().enumerate() {
-        payload["payloads"] = json!([{ "message": "Background task A is completed." }]);
+        // The queue-coalesced batch keeps its own payloads: its private original-delivery
+        // attribution names them, and replacing them would make that attribution invalid.
+        if index + 1 < cases_len {
+            payload["payloads"] = json!([{ "message": "Background task A is completed." }]);
+        }
+        // A native Session's id is its workflow run's id.
+        let run_id = format!("choice-{index}");
+        let mut serialized_context = context.clone();
+        serialized_context.insert(
+            adam_context::keys::SESSION_ID_KEY.name().to_string(),
+            json!(run_id),
+        );
         let input = TurnStepInput {
             abort: None,
             steering: None,
             input: Some(TurnStepPayload::delivery(
                 serde_json::from_value(payload).unwrap(),
             )),
-            serialized_context: context.clone(),
-            session_state: create_durable_session_state(&indexed_session(false, &["A", "B"])),
+            serialized_context,
+            session_state: create_durable_session_state(&HarnessSession {
+                session_id: run_id.clone(),
+                ..indexed_session(false, &["A", "B"])
+            }),
         };
-        let (_engine, result) = support::run_ctx(&format!("choice-{index}"), move |ctx| {
+        let (_engine, result) = support::run_ctx(&run_id, move |ctx| {
             let input = input.clone();
             async move {
                 let turn_ctx = ctx.clone();
