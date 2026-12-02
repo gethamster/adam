@@ -750,12 +750,14 @@ async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_p
                     .into_iter()
                     .collect::<Result<_, _>>()
                     .unwrap();
+                // The turn stays held on B, so A's response ends at its own resolution
+                // rather than at a new session boundary.
                 assert!(
                     matches!(
                         answered.last().map(|event| &event.body),
-                        Some(adam_protocol::StreamEventBody::SessionWaiting(_))
+                        Some(adam_protocol::StreamEventBody::InputResolved(_))
                     ),
-                    "A's actual client response ends at its rest point before B is answered"
+                    "A's actual client response ends at its own resolution before B is answered"
                 );
                 let resolutions = answered
                     .iter()

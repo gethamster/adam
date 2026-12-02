@@ -1200,114 +1200,16 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
             ))
             .await
             .unwrap();
-            let settled = result(&accepted).await;
-            assert_eq!(settled.outcome, DeliveryOutcome::AwaitingInput);
-            assert_eq!(settled.status, RequestStatus::AwaitingInput);
-            assert!(!settled.session_ended);
-            assert_eq!(settled.delivery_id, accepted.delivery_id());
-            assert!(
-                settled
-                    .interactions
-                    .iter()
-                    .any(|interaction| interaction.interaction_id == second
-                        && interaction.turn_id.as_deref() == Some(owner.as_str())
-                        && interaction.status == "open")
-            );
-            assert!(
-                settled
-                    .interactions
-                    .iter()
-                    .any(|interaction| interaction.interaction_id == first
-                        && interaction.status == "open"
-                        && interaction.answer.as_ref()
-                            == Some(&json!({"interactionId":first,"optionId":"continue"})))
-            );
-            let answer_facts = facts(&accepted).await;
-            assert!(
-                !answer_facts
-                    .iter()
-                    .any(|fact| fact.record.record_type == "response.settled"
-                        || (fact.record.record_type == "interaction.settled"
-                            && fact.record.data["interactionId"] == first)),
-                "a child forwarding ACK is not its decision"
-            );
-            assert_eq!(
-                count(&answer_facts, "delivery.settled", accepted.receipt()),
-                1
-            );
-            assert!(
-                answer_facts
-                    .iter()
-                    .any(|fact| fact.record.record_type == "response.submitted"
-                        && fact.record.data["deliveryId"] == accepted.delivery_id()
-                        && fact.record.data["interactionId"] == first)
-            );
-            assert!(
-                !answer_facts
-                    .iter()
-                    .any(|fact| fact.record.record_type == "turn.settled"
-                        && fact.record.data["turnId"] == owner)
-            );
-            bounded(async {
-                loop {
-                    if fixture.observed.effects.load(Ordering::SeqCst) == 1 {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
-            bounded(async {
-                loop {
-                    for step in fixture.database.list_steps(&id).await.unwrap() {
-                        if step.status != adam_workflow::StepStatus::Completed
-                            || before.contains(&step.step_id)
-                        {
-                            continue;
-                        }
-                        let Some(output) = step.output else {
-                            continue;
-                        };
-                        for candidate in
-                            super::proxy_response_delivery::route_checkpoint_states(&output)
-                                .into_iter()
-                                .flatten()
-                        {
-                            let Ok(state) = serde_json::from_value::<
-                                adam_session::durable_session_store::DurableSessionState,
-                            >(candidate.clone()) else {
-                                continue;
-                            };
-                            let remaining =
-                                adam_harness::proxy_input_requests::get_proxy_input_requests(
-                                    state.session_state(),
-                                );
-                            if state.session_id == id
-                                && !remaining.contains_key(&first)
-                                && remaining.get(&second) == routes.get(&second)
-                            {
-                                assert_eq!(state.emission_state.turn_id, harness_owner);
-                                return;
-                            }
-                        }
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
-            assert!(
-                !fixture
-                    .history(&id)
-                    .await
-                    .iter()
-                    .any(|event| event["type"] == "turn.completed"
-                        && event["data"]["turnId"] == owner),
-                "a partial answer cannot complete the actual native parent turn"
-            );
-            if fault != RelayFault::None {
-                assert_eq!(fault_handle.lock().unwrap().as_ref().unwrap().failures(), 1);
-            }
+            // An uncertain completion of the relay publication refuses its replay, so that
+            // answer never settles; what this case protects is that nothing is replayed.
             if fault == RelayFault::UnknownCompletion {
+                bounded(async {
+                    while fixture.observed.effects.load(Ordering::SeqCst) != 1 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await;
+                assert_eq!(fault_handle.lock().unwrap().as_ref().unwrap().failures(), 1);
                 let failed = bounded(async {
                     loop {
                         if let Some(step) = fixture
@@ -1407,6 +1309,120 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
                             && resolution["outcome"] == "answered")
                 );
                 return;
+            }
+            let settled = result(&accepted).await;
+            assert_eq!(settled.outcome, DeliveryOutcome::AwaitingInput);
+            assert_eq!(settled.status, RequestStatus::AwaitingInput);
+            assert!(!settled.session_ended);
+            assert_eq!(settled.delivery_id, accepted.delivery_id());
+            assert!(
+                settled
+                    .interactions
+                    .iter()
+                    .any(|interaction| interaction.interaction_id == second
+                        && interaction.turn_id.as_deref() == Some(owner.as_str())
+                        && interaction.status == "open")
+            );
+            // The child's actual acknowledgment settles the answered question; only the
+            // other question stays open.
+            assert!(
+                !settled
+                    .interactions
+                    .iter()
+                    .any(|interaction| interaction.interaction_id == first
+                        && interaction.status == "open")
+            );
+            let answer_facts = facts(&accepted).await;
+            assert!(
+                answer_facts
+                    .iter()
+                    .any(|fact| fact.record.record_type == "interaction.settled"
+                        && fact.record.data["interactionId"] == first
+                        && fact.record.data["outcome"] == "answered"),
+                "the child acknowledgment settles the answered question"
+            );
+            assert!(
+                answer_facts
+                    .iter()
+                    .any(|fact| fact.record.record_type == "turn.paused"
+                        && fact.record.data["awaiting"] == json!([{"interactionId":second}])),
+                "the owning turn stays paused on the other question"
+            );
+            assert_eq!(
+                count(&answer_facts, "delivery.settled", accepted.receipt()),
+                1
+            );
+            assert!(
+                answer_facts
+                    .iter()
+                    .any(|fact| fact.record.record_type == "response.submitted"
+                        && fact.record.data["deliveryId"] == accepted.delivery_id()
+                        && fact.record.data["interactionId"] == first)
+            );
+            assert!(
+                !answer_facts
+                    .iter()
+                    .any(|fact| fact.record.record_type == "turn.settled"
+                        && fact.record.data["turnId"] == owner)
+            );
+            bounded(async {
+                loop {
+                    if fixture.observed.effects.load(Ordering::SeqCst) == 1 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            bounded(async {
+                loop {
+                    for step in fixture.database.list_steps(&id).await.unwrap() {
+                        if step.status != adam_workflow::StepStatus::Completed
+                            || before.contains(&step.step_id)
+                        {
+                            continue;
+                        }
+                        let Some(output) = step.output else {
+                            continue;
+                        };
+                        for candidate in
+                            super::proxy_response_delivery::route_checkpoint_states(&output)
+                                .into_iter()
+                                .flatten()
+                        {
+                            let Ok(state) = serde_json::from_value::<
+                                adam_session::durable_session_store::DurableSessionState,
+                            >(candidate.clone()) else {
+                                continue;
+                            };
+                            let remaining =
+                                adam_harness::proxy_input_requests::get_proxy_input_requests(
+                                    state.session_state(),
+                                );
+                            if state.session_id == id
+                                && !remaining.contains_key(&first)
+                                && remaining.get(&second) == routes.get(&second)
+                            {
+                                assert_eq!(state.emission_state.turn_id, harness_owner);
+                                return;
+                            }
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(
+                !fixture
+                    .history(&id)
+                    .await
+                    .iter()
+                    .any(|event| event["type"] == "turn.completed"
+                        && event["data"]["turnId"] == owner),
+                "a partial answer cannot complete the actual native parent turn"
+            );
+            if fault != RelayFault::None {
+                assert_eq!(fault_handle.lock().unwrap().as_ref().unwrap().failures(), 1);
             }
             let models = fixture.observed.models.load(Ordering::SeqCst);
             let reread = session.delivery(accepted.receipt().clone()).unwrap();
