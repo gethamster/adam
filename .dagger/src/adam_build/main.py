@@ -70,7 +70,9 @@ class AdamBuild:
             raise ValueError("Use the native worker for macOS artifacts")
         host = dagger.Platform("linux/amd64")
         toolchain = dag.container(platform=host).from_(RUST)
-        packages = "build-essential clang ca-certificates git python3 cmake ninja-build pkg-config libclang-dev libssl-dev"
+        # curl and ripgrep are tools the workspace tests run (agent example HTTP sessions, the
+        # grep tool's ripgrep path).
+        packages = "build-essential clang ca-certificates git python3 cmake ninja-build pkg-config libclang-dev libssl-dev curl ripgrep"
         if platform == "linux/arm64":
             packages += " gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user"
         result = (dag.container(platform=host).from_(UBUNTU)
@@ -135,6 +137,9 @@ class AdamBuild:
         output = await output.sync()
         budget = min(WORKSPACE_TEST_SECONDS, int(TEST_DEADLINE_SECONDS - (time.monotonic() - started)))
         report = (compiled.with_mounted_cache(TEST_TARGET, dag.cache_volume(f"adam-test-target-linux-amd64-{TOOLCHAIN}-dev"))
+                  # A Linux host has a machine id; the shared Docker credential authority reads it as
+                  # the host identity, and container images ship without one.
+                  .with_exec(["sh", "-ec", "test -s /etc/machine-id || python3 -c 'import uuid; print(uuid.uuid4().hex)' > /etc/machine-id"])
                   .with_env_variable("CARGO_TARGET_DIR", TEST_TARGET)
                   .with_env_variable("CARGO_PROFILE_DEV_DEBUG", "0")
                   .with_env_variable("CARGO_PROFILE_TEST_DEBUG", "0")
