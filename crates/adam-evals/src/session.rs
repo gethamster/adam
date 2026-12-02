@@ -694,7 +694,15 @@ impl EvalLiveTurn {
                     error = Some("The eval timed out before the turn boundary.".to_string());
                     break;
                 };
-                let Some(item) = next else { break };
+                let Some(item) = next else {
+                    // The client ends an accepted turn's stream at its boundary, which is also a
+                    // held input or approval inside the owning turn: no session.waiting follows.
+                    let events = lock(&shared.state).events.clone();
+                    saw_boundary = saw_boundary
+                        || adam_client::session_utils::summarize_turn_events(&events).status
+                            == Some(adam_client::session_utils::TurnStatus::Waiting);
+                    break;
+                };
                 match item {
                     Err(stream_error) => {
                         error = Some(stream_error.to_string());

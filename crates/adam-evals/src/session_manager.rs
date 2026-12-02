@@ -243,7 +243,8 @@ mod tests {
             .await
             .expect("turn settles");
         assert_eq!(turn.message.as_deref(), Some("hello"));
-        assert_eq!(turn.status, crate::types::EvalOutcome::Waiting);
+        // A turn that completed and left the session idle is completed, not waiting on input.
+        assert_eq!(turn.status, crate::types::EvalOutcome::Completed);
         assert_eq!(manager.snapshots().len(), 1);
         assert!(manager.snapshots()[0].primary);
         assert_eq!(

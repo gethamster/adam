@@ -165,8 +165,9 @@ async fn runs_an_eval_against_a_fake_http_target() {
     assert_eq!(result.result.session_id.as_deref(), Some("session-eval-1"));
     assert_eq!(result.result.derived.tool_call_count, 1);
     // `parked` means "ended on an unanswered HITL request", not merely "the session is waiting
-    // for the next user message" — this turn settled on `session.waiting` with nothing pending.
-    assert_eq!(result.result.status, EvalOutcome::Waiting);
+    // for the next user message" — this turn settled on `session.waiting` with nothing pending,
+    // so its status is completed: `waiting` is reserved for pending input or work.
+    assert_eq!(result.result.status, EvalOutcome::Completed);
     assert!(!result.result.derived.parked);
 
     // Every recorded assertion, in record order: the `require_tool_call` outcome first, then

@@ -260,11 +260,9 @@ async fn partial_answers_keep_cumulative_requests_until_their_native_resolution(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        partial.status,
-        EvalOutcome::Waiting,
-        "preserve the SessionWaiting status contract"
-    );
+    // Status reflects this turn's own events, which completed; B stays pending and is reported
+    // through the turn's input requests and the parked assertion below.
+    assert_eq!(partial.status, EvalOutcome::Completed);
     assert_eq!(request_ids(&partial.input_requests), [B]);
     assert_eq!(request_ids(&session.pending_input_requests()), [B]);
     assert!(
@@ -280,7 +278,7 @@ async fn partial_answers_keep_cumulative_requests_until_their_native_resolution(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(final_turn.status, EvalOutcome::Waiting);
+    assert_eq!(final_turn.status, EvalOutcome::Completed);
     assert!(final_turn.input_requests.is_empty());
     assert!(session.pending_input_requests().is_empty());
     assert_turn_assertions(&context, &final_turn, false).await;

@@ -348,7 +348,8 @@ mod tests {
             outcome.result.final_message.as_deref(),
             Some("21C in Paris")
         );
-        assert_eq!(outcome.result.status, EvalOutcome::Waiting);
+        // A turn that completed and left the session idle is completed, not waiting on input.
+        assert_eq!(outcome.result.status, EvalOutcome::Completed);
         assert_eq!(outcome.result.derived.tool_call_count, 1);
         assert_eq!(outcome.result.session_id.as_deref(), Some("session-1"));
         assert_eq!(outcome.assertions.len(), 2);
