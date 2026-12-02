@@ -600,8 +600,14 @@ pub(super) async fn run(root: &Path, phase: &str, settings: &Value, log: Log) ->
             for tenant in ["a", "b"] {
                 let parent = &prior["parents"][tenant];
                 let id = parent["sessionId"].as_str().unwrap();
+                // The parent already completed messages before the restart; wait for the one
+                // that settles this child's parked turn, so the next message opens a new turn
+                // instead of steering the still-active child task.
+                let boundary = fixture.events(id).await.len();
                 fixture.callback(&parent["start"], tenant, false).await;
-                fixture.wait_event(id, "message.completed").await;
+                fixture
+                    .wait_event_after(id, "message.completed", boundary)
+                    .await;
                 let before = fixture.capture().await.len();
                 fixture
                     .send(id, json!({"message":format!("continue-{tenant}")}))
