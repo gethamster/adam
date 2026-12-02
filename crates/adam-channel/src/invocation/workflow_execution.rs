@@ -391,7 +391,9 @@ impl WorkflowAgentInvocationExecution {
             .cancel_delivery(
                 CancelTarget::Current,
                 None,
-                None,
+                // The invocation's background tasks are part of its work: cancelling it stops
+                // them, so their outcome cannot reopen it with a new turn.
+                Some(true),
                 DeliveryControlOptions {
                     auth: Some(auth.cloned()),
                     ..Default::default()

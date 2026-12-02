@@ -1,5 +1,5 @@
 use super::*;
-use crate::invocation::AgentInvocationError;
+use crate::invocation::{AgentInvocation, AgentInvocationError};
 
 fn turn_event(kind: &str, sequence: u64, id: &str) -> JsonValue {
     json!({"type":kind,"data":{"sequence":sequence,"turnId":id},"meta":meta(kind,"2026-07-20T00:00:02.000Z")})
@@ -405,4 +405,77 @@ async fn every_exact_sign_in_completion_retires_its_attempt_including_legacy_non
             );
         }
     }
+}
+
+fn reply(turn_id: &str, sequence: u64, text: &str) -> JsonValue {
+    json!({"type":"message.completed","data":{"finishReason":"stop","message":text,"sequence":sequence,"stepIndex":1,"turnId":turn_id},"meta":meta("reply","2026-07-20T00:00:02.000Z")})
+}
+
+fn background_result(phase: &str, output: JsonValue) -> JsonValue {
+    json!({"type":"action.result","data":{
+        "task":{"kind":"tool","ownerTurnId":"turn_1","ownerCallId":"call_1","sessionId":"wrun_invocation",
+            "turnId":"turn_1","callId":"call_1","taskId":"task_1","phase":phase},
+        "result":{"callId":"call_1","kind":"tool-result","output":output,"toolName":"long_job"},
+        "sequence":0,"status":"completed","stepIndex":0,"turnId":"turn_1"},
+        "meta":meta(phase,"2026-07-20T00:00:02.000Z")})
+}
+
+async fn read_invocation(h: &Harness, events: &[JsonValue]) -> AgentInvocation {
+    h.runs.set_events(events.to_vec());
+    h.execution()
+        .read(Some(&auth()), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_background_task_keeps_the_invocation_working_until_a_later_turn_answers() {
+    let h = Harness::new();
+    h.runs.resolve_run(run(InvocationRunStatus::Running));
+    let mut events = vec![
+        turn_started("opening", 0, "turn_1"),
+        background_result("receipt", json!({"status":"working","taskId":"task_1"})),
+        reply("turn_1", 0, "Started the job."),
+        turn_event("turn.completed", 0, "turn_1"),
+    ];
+    let mut steps = Vec::new();
+    steps.push(read_invocation(&h, &events).await);
+    // The task settles before the turn that receives its outcome starts.
+    events.push(background_result("outcome", json!("job done")));
+    steps.push(read_invocation(&h, &events).await);
+    events.push(turn_started("result", 1, "turn_2"));
+    steps.push(read_invocation(&h, &events).await);
+    for current in &steps {
+        assert_eq!(
+            current.status(),
+            AgentInvocationStatus::Working,
+            "{current:?}"
+        );
+    }
+    assert_eq!(steps[0].result(), Some(&json!("Started the job.")));
+    assert_eq!(steps[2].result(), None);
+
+    events.push(reply("turn_2", 1, "The job is done."));
+    events.push(turn_event("turn.completed", 1, "turn_2"));
+    let answered = read_invocation(&h, &events).await;
+    assert_eq!(answered.status(), AgentInvocationStatus::Completed);
+    assert_eq!(answered.result(), Some(&json!("The job is done.")));
+}
+
+#[tokio::test]
+async fn a_single_turn_reply_without_background_work_completes_at_once() {
+    let h = Harness::new();
+    h.runs.resolve_run(run(InvocationRunStatus::Running));
+    let current = read_invocation(
+        &h,
+        &[
+            turn_started("opening", 0, "turn_1"),
+            reply("turn_1", 0, "Done."),
+            turn_event("turn.completed", 0, "turn_1"),
+        ],
+    )
+    .await;
+    assert_eq!(current.status(), AgentInvocationStatus::Completed);
+    assert_eq!(current.result(), Some(&json!("Done.")));
 }
