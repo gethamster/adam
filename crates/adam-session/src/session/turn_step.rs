@@ -101,11 +101,19 @@ fn bind_native_delivery_carriers(
     origin: &super::delivery_state::DeliveryOrigin,
 ) {
     let mut carriers = adam_protocol::SessionDeliveryCarriers::default();
+    // A typed answer the runtime bound from this native payload keeps the payload's carrier even
+    // when the adapter rewrote the displayed text. Only that raw answer can respond: an
+    // adapter's own text or answer never matches it, and stays without answer credit.
+    let runtime_answer = matches!(payload.message, Some(adam_protocol::UserContent::Text(_)))
+        && matches!(result.message, Some(adam_protocol::UserContent::Text(_)))
+        && result.input_text.is_some()
+        && result.input_text == adam_protocol::read_input_text(&payload.extra);
     if result.message.is_some()
         && payload.message.is_some()
-        && source_indices
-            .as_ref()
-            .is_some_and(|indices| indices.message)
+        && (runtime_answer
+            || source_indices
+                .as_ref()
+                .is_some_and(|indices| indices.message))
     {
         carriers.message = Some(adam_protocol::SessionDeliveryCarrier {
             source_event_id: origin.event_id.clone(),
