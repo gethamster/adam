@@ -30,6 +30,8 @@ struct ExchangeState {
     gate: tokio::sync::Mutex<()>,
     notices: Mutex<Vec<Notice>>,
     failed: AtomicBool,
+    /// Set once the attempt asks for a credential; sealed so a retry can tell.
+    credentials: AtomicBool,
 }
 impl ExchangeState {
     fn available(&self) -> Result<(), ConnectionAuthError> {
@@ -150,6 +152,7 @@ pub(super) async fn get_token(
     options: Option<ToolAuthOptions>,
 ) -> Result<TokenResult, ConnectionAuthError> {
     let active = active(identity)?;
+    active.state.credentials.store(true, Ordering::Release);
     // Parallel credential requests cannot consume a second callback while the first awaits ACK.
     let _gate = active.state.gate.lock().await;
     active.state.available()?;
@@ -163,10 +166,13 @@ pub(super) fn require_auth(
     options: Option<ToolAuthOptions>,
 ) -> ConnectionAuthError {
     match active(identity) {
-        Ok(active) => match active.state.available() {
-            Ok(()) => active.auth.require_auth(provider, options),
-            Err(error) => error,
-        },
+        Ok(active) => {
+            active.state.credentials.store(true, Ordering::Release);
+            match active.state.available() {
+                Ok(()) => active.auth.require_auth(provider, options),
+                Err(error) => error,
+            }
+        }
         Err(error) => error,
     }
 }
@@ -186,6 +192,16 @@ struct StepSeal {
     workflow_step: String,
     native_step: String,
     outcome: String,
+    /// Whether the sealed attempt asked for a credential. Seals written before this field
+    /// carry none and count as credential use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credentials: Option<bool>,
+}
+
+/// A retry may run the step again only after attempts that provably used no credentials: a
+/// step that may have spent or completed an authorization never reopens credentials.
+fn retry_allowed(earlier: &[StepSeal]) -> bool {
+    earlier.iter().all(|seal| seal.credentials == Some(false))
 }
 
 impl WorkflowBodyAuthorization {
@@ -274,6 +290,7 @@ impl WorkflowBodyAuthorization {
                     .ok_or_else(|| ToolError::message(UNPROVEN))?,
                 native_step: native_step.clone(),
                 outcome: digest(&recorded)?,
+                credentials: None,
             };
             let seal_input =
                 serde_json::to_value(&seal).map_err(|_| ToolError::message(UNPROVEN))?;
@@ -365,17 +382,20 @@ impl WorkflowBodyAuthorization {
         let seal_writer = step
             .writable(Some(&seal_namespace(&step.step_id)))
             .map_err(|_| StepError::fatal(UNPROVEN))?;
-        if seal_writer
-            .tail_index()
+        // An earlier attempt sealed its outcome but its completion was not saved. Run again only
+        // when every earlier attempt provably used no credentials.
+        let earlier = read_seals(&seal_writer)
             .await
-            .map_err(|_| StepError::fatal(UNPROVEN))?
-            != -1
-        {
+            .map_err(|_| StepError::fatal(UNPROVEN))?;
+        if !retry_allowed(&earlier) {
             return Err(StepError::fatal(UNPROVEN));
         }
         let native_step = step.step_id.clone();
         let seal_source = source.clone();
         let state = Arc::new(ExchangeState::default());
+        if !pending.is_empty() || !completed.is_empty() {
+            state.credentials.store(true, Ordering::Release);
+        }
         let (completion_state, completion_step, completion_source) =
             (state.clone(), step.clone(), source);
         let workflow_step = first
@@ -467,6 +487,7 @@ impl WorkflowBodyAuthorization {
             workflow_step: sealed_workflow_step,
             native_step,
             outcome: digest(&recorded).map_err(|_| StepError::fatal(UNPROVEN))?,
+            credentials: Some(state.credentials.load(Ordering::Acquire)),
         };
         seal_writer
             .write(serde_json::to_vec(&seal).map_err(|_| StepError::fatal(UNPROVEN))?)
@@ -479,15 +500,32 @@ impl WorkflowBodyAuthorization {
 fn seal_namespace(step: &str) -> String {
     format!("eve.internal.workflow-step.{step}")
 }
+/// Every seal the step's attempts wrote, oldest first.
+async fn read_seals(writer: &RunWritable) -> Result<Vec<StepSeal>, ConnectionAuthError> {
+    let tail = writer.tail_index().await.map_err(|_| unproven())?;
+    if tail < 0 {
+        return Ok(Vec::new());
+    }
+    let count = usize::try_from(tail + 1).map_err(|_| unproven())?;
+    let page = writer.read_chunks(0, count).await.map_err(|_| unproven())?;
+    if page.start_index != 0 || page.chunks.len() != count {
+        return Err(unproven());
+    }
+    page.chunks
+        .iter()
+        .map(|chunk| serde_json::from_slice(chunk).map_err(|_| unproven()))
+        .collect()
+}
+/// The completed attempt's seal is the last; any earlier ones must have allowed its retry.
 async fn verify_seal(writer: &RunWritable, expected: &StepSeal) -> Result<(), ConnectionAuthError> {
-    if writer.tail_index().await.map_err(|_| unproven())? != 0 {
+    let mut seals = read_seals(writer).await?;
+    let Some(mut actual) = seals.pop() else {
+        return Err(unproven());
+    };
+    if !retry_allowed(&seals) {
         return Err(unproven());
     }
-    let page = writer.read_chunks(0, 1).await.map_err(|_| unproven())?;
-    if page.start_index != 0 || page.chunks.len() != 1 {
-        return Err(unproven());
-    }
-    let actual: StepSeal = serde_json::from_slice(&page.chunks[0]).map_err(|_| unproven())?;
+    actual.credentials = None;
     if &actual != expected {
         return Err(unproven());
     }
@@ -605,4 +643,43 @@ async fn complete_exchange(
     });
     // The native context's token cache is discarded without exposing it to authored code.
     Ok(false)
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    fn seal(credentials: Option<bool>) -> StepSeal {
+        StepSeal {
+            source: "source".into(),
+            workflow_step: "step_1".into(),
+            native_step: "step_1".into(),
+            outcome: "digest".into(),
+            credentials,
+        }
+    }
+
+    #[test]
+    fn a_retry_runs_again_only_after_attempts_without_credentials() {
+        assert!(retry_allowed(&[]));
+        assert!(retry_allowed(&[seal(Some(false))]));
+        assert!(retry_allowed(&[seal(Some(false)), seal(Some(false))]));
+    }
+
+    #[test]
+    fn a_retry_after_credential_use_is_refused() {
+        assert!(!retry_allowed(&[seal(Some(true))]));
+        assert!(!retry_allowed(&[seal(Some(false)), seal(Some(true))]));
+    }
+
+    #[test]
+    fn a_retry_after_a_seal_from_before_the_credential_record_is_refused() {
+        let old: StepSeal = serde_json::from_value(serde_json::json!({
+            "source": "source", "workflow_step": "step_1",
+            "native_step": "step_1", "outcome": "digest"
+        }))
+        .unwrap();
+        assert_eq!(old.credentials, None);
+        assert!(!retry_allowed(&[old]));
+    }
 }
