@@ -106,41 +106,35 @@ async fn authored_callbacks_rebind_best_effort_after_os_exit_without_opt_in() {
         }
         assert_ne!(before["pid"], after["pid"]);
         assert_eq!(before["sessionId"], after["sessionId"]);
-        assert_eq!(observations(&before, "resolver").len(), 1);
+        // Dynamic tools are rebuilt before every model call.
+        assert_eq!(
+            observations(&before, "resolver").len(),
+            observations(&before, "model").len()
+        );
         assert_eq!(
             observations(&before, "execute").len(),
             usize::from(case == "between")
         );
         let rebound = observations(&after, "resolver");
         if case == "between" {
-            assert_eq!(
-                rebound.len(),
-                1,
-                "a finished turn must not rebind before the new turn"
-            );
-            assert_ne!(
-                rebound[0]["turnId"],
-                observations(&before, "resolver")[0]["turnId"]
-            );
-        } else if case.starts_with("conversation") {
-            assert!(
-                rebound
-                    .iter()
-                    .any(|item| item["turnId"] == observations(&before, "resolver")[0]["turnId"]),
-                "the accepted old call restores only its origin"
-            );
-            assert!(
-                rebound
-                    .iter()
-                    .any(|item| item["turnId"] != observations(&before, "resolver")[0]["turnId"]),
-                "the new model still has a new turn context"
-            );
+            // A cold resume may restore the finished turn's accepted callbacks from their saved
+            // frame and memo; the new turn still evaluates its own tools exactly once.
+            let original = &observations(&before, "resolver")[0]["turnId"];
+            let fresh: Vec<_> = rebound
+                .iter()
+                .filter(|item| item["turnId"] != *original)
+                .collect();
+            assert_eq!(fresh.len(), 1, "the new turn evaluates its own tools");
+            assert_eq!(rebound.last().unwrap()["turnId"], fresh[0]["turnId"]);
         } else {
+            // An approval wait stays inside its owning turn, in task and conversation mode alike:
+            // the approved call and the model call after it both run in the original turn.
             assert!(!rebound.is_empty());
             assert!(
                 rebound
                     .iter()
-                    .all(|item| item["turnId"] == observations(&before, "resolver")[0]["turnId"])
+                    .all(|item| item["turnId"] == observations(&before, "resolver")[0]["turnId"]),
+                "the approved call resumes its owning turn"
             );
         }
         assert_eq!(
@@ -158,6 +152,14 @@ async fn authored_callbacks_rebind_best_effort_after_os_exit_without_opt_in() {
             assert_eq!(executed[0]["closure"]["captured"], "original");
         } else {
             assert!(executed.is_empty());
+        }
+        if after["events"].is_null() {
+            // The approved task finished, and its terminal commit purged the session's payloads:
+            // the observations above are the proof, and the run must have completed, not failed.
+            assert_eq!(after["status"], "Completed", "{case}");
+            assert!(!case.starts_with("conversation") && case != "between");
+            proofs.push(json!({"case":case,"produce":before,"resume":after}));
+            continue;
         }
         let prior = before["events"].as_array().unwrap();
         let current = after["events"].as_array().unwrap();
@@ -191,12 +193,13 @@ async fn authored_callbacks_rebind_best_effort_after_os_exit_without_opt_in() {
         let next = if case == "between" {
             let next = child(root.path(), "next").await;
             let resolved = observations(&next, "resolver");
-            assert_eq!(
-                resolved.len(),
-                1,
-                "between turns cannot evaluate the previous turn before its replacement starts"
-            );
-            assert_ne!(resolved[0]["turnId"], rebound[0]["turnId"]);
+            let previous = &rebound.last().unwrap()["turnId"];
+            let fresh: Vec<_> = resolved
+                .iter()
+                .filter(|item| item["turnId"] != *previous)
+                .collect();
+            assert_eq!(fresh.len(), 1, "the next turn evaluates its own tools");
+            assert_eq!(resolved.last().unwrap()["turnId"], fresh[0]["turnId"]);
             assert_eq!(observations(&next, "model").len(), 1);
             Some(next)
         } else {
@@ -276,11 +279,19 @@ async fn authored_process_child() {
             )
             .await;
     }
-    let events = fixture.events(&session).await;
-    let snapshot = fixture.snapshot(&session).await;
+    // A completed task-mode session is purged at its terminal commit (explicit-zero retention).
+    let (status, purged) = fixture.status(&session).await;
+    let (events, snapshot) = if purged {
+        (Value::Null, Value::Null)
+    } else {
+        (
+            json!(fixture.events(&session).await),
+            fixture.snapshot(&session).await,
+        )
+    };
     write(
         &root.join(format!("{phase}.json")),
-        &json!({"pid":std::process::id(),"binarySha256":digest(),"sessionId":session,"phase":phase,"events":events,"snapshot":snapshot,"observations":*log.lock().unwrap()}),
+        &json!({"pid":std::process::id(),"binarySha256":digest(),"sessionId":session,"phase":phase,"status":status,"events":events,"snapshot":snapshot,"observations":*log.lock().unwrap()}),
     );
     fixture.close().await;
 }
