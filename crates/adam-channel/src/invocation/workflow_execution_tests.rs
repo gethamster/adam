@@ -40,6 +40,9 @@ use crate::testing::RecordingRuntime;
 #[path = "workflow_execution_tests/turn_projection.rs"]
 mod turn_projection;
 
+#[path = "workflow_execution_tests/expired_tombstone.rs"]
+mod expired_tombstone;
+
 fn auth() -> SessionAuthContext {
     SessionAuthContext {
         attributes: Default::default(),
@@ -62,6 +65,9 @@ struct FakeRuns {
     raw_history: Mutex<Option<(i64, Vec<Bytes>, bool)>>,
     return_value: Mutex<Option<JsonValue>>,
     cancels: Mutex<usize>,
+    /// A run purged at its terminal commit: `get` reports it expired and `metadata` returns
+    /// this payload-free tombstone.
+    tombstone: Mutex<Option<InvocationRun>>,
 }
 
 impl FakeRuns {
@@ -89,6 +95,9 @@ impl FakeRuns {
 #[async_trait]
 impl InvocationRuns for FakeRuns {
     async fn get(&self, run_id: &str) -> Result<InvocationRun, InvocationRunError> {
+        if self.tombstone.lock().is_some() {
+            return Err(InvocationRunError::Expired(run_id.to_string()));
+        }
         let mut runs = self.runs.lock();
         let run = if runs.len() > 1 {
             runs.pop_front()
@@ -96,6 +105,16 @@ impl InvocationRuns for FakeRuns {
             runs.front().cloned()
         };
         run.ok_or_else(|| InvocationRunError::NotFound(run_id.to_string()))
+    }
+
+    async fn metadata(&self, run_id: &str) -> Result<InvocationRun, InvocationRunError> {
+        if let Some(tombstone) = self.tombstone.lock().clone() {
+            return Ok(tombstone);
+        }
+        let mut run = self.get(run_id).await?;
+        run.attributes
+            .retain(|key, _| key == INVOCATION_OWNER_ATTRIBUTE);
+        Ok(run)
     }
 
     async fn readable(
