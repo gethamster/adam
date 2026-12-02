@@ -133,7 +133,7 @@ async fn serialized_context() -> JsonObject {
     ctx.set(&CHANNEL_KEY, ChannelAdapter::bare("test"));
     ctx.set(&CONTINUATION_TOKEN_KEY, "http:trace-boundary".to_string());
     ctx.set(&MODE_KEY, RunMode::Conversation);
-    ctx.set(&SESSION_ID_KEY, "session-1".to_string());
+    ctx.set(&SESSION_ID_KEY, "trace-boundary".to_string());
     adam_context::serialize_context(&ctx).expect("serializes the context")
 }
 
@@ -160,7 +160,7 @@ async fn prepares_the_session_trace_boundary_before_instrumenting_a_first_turn_d
     let serialized_context = serialized_context().await;
     let session_state = create_durable_session_state(&HarnessSession {
         continuation_token: "http:trace-boundary".into(),
-        session_id: "session-1".into(),
+        session_id: "trace-boundary".into(),
         ..Default::default()
     });
     let harness_step = done_step();

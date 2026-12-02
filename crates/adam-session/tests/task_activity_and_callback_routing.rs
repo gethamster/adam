@@ -230,7 +230,7 @@ async fn serialized_context(adapter: ChannelAdapter) -> JsonObject {
     ctx.set(&CONTINUATION_TOKEN_KEY, "child-token".to_string());
     ctx.set(&MODE_KEY, RunMode::Conversation);
     ctx.set(&SESSION_CALLBACK_KEY, session_callback());
-    ctx.set(&SESSION_ID_KEY, "child-session".to_string());
+    ctx.set(&SESSION_ID_KEY, "task-activity-routing".to_string());
     adam_context::serialize_context(&ctx).expect("serializes the context")
 }
 
@@ -288,7 +288,7 @@ async fn projects_inherited_task_tool_activity_while_routing_hitl_only_to_the_pa
     let serialized_context = serialized_context(adapter).await;
     let session_state = create_durable_session_state(&HarnessSession {
         continuation_token: "child-token".into(),
-        session_id: "child-session".into(),
+        session_id: "task-activity-routing".into(),
         ..Default::default()
     });
     let harness_step = scripted_step();
