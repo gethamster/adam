@@ -66,28 +66,20 @@ fn turn_agent() -> RuntimeTurnAgent {
     }
 }
 
+/// No inline file part: a returned inline file is staged into the sandbox or replaced by a note
+/// before it enters history (covered by the harness's attachment staging tests), so it never
+/// reaches a restored request as inline data.
 fn authored_output() -> Value {
     json!({"type":"content","value":[
         {"type":"text","text":"Screenshot captured.","providerOptions":{"openaiCompatible":{"trace":"text"},"openai":{"trace":"wrong"}}},
-        {"type":"file","mediaType":"image/png","filename":"screen.png","data":{"type":"data","data":"AAECAw=="},"providerOptions":{"openaiCompatible":{"trace":"inline"}}},
         {"type":"file","mediaType":"image/webp","data":{"type":"url","url":"https://example.invalid/restored.webp"},"providerOptions":{"openaiCompatible":{"trace":"url","image_url":{"url":"https://example.invalid/restored.webp","detail":"low"}},"fixture":{"trace":"wrong"}}},
         {"type":"file","mediaType":"application/pdf","filename":"uploaded.pdf","data":{"type":"reference","reference":{"fixture":"file-restored","openai":"wrong-provider-id"}},"providerOptions":{"openaiCompatible":{"trace":"reference"},"fixture":{"trace":"wrong"}}}
     ]})
 }
 
-fn persisted_output() -> Value {
-    let mut expected = authored_output();
-    expected["value"][1] = json!({
-        "type":"file-data","mediaType":"image/png","filename":"screen.png","data":"AAECAw==",
-        "providerOptions":{"openaiCompatible":{"trace":"inline"}}
-    });
-    expected
-}
-
 fn structured_content() -> Value {
     json!([
         {"type":"text","text":"Screenshot captured.","trace":"text"},
-        {"type":"image_url","image_url":{"url":"data:image/png;base64,AAECAw=="},"trace":"inline"},
         {"type":"image_url","image_url":{"url":"https://example.invalid/restored.webp","detail":"low"},"trace":"url"},
         {"type":"file","file":{"file_id":"file-restored"},"trace":"reference"}
     ])
@@ -322,12 +314,12 @@ async fn restored_tool_content_reaches_the_second_actual_request_under_its_facto
         assert!(first.next.is_continue(), "{:?}", first.next);
         assert_eq!(execute_calls.load(Ordering::SeqCst), 1);
         assert_eq!(projection_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(tool_output(&first.session.history), persisted_output());
+        assert_eq!(tool_output(&first.session.history), authored_output());
         drop(first_harness);
         let restored = store_and_restore(first.session).await;
         assert_eq!(restored.session_id, "multipart-session");
         assert_eq!(restored.continuation_token, "http:multipart-session");
-        assert_eq!(tool_output(&restored.history), persisted_output());
+        assert_eq!(tool_output(&restored.history), authored_output());
         let fresh_harness = harness(
             &server,
             multipart,
