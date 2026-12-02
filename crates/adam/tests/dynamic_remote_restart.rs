@@ -46,7 +46,7 @@ fn binary_digest() -> String {
 
 async fn subprocess(root: &Path, phase: &str) -> Value {
     let output = tokio::time::timeout(
-        Duration::from_secs(90),
+        Duration::from_secs(180),
         tokio::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

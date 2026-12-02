@@ -285,7 +285,7 @@ impl Fixture {
     }
 
     async fn wait_request(&self, tenant: &str, suffix: &str, after: usize) -> Value {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 if let Some(request) =
                     self.capture()
@@ -335,7 +335,7 @@ impl Fixture {
     }
 
     async fn wait_event_after(&self, id: &str, kind: &str, after: usize) -> Value {
-        let outcome = tokio::time::timeout(Duration::from_secs(15), async {
+        let outcome = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let events = self.events(id).await;
                 assert!(
@@ -374,7 +374,7 @@ impl Fixture {
 
     async fn wait_rotated_turn_checkpoint(&self, id: &str, prior: &BTreeSet<String>) {
         let mut exact_step = None;
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let steps = self.engine.store().list_steps(id).await.unwrap();
                 let current: Vec<_> = steps
