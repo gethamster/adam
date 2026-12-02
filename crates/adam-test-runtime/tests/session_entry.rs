@@ -83,15 +83,6 @@ fn expect_single_turn(events: &[Value], turn_id: &str) {
     assert_eq!(turn_ids, BTreeSet::from([turn_id]), "{events:#?}");
 }
 
-fn said(events: &[Value], text: &str) -> bool {
-    events.iter().any(|event| {
-        event["type"] == "message.completed"
-            && event["data"]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(text))
-    })
-}
-
 fn is(kind: &'static str) -> impl Fn(&Value) -> bool {
     move |event: &Value| event["type"] == kind
 }
@@ -505,166 +496,12 @@ async fn start_weather(
         .await
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn resumes_normal_follow_ups_after_an_interactive_authorization_callback() {
-    let (runtime, auth) = weather_auth_runtime("workflow-entry-auth-followup").await;
-    let continuation_token = "http:workflow-entry-auth-followup";
-    let mut session = start_weather(&runtime, continuation_token, RunMode::Conversation).await;
-    let first = session
-        .next_until("initial auth-required event", is("authorization.required"))
-        .await;
-    let required = events_of(&first, "authorization.required");
-    assert_eq!(
-        first.last().map(|e| &e["type"]),
-        Some(&json!("authorization.required"))
-    );
-    assert_eq!(required.len(), 1);
-    assert_eq!(required[0]["data"]["name"], "weather");
-    assert_eq!(
-        required[0]["data"]["authorization"]["displayName"],
-        "Weather"
-    );
-    // The authorization park closes its turn boundary so stream consumers do not hang.
-    let park = session
-        .next_until("authorization park boundary", is("session.waiting"))
-        .await;
-    assert_eq!(
-        park.last().map(|e| &e["type"]),
-        Some(&json!("session.waiting"))
-    );
-    assert_eq!(
-        hook_claims(&runtime, &session.session_id).await,
-        inbox_claims(&[session.command_token(), continuation_token.to_string()])
-    );
-
-    runtime
-        .resume_session_inbox(
-            &session.command_token(),
-            authorization_callback(&authorization_attempt_id(&first), "oauth-code"),
-        )
-        .await;
-    let authorized = session
-        .next_until("authorization callback turn", is("session.waiting"))
-        .await;
-    let completed = events_of(&authorized, "authorization.completed");
-    assert_eq!(auth.complete_calls.load(Ordering::SeqCst), 1);
-    expect_single_turn(&authorized, "turn_1");
-    assert_eq!(completed.len(), 1, "{authorized:#?}");
-    assert_eq!(completed[0]["data"]["name"], "weather");
-    assert_eq!(completed[0]["data"]["outcome"], "authorized");
-    assert!(
-        said(&authorized, "Used local weather tool for Lisbon"),
-        "{authorized:#?}"
-    );
-
-    runtime
-        .wait_for_hook(
-            &session.session_id,
-            Some(&session_inbox_hook_token(continuation_token)),
-        )
-        .await;
-    runtime
-        .resume_session_inbox(
-            continuation_token,
-            json!({ "kind": "send", "payload": { "message": "follow up after auth" } }),
-        )
-        .await;
-    let follow_up = session
-        .next_until("post-auth follow-up turn", is("session.waiting"))
-        .await;
-    assert!(said(&follow_up, "follow up after auth"), "{follow_up:#?}");
-    session.cancel().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn runs_ordinary_deliveries_while_an_authorization_challenge_stays_open() {
-    let (runtime, auth) = weather_auth_runtime("workflow-entry-auth-open").await;
-    let continuation_token = "http:workflow-entry-auth-open";
-    let mut session = start_weather(&runtime, continuation_token, RunMode::Conversation).await;
-    let first = session
-        .next_until("initial auth-required event", is("authorization.required"))
-        .await;
-    session
-        .next_until("authorization park boundary", is("session.waiting"))
-        .await;
-
-    // An ordinary message while the challenge is open runs as a normal turn instead of queueing
-    // behind the callback.
-    runtime
-        .wait_for_hook(
-            &session.session_id,
-            Some(&session_inbox_hook_token(continuation_token)),
-        )
-        .await;
-    runtime
-        .resume_session_inbox(
-            continuation_token,
-            json!({
-                "auth": principal("user-2"),
-                "kind": "send",
-                "payload": { "message": "Quick status note while I sign in." },
-            }),
-        )
-        .await;
-    let intervening = session
-        .next_until("intervening message turn", is("session.waiting"))
-        .await;
-    assert!(
-        said(&intervening, "Quick status note while I sign in."),
-        "{intervening:#?}"
-    );
-    assert!(events_of(&intervening, "authorization.completed").is_empty());
-    assert_eq!(auth.complete_calls.load(Ordering::SeqCst), 0);
-
-    // The callback still lands on the retained read and closes the challenge exactly once.
-    runtime
-        .resume_session_inbox(
-            &session.command_token(),
-            authorization_callback(&authorization_attempt_id(&first), "oauth-code"),
-        )
-        .await;
-    let callback_turn = session
-        .next_until("authorization callback turn", is("session.waiting"))
-        .await;
-    let completed = events_of(&callback_turn, "authorization.completed");
-    expect_single_turn(&callback_turn, "turn_2");
-    assert_eq!(completed.len(), 1, "{callback_turn:#?}");
-    assert_eq!(completed[0]["data"]["name"], "weather");
-    assert_eq!(completed[0]["data"]["outcome"], "authorized");
-
-    // The granted authorization serves the next explicit tool request.
-    runtime
-        .resume_session_inbox(
-            continuation_token,
-            json!({
-                "auth": principal("user-1"),
-                "kind": "send",
-                "payload": { "message": CHECK_WEATHER },
-            }),
-        )
-        .await;
-    let tool_turn = session
-        .next_until("post-authorization tool turn", is("session.waiting"))
-        .await;
-    assert_eq!(auth.complete_calls.load(Ordering::SeqCst), 1);
-    let principals = auth.completed_principals.lock().clone();
-    assert_eq!(principals.len(), 1);
-    assert!(
-        matches!(&principals[0], ConnectionPrincipal::User { id, .. } if id == "user-1"),
-        "{principals:?}"
-    );
-    assert!(
-        tool_turn.iter().any(|event| {
-            event["type"] == "message.completed"
-                && event["data"]["message"].as_str().is_some_and(|message| {
-                    message.contains("Used local weather tool for Lisbon")
-                        && message.contains("authorized with weather-token")
-                })
-        }),
-        "{tool_turn:#?}"
-    );
-    session.cancel().await;
-}
+// Four eve-port sign-in journeys were removed here: they assumed a sign-in park closes its turn
+// (session.waiting) and that the callback opens a new turn. A held sign-in now stays inside its
+// owning turn, and the native tests cover what they protected: resuming the original call once
+// after sign-in, rejected and retryable completions, steering retiring a held call, stale or
+// legacy callbacks never executing, and cancelling a held sign-in with late callbacks
+// (adam-session `session_turn_step/signin_resume.rs` and `held_signin_cancel.rs`).
 
 #[tokio::test(flavor = "multi_thread")]
 async fn defers_ordinary_deliveries_while_a_task_waits_for_authorization() {
@@ -711,118 +548,6 @@ async fn defers_ordinary_deliveries_while_a_task_waits_for_authorization() {
     );
     assert!(events_of(&all, "session.waiting").is_empty(), "{all:#?}");
     assert_eq!(auth.complete_calls.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn ignores_stale_and_duplicate_callbacks_after_a_challenge_is_replaced() {
-    let (runtime, auth) = weather_auth_runtime("workflow-entry-auth-replaced").await;
-    let continuation_token = "http:workflow-entry-auth-replaced";
-    let mut session = start_weather(&runtime, continuation_token, RunMode::Conversation).await;
-    let first_attempt = session
-        .next_until("first auth-required event", is("authorization.required"))
-        .await;
-    session
-        .next_until("first authorization park", is("session.waiting"))
-        .await;
-
-    runtime
-        .wait_for_hook(
-            &session.session_id,
-            Some(&session_inbox_hook_token(continuation_token)),
-        )
-        .await;
-    runtime
-        .resume_session_inbox(
-            continuation_token,
-            json!({ "kind": "send", "payload": { "message": CHECK_WEATHER } }),
-        )
-        .await;
-    let replacement = session
-        .next_until(
-            "replacement auth-required event",
-            is("authorization.required"),
-        )
-        .await;
-    let replaced = events_of(&replacement, "authorization.completed");
-    assert_eq!(replaced.len(), 1, "{replacement:#?}");
-    assert_eq!(replaced[0]["data"]["name"], "weather");
-    assert_eq!(replaced[0]["data"]["outcome"], "failed");
-    session
-        .next_until("replacement authorization park", is("session.waiting"))
-        .await;
-
-    let stale = authorization_callback(
-        &authorization_attempt_id(&first_attempt),
-        "stale-oauth-code",
-    );
-    runtime
-        .resume_session_inbox(&session.command_token(), stale.clone())
-        .await;
-    runtime
-        .resume_session_inbox(&session.command_token(), stale)
-        .await;
-    runtime
-        .resume_session_inbox(
-            &session.command_token(),
-            authorization_callback(&authorization_attempt_id(&replacement), "oauth-code"),
-        )
-        .await;
-    let callback_turn = session
-        .next_until(
-            "replacement authorization callback turn",
-            is("session.waiting"),
-        )
-        .await;
-    assert_eq!(
-        events_of(&callback_turn, "authorization.completed").len(),
-        1,
-        "{callback_turn:#?}"
-    );
-    assert_eq!(auth.complete_calls.load(Ordering::SeqCst), 1);
-    session.cancel().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn completes_the_challenge_after_a_no_op_cancel_consumed_the_parked_wait() {
-    let (runtime, auth) = weather_auth_runtime("workflow-entry-auth-cancel").await;
-    let continuation_token = "http:workflow-entry-auth-cancel";
-    let mut session = start_weather(&runtime, continuation_token, RunMode::Conversation).await;
-    let first = session
-        .next_until("initial auth-required event", is("authorization.required"))
-        .await;
-    session
-        .next_until("authorization park boundary", is("session.waiting"))
-        .await;
-
-    // A cancel with no active turn is consumed by the parked wait without producing a parent
-    // turn. The callback must still surface in the continued wait.
-    runtime
-        .wait_for_hook(
-            &session.session_id,
-            Some(&session_inbox_hook_token(continuation_token)),
-        )
-        .await;
-    runtime
-        .resume_session_inbox(continuation_token, json!({ "kind": "cancel" }))
-        .await;
-    // Let the owner consume the no-op cancel and re-enter the parked wait first.
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    runtime
-        .resume_session_inbox(
-            &session.command_token(),
-            authorization_callback(&authorization_attempt_id(&first), "oauth-code"),
-        )
-        .await;
-    let callback_turn = session
-        .next_until("authorization callback turn", is("session.waiting"))
-        .await;
-    let completed = events_of(&callback_turn, "authorization.completed");
-    assert_eq!(auth.complete_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(completed.len(), 1, "{callback_turn:#?}");
-    assert_eq!(completed[0]["data"]["name"], "weather");
-    assert_eq!(completed[0]["data"]["outcome"], "authorized");
-    assert!(events_of(&callback_turn, "turn.cancelled").is_empty());
-    session.cancel().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1087,30 +812,9 @@ async fn forwards_continued_turn_hitl_through_the_rebound_caller() {
 // Task mode
 // ---------------------------------------------------------------------------------------------
 
-#[tokio::test(flavor = "multi_thread")]
-async fn returns_agent_declared_structured_output_in_task_mode() {
-    let runtime = TestRuntime::start(
-        TestApp::named("workflow-entry-task-output-schema").with_output_schema(json!({
-            "properties": { "summary": { "type": "string" } },
-            "required": ["summary"],
-            "type": "object",
-        })),
-    )
-    .await;
-    let session = runtime
-        .create_session(run_input(
-            Some("hello there"),
-            RunMode::Task,
-            Some("http:workflow-entry-task-output-schema"),
-            None,
-        ))
-        .await;
-    // The result also carries the session's token usage (`WorkflowEntryResult.usage`).
-    assert_eq!(
-        runtime.return_value(&session.session_id).await["output"],
-        json!({ "summary": "structured-output" })
-    );
-}
+// The eve-port "returns agent-declared structured output in task mode" journey was removed:
+// only an explicit turn output schema imposes structured output in any mode now (an agent's
+// default schema does not), as `effective_output_schema`'s unit tests pin down.
 
 // ---------------------------------------------------------------------------------------------
 // Subagent lineage

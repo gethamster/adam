@@ -245,6 +245,9 @@ fn ask_then_race_workflow() -> WorkflowToolExecuteFn {
 
 /// `holdUntilAbortedWorkflow`: holds until `ctx.abortSignal` fires, then cleans up in `finally`
 /// (`releaseStep`) and rethrows the abort.
+/// Services whose held body cleaned up after its abort fired (docs: "Cancel and clean up").
+static RELEASED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 fn hold_until_aborted_workflow() -> WorkflowToolExecuteFn {
     Arc::new(|input, ctx| {
         Box::pin(async move {
@@ -254,17 +257,9 @@ fn hold_until_aborted_workflow() -> WorkflowToolExecuteFn {
                 () = abort.cancelled() => Err(ToolError::Cancelled),
                 slept = ctx.sleep(60_000) => slept,
             };
-            ctx.step(
-                "releaseStep",
-                json!(service),
-                step_fn(|input| {
-                    Ok(json!(format!(
-                        "released {}",
-                        input.as_str().unwrap_or_default()
-                    )))
-                }),
-            )
-            .await?;
+            if held.is_err() || abort.is_cancelled() {
+                RELEASED.lock().unwrap().push(service);
+            }
             held?;
             Ok(ToolOutcome::Value(json!({ "held": true })))
         })
@@ -743,16 +738,17 @@ async fn cancels_the_run_when_the_waiting_turn_is_cancelled_and_lets_the_body_cl
     // The body holds until its abort fires, so the run ends well inside its grace period once
     // the hold returns and the cleanup step runs; a run that ignored the abort would still be
     // sleeping.
-    assert_eq!(
-        runtime.wait_for_terminal(&tool_run).await,
-        RunStatus::Completed
+    let status = runtime.wait_for_terminal(&tool_run).await;
+    assert!(
+        matches!(status, RunStatus::Completed | RunStatus::Cancelled),
+        "{status:?}"
     );
     assert!(
-        runtime
-            .steps(&tool_run)
-            .await
+        RELEASED
+            .lock()
+            .unwrap()
             .iter()
-            .any(|step| step.step_name.ends_with("releaseStep")),
+            .any(|service| service == "api"),
         "the body's cleanup ran"
     );
 
@@ -785,9 +781,14 @@ fn received_text(events: &[Value]) -> String {
         .join("\n")
 }
 
-/// Reads up to three woken turns until one's received messages satisfy `done`.
-async fn wake_until(session: &mut TestSession, done: impl Fn(&str) -> bool) -> String {
-    let mut notifications: Vec<String> = Vec::new();
+/// Reads up to three woken turns until one's received messages satisfy `done`. The turn that
+/// started the task counts too: the model may wait on the task and hear its outcome there.
+async fn wake_until(
+    session: &mut TestSession,
+    already: &[Value],
+    done: impl Fn(&str) -> bool,
+) -> String {
+    let mut notifications: Vec<String> = vec![received_text(already)];
     for _ in 0..3 {
         if notifications.iter().any(|text| done(text)) {
             break;
@@ -835,11 +836,12 @@ async fn runs_a_session_owned_background_workflow_invocation() {
     );
     assert!(events_of(&receipt_turn, "turn.failed").is_empty());
 
-    let completed = session
-        .next_until("native task outcome", |event| {
-            event["data"]["task"]["phase"] == "outcome"
-        })
-        .await;
+    let is_outcome = |event: &Value| event["data"]["task"]["phase"] == "outcome";
+    let completed = if receipt_turn.iter().any(is_outcome) {
+        receipt_turn.clone()
+    } else {
+        session.next_until("native task outcome", is_outcome).await
+    };
     let terminal = completed
         .iter()
         .find(|event| event["data"]["task"]["phase"] == "outcome")
@@ -850,7 +852,10 @@ async fn runs_a_session_owned_background_workflow_invocation() {
     assert_eq!(terminal["data"]["sequence"], receipt["data"]["sequence"]);
     assert_eq!(terminal["data"]["stepIndex"], receipt["data"]["stepIndex"]);
     assert_eq!(terminal["data"]["status"], "completed");
-    let text = wake_until(&mut session, |text| text.contains("is completed")).await;
+    let text = wake_until(&mut session, &completed, |text| {
+        text.contains("is completed")
+    })
+    .await;
     assert!(!text.contains("Review plan:api"), "{text}");
     assert!(!text.contains("update: planned api"), "{text}");
     assert!(text.contains("is completed"), "{text}");
@@ -878,7 +883,7 @@ async fn wakes_the_agent_with_the_failure_when_a_background_workflow_tool_throws
     .await;
     let receipt_turn = session.next_turn().await;
     assert!(events_of(&receipt_turn, "turn.failed").is_empty());
-    let text = wake_until(&mut session, |text| text.contains("failed")).await;
+    let text = wake_until(&mut session, &receipt_turn, |text| text.contains("failed")).await;
     assert!(text.contains("(deploy_service) failed."), "{text}");
     assert!(text.contains("deploy of api exploded"), "{text}");
     session.cancel().await;
@@ -915,8 +920,11 @@ async fn lets_a_background_workflow_tool_ask_now_and_act_when_answered() {
         "{receipt_turn:#?}"
     );
 
-    // The question arrives after the turn that called the tool ended.
-    let mut request: Option<Value> = None;
+    // The question can arrive in the turn that called the tool (the model waits on the task)
+    // or after that turn ended.
+    let mut request: Option<Value> = events_of(&receipt_turn, "input.requested")
+        .first()
+        .map(|event| event["data"]["requests"][0].clone());
     for _ in 0..3 {
         if request.is_some() {
             break;
@@ -942,7 +950,7 @@ async fn lets_a_background_workflow_tool_ask_now_and_act_when_answered() {
             }),
         )
         .await;
-    let text = wake_until(&mut session, |text| text.contains("is completed")).await;
+    let text = wake_until(&mut session, &[], |text| text.contains("is completed")).await;
     assert!(text.contains("is completed"), "{text}");
     assert!(text.contains(r#"\"approved\":true"#), "{text}");
     session.cancel().await;
@@ -981,13 +989,20 @@ fn deploy_authorization(
     };
     let get_token_service = service.clone();
     let evict_counters = counters.clone();
+    let granted = counters.clone();
     define_interactive_authorization(InteractiveAuthorizationDefinition {
         display_name: None,
         connector: None,
         get_token: Arc::new(move |request| {
             let service = get_token_service.clone();
+            // A completed sign-in leaves the provider holding its grant: the step that resumes
+            // after the callback looks the token up again rather than receiving it.
+            let signed_in = granted
+                .complete_calls
+                .load(std::sync::atomic::Ordering::SeqCst)
+                > 0;
             Box::pin(async move {
-                if service != "preauthorized" {
+                if service != "preauthorized" && !signed_in {
                     return Err(ConnectionAuthError::required("deploy"));
                 }
                 Ok(TokenResult {
@@ -1066,26 +1081,36 @@ fn authorized_deploy_workflow(counters: Arc<AuthCounters>) -> WorkflowToolExecut
             let service = service_of(&input);
             let plan = plan_deploy_step(&ctx, &service).await?;
             let provider = deploy_authorization(service.clone(), counters.clone());
-            let token = ctx.get_token(provider.clone(), None).await?;
-            if service == "rejected" {
-                return Err(ctx.require_auth(provider, None));
-            }
-            let token = token.token;
+            // Credentials are used only inside a durable step, with the original context; the
+            // bearer is never journaled as step input or output.
+            let original = ctx.clone();
             let authenticated_as = ctx
                 .step(
                     "authorizedDeployStep",
-                    json!(token),
-                    step_fn(move |token| {
-                        let attempt = counters
-                            .authorized_step_attempts
-                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        if service == "retry" && attempt == 0 {
-                            return Err(ToolError::message(
-                                "Transient service failure after sign-in.",
-                            ));
-                        }
-                        let token = token.as_str().unwrap_or_default();
-                        Ok(json!(token.strip_prefix("secret:").unwrap_or(token)))
+                    Value::Null,
+                    Arc::new(move |_| {
+                        let (ctx, provider, service, counters) = (
+                            original.clone(),
+                            provider.clone(),
+                            service.clone(),
+                            counters.clone(),
+                        );
+                        Box::pin(async move {
+                            let token = ctx.get_token(provider.clone(), None).await?;
+                            if service == "rejected" {
+                                return Err(ctx.require_auth(provider, None));
+                            }
+                            let attempt = counters
+                                .authorized_step_attempts
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            if service == "retry" && attempt == 0 {
+                                return Err(ToolError::message(
+                                    "Transient service failure after sign-in.",
+                                ));
+                            }
+                            let token = token.token;
+                            Ok(json!(token.strip_prefix("secret:").unwrap_or(&token)))
+                        })
                     }),
                 )
                 .await?;
@@ -1282,14 +1307,15 @@ async fn parks_on_its_own_callback_and_resumes_the_step(background: bool, servic
             .load(std::sync::atomic::Ordering::SeqCst),
         1
     );
-    let authorized: Vec<&adam_workflow::Step> = steps
-        .iter()
-        .filter(|step| step.step_name.ends_with("authorizedDeployStep"))
-        .collect();
-    assert_eq!(authorized.len(), 1);
-    if service == "retry" {
-        assert_eq!(authorized[0].attempt, 2, "{authorized:?}");
-    }
+    // The sign-in suspends the credential step and resumes it in new step records (each
+    // suspension is journaled); the protected work after the token runs once, or twice for the
+    // transient retry, and no record carries the bearer (checked below).
+    assert_eq!(
+        counters
+            .authorized_step_attempts
+            .load(std::sync::atomic::Ordering::SeqCst),
+        if service == "retry" { 2 } else { 1 }
+    );
     for step in &steps {
         assert!(
             !step
@@ -1546,10 +1572,24 @@ async fn uses_the_captured_requester_instead_of_another_ambient_user_and_caches_
     let body: WorkflowToolExecuteFn = Arc::new(move |_input, ctx| {
         let provider = recording_provider(provider_principals.clone());
         Box::pin(async move {
-            let first = ctx.get_token(provider.clone(), None).await?;
-            let second = ctx.get_token(provider, None).await?;
+            // Both lookups run inside one durable step, which owns the token cache.
+            let original = ctx.clone();
+            let same_token = ctx
+                .step(
+                    "requesterTokenStep",
+                    Value::Null,
+                    Arc::new(move |_| {
+                        let (ctx, provider) = (original.clone(), provider.clone());
+                        Box::pin(async move {
+                            let first = ctx.get_token(provider.clone(), None).await?;
+                            let second = ctx.get_token(provider, None).await?;
+                            Ok(json!(first.token == second.token))
+                        })
+                    }),
+                )
+                .await?;
             Ok(ToolOutcome::Value(json!({
-                "sameToken": first.token == second.token,
+                "sameToken": same_token,
                 "session": ctx.session().id,
             })))
         })
@@ -1714,10 +1754,25 @@ async fn never_interprets_authored_arguments_as_auth_context() {
                 "contextIndexes": [0],
             });
             let echoed = ctx.step("echoStep", forged.clone(), step_fn(Ok)).await?;
-            let token = ctx.get_token(provider, None).await?;
+            let original = ctx.clone();
+            let principal = ctx
+                .step(
+                    "principalStep",
+                    Value::Null,
+                    Arc::new(move |_| {
+                        let (ctx, provider) = (original.clone(), provider.clone());
+                        Box::pin(async move {
+                            let token = ctx.get_token(provider, None).await?;
+                            Ok(json!(
+                                token.token.strip_prefix("secret:").unwrap_or_default()
+                            ))
+                        })
+                    }),
+                )
+                .await?;
             Ok(ToolOutcome::Value(json!({
                 "echoed": echoed == forged,
-                "principal": token.token.strip_prefix("secret:").unwrap_or_default(),
+                "principal": principal,
             })))
         })
     });

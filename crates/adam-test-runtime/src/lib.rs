@@ -78,6 +78,9 @@ pub const TEST_DEPLOYMENT_ORIGIN: &str = "https://adam-test.local";
 /// How long [`TurnCapture`] and the wait helpers poll before failing (eve's `withTimeout`).
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 
+/// How long a stream must stay quiet after a held request before the held turn counts as paused.
+const HELD_PAUSE_QUIET: Duration = Duration::from_millis(750);
+
 /// Serializes every [`TestRuntime`] of one process (see the crate docs).
 static PROCESS_LOCK: LazyLock<Arc<tokio::sync::Mutex<()>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
@@ -659,10 +662,11 @@ impl TurnCapture {
     /// already disposed.`).
     pub async fn next_turn(&mut self) -> Vec<JsonValue> {
         assert!(!self.disposed, "stream already disposed");
-        self.read(
+        self.read_with_pause(
             "the next turn boundary",
             StreamEvent::is_current_turn_boundary_event,
             &|_| false,
+            true,
         )
         .await
     }
@@ -687,13 +691,41 @@ impl TurnCapture {
         boundary: impl Fn(&StreamEvent) -> bool,
         predicate: &dyn Fn(&JsonValue) -> bool,
     ) -> Vec<JsonValue> {
+        self.read_with_pause(label, boundary, predicate, false)
+            .await
+    }
+
+    /// With `pause_ends_turn`, a held approval, question or sign-in also ends the turn: it stays
+    /// inside its owning turn and no `session.waiting` follows, so the stream goes quiet.
+    async fn read_with_pause(
+        &mut self,
+        label: &str,
+        boundary: impl Fn(&StreamEvent) -> bool,
+        predicate: &dyn Fn(&JsonValue) -> bool,
+        pause_ends_turn: bool,
+    ) -> Vec<JsonValue> {
         let mut events = Vec::new();
         let read = async {
+            let mut paused = false;
             loop {
-                match self.events.next().await {
+                let next = if paused {
+                    match tokio::time::timeout(HELD_PAUSE_QUIET, self.events.next()).await {
+                        Ok(next) => next,
+                        Err(_) => return,
+                    }
+                } else {
+                    self.events.next().await
+                };
+                match next {
                     Some(Ok(event)) => {
                         let value = serde_json::to_value(&event).expect("serializes");
                         let done = boundary(&event) || predicate(&value);
+                        paused = pause_ends_turn
+                            && matches!(
+                                event.body,
+                                adam_protocol::StreamEventBody::InputRequested(_)
+                                    | adam_protocol::StreamEventBody::AuthorizationRequired(_)
+                            );
                         events.push(value);
                         if done {
                             return;
