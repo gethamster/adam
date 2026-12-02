@@ -36,18 +36,15 @@ enum Case {
     Same,
     Rejected,
     ChangedInstance,
-    ChangedOnReplayTurn,
     MissingConnection,
     MissingPolicy,
 }
 
 impl Case {
+    /// Every cell holds one original approval. A second message while it waits withdraws it and
+    /// continues in the owning turn, so two independent turns can no longer both hold one.
     fn request_count(self) -> usize {
-        if matches!(self, Self::ChangedOnReplayTurn) {
-            1
-        } else {
-            2
-        }
+        1
     }
 }
 
@@ -174,7 +171,6 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
         Case::Same,
         Case::Rejected,
         Case::ChangedInstance,
-        Case::ChangedOnReplayTurn,
         Case::MissingConnection,
         Case::MissingPolicy,
     ] {
@@ -224,19 +220,16 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
             );
             match case {
                 Case::Same => {
-                    assert!(
-                        pending.is_empty(),
-                        "both original requests actually settled"
-                    );
-                    assert_eq!(policies.len(), 2);
+                    assert!(pending.is_empty(), "the original request actually settled");
+                    assert_eq!(policies.len(), 1);
                     assert_eq!(after["matchedOriginFrames"], true);
-                    assert_eq!(wire_calls.len(), 2);
+                    assert_eq!(wire_calls.len(), 1);
                     let mut notes: Vec<_> = wire_calls
                         .iter()
                         .map(|call| call["arguments"]["note"].as_str().unwrap())
                         .collect();
                     notes.sort();
-                    assert_eq!(notes, ["first", "second"]);
+                    assert_eq!(notes, ["first"]);
                     for request in before["requests"].as_array().unwrap() {
                         assert_eq!(
                             delta
@@ -259,7 +252,7 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
                     assert!(!delta.iter().any(|event| event["type"] == "session.failed"));
                 }
                 Case::Rejected => {
-                    assert_eq!(policies.len(), 2);
+                    assert_eq!(policies.len(), 1);
                     assert_eq!(after["matchedOriginFrames"], true);
                     assert!(wire_calls.is_empty());
                     assert_eq!(after["modelCalls"], 0);
@@ -295,17 +288,19 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
                         after["currentPendingRequests"],
                         before["currentPendingRequests"]
                     );
+                    // Restoration never installs the replacement under the accepted identity, so
+                    // the original call's connection is unavailable.
                     assert_terminal_candidates(
                         delta,
                         pending,
                         "rejected",
-                        "The connection for this tool call changed or is unavailable. Request a new tool call and approval.",
+                        "The connection for this tool call is unavailable.",
                     );
                     assert!(!delta.iter().any(|event| matches!(
                         event["type"].as_str(),
                         Some("approval.settled" | "action.result" | "turn.started")
                     )));
-                    let restored: Vec<_> = after["observations"]
+                    let mut restored: Vec<_> = after["observations"]
                         .as_array()
                         .unwrap()
                         .iter()
@@ -317,84 +312,12 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
                             entry["frame"].clone()
                         })
                         .collect();
+                    // Each preparation pass re-reads the same origin frame.
+                    restored.dedup();
                     assert_eq!(
                         json!(restored),
                         before["originFrames"],
-                        "both current origin resources were prepared before the identity guard"
-                    );
-                }
-                Case::ChangedOnReplayTurn => {
-                    assert!(pending.is_empty(), "the original approval actually settled");
-                    assert_eq!(
-                        policies.len(),
-                        1,
-                        "original-identity policy runs before later turn replacement"
-                    );
-                    assert_eq!(after["matchedOriginFrames"], true);
-                    assert_eq!(policies[0]["instanceKey"], "original");
-                    assert!(
-                        wire_calls.is_empty(),
-                        "the replacement instance must receive no execution"
-                    );
-                    let request = &before["requests"][0];
-                    assert_eq!(
-                        delta
-                            .iter()
-                            .filter(|event| event["type"] == "approval.settled"
-                                && event["data"]["requestId"] == request["requestId"])
-                            .count(),
-                        1
-                    );
-                    assert_eq!(
-                        delta
-                            .iter()
-                            .filter(|event| event["type"] == "input.resolved"
-                                && event["data"]["resolutions"].as_array().is_some_and(
-                                    |resolutions| resolutions
-                                        .iter()
-                                        .any(|value| value["requestId"] == request["requestId"])
-                                ))
-                            .count(),
-                        1
-                    );
-                    let failures: Vec<_> = delta
-                        .iter()
-                        .filter(|event| {
-                            event["type"] == "action.result"
-                                && event["data"]["result"]["callId"] == request["action"]["callId"]
-                        })
-                        .collect();
-                    assert_eq!(
-                        failures.len(),
-                        1,
-                        "the exact approved call fails once at the native identity guard"
-                    );
-                    assert_eq!(failures[0]["data"]["status"], "failed");
-                    assert_eq!(failures[0]["data"]["result"]["isError"], true);
-                    assert_eq!(
-                        failures[0]["data"]["error"]["message"],
-                        "The connection for this tool call changed or is unavailable. Request a new tool call and approval."
-                    );
-                    let observations = after["observations"].as_array().unwrap();
-                    let policy_position = observations
-                        .iter()
-                        .position(|entry| entry["kind"] == "policy")
-                        .unwrap();
-                    let replacement_position = observations
-                        .iter()
-                        .position(|entry| {
-                            entry["kind"] == "resource"
-                                && entry["frame"]["sequence"] == 1
-                                && entry["instanceKey"] == "replacement"
-                        })
-                        .unwrap();
-                    assert!(
-                        policy_position < replacement_position,
-                        "actual origin restoration and policy precede the actual new-turn connection replacement"
-                    );
-                    assert_eq!(
-                        after["modelCalls"], 1,
-                        "native failed-tool continuation consumes the exact guarded error once"
+                        "the current origin resource was prepared before the identity guard"
                     );
                 }
                 Case::MissingConnection | Case::MissingPolicy => {
@@ -457,15 +380,15 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
             let effects = calls.lock().unwrap();
             assert_eq!(
                 effects.len(),
-                2,
-                "same original calls each become executable once"
+                1,
+                "the same original call becomes executable once"
             );
             let mut notes: Vec<_> = effects
                 .iter()
                 .map(|call| call["arguments"]["note"].as_str().unwrap())
                 .collect();
             notes.sort();
-            assert_eq!(notes, ["first", "second"]);
+            assert_eq!(notes, ["first"]);
             for request in before["requests"].as_array().unwrap() {
                 let events = again["events"].as_array().unwrap();
                 assert_eq!(

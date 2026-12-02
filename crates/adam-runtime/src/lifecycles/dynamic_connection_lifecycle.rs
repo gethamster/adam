@@ -356,7 +356,11 @@ impl BoundDynamicConnections {
             .await?;
             let connections = normalize_prepared_connections(resolver, &value)?;
             if connection_descriptors(&connections) != prepared.descriptors {
-                return Err(format!("Dynamic connection resolver \"{slug}\" changed its accepted descriptors during restoration.").into());
+                // Never install a replacement under the accepted identity. Leaving the
+                // connection out makes each retained call's identity guard refuse it, while the
+                // session stays open instead of failing.
+                tracing::warn!(resolver = %slug, "dynamic connection changed its accepted descriptors during restoration");
+                continue;
             }
             updates.insert(slug, connections);
         }
@@ -739,7 +743,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_transport_drift_before_replacing_any_restored_connection() {
+    async fn transport_drift_is_never_installed_under_the_accepted_identity() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let ctx = test_context();
         let registry = Arc::new(RecordingRegistry::default());
@@ -761,15 +765,15 @@ mod tests {
             .with_connection_announcements(false);
         bound.evaluate(&ctx, &[], None).await.unwrap();
         changed.store(true, Ordering::SeqCst);
+        // The session stays open; retained calls find the connection unavailable and are refused.
+        bound.rehydrate(&ctx).await.unwrap();
+        let calls = registry.calls.lock();
+        assert_eq!(calls.len(), 2);
         assert!(
-            bound
-                .rehydrate(&ctx)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("changed its accepted descriptors")
+            calls[1].1.is_empty(),
+            "the drifted connection is left out: {:?}",
+            calls[1]
         );
-        assert_eq!(registry.calls.lock().len(), 1);
     }
 
     #[tokio::test]
