@@ -44,6 +44,29 @@ fn question(observed: Arc<Observations>, name: &str) -> ToolDefinition {
     )
 }
 
+/// Waits for the test to open one of its gates inside a durable step of the workflow body.
+async fn durable_gate(
+    ctx: &Arc<dyn adam_definitions::tool::WorkflowToolContext>,
+    name: &str,
+    observed: &Arc<Observations>,
+    gate: fn(&Observations) -> &tokio::sync::Semaphore,
+) {
+    let observed = observed.clone();
+    ctx.step(
+        name,
+        json!({}),
+        Arc::new(move |_| {
+            let observed = observed.clone();
+            Box::pin(async move {
+                gate(&observed).acquire().await.unwrap().forget();
+                Ok(json!(null))
+            })
+        }),
+    )
+    .await
+    .expect("durable fixture gate");
+}
+
 fn report(observed: Arc<Observations>, background: bool) -> ToolDefinition {
     workflow_tool(
         if background { "background" } else { "report" },
@@ -53,6 +76,7 @@ fn report(observed: Arc<Observations>, background: bool) -> ToolDefinition {
         Arc::new(move |_, ctx| {
             let observed = observed.clone();
             Box::pin(async move {
+                let steps = ctx.clone();
                 let question: Option<
                     adam_definitions::BoxFuture<
                         'static,
@@ -74,53 +98,74 @@ fn report(observed: Arc<Observations>, background: bool) -> ToolDefinition {
                 };
                 let updates = futures::stream::unfold(
                     (0, observed, question),
-                    move |(index, observed, mut question)| async move {
-                        match index {
-                            0 => {
-                                let gate = if background {
-                                    &observed.background_release
-                                } else {
-                                    &observed.report_release
-                                };
-                                if let Some(pending) = question.as_mut() {
-                                    tokio::select! {
-                                        answer = pending => {
-                                            assert!(answer.is_ok(), "unexpected report question failure");
-                                            observed.resumed.fetch_add(1, Ordering::SeqCst);
-                                            panic!("report-owner question resumed before cancellation");
+                    move |(index, observed, mut question)| {
+                        let steps = steps.clone();
+                        async move {
+                            match index {
+                                0 => {
+                                    let gate = if background {
+                                        &observed.background_release
+                                    } else {
+                                        &observed.report_release
+                                    };
+                                    if let Some(pending) = question.as_mut() {
+                                        tokio::select! {
+                                            answer = pending => {
+                                                assert!(answer.is_ok(), "unexpected report question failure");
+                                                observed.resumed.fetch_add(1, Ordering::SeqCst);
+                                                panic!("report-owner question resumed before cancellation");
+                                            }
+                                            permit = gate.acquire() => { permit.unwrap().forget(); }
                                         }
-                                        permit = gate.acquire() => { permit.unwrap().forget(); }
+                                    } else {
+                                        // A background body waits for outside work inside a durable
+                                        // step, so the engine never parks the run while it waits.
+                                        durable_gate(
+                                            &steps,
+                                            "backgroundProgressGate",
+                                            &observed,
+                                            |observed| &observed.background_release,
+                                        )
+                                        .await;
                                     }
-                                } else {
-                                    gate.acquire().await.unwrap().forget();
+                                    Some((
+                                        Ok(json!(if background {
+                                            "background-progress"
+                                        } else {
+                                            "owner-progress"
+                                        })),
+                                        (1, observed, question),
+                                    ))
                                 }
-                                Some((
-                                    Ok(json!(if background {
-                                        "background-progress"
+                                1 => {
+                                    let finish = if background {
+                                        &observed.background_finish
                                     } else {
-                                        "owner-progress"
-                                    })),
-                                    (1, observed, question),
-                                ))
-                            }
-                            1 => {
-                                let finish = if background {
-                                    &observed.background_finish
-                                } else {
-                                    &observed.report_finish
-                                };
-                                finish.acquire().await.unwrap().forget();
-                                observed.report_final.fetch_add(1, Ordering::SeqCst);
-                                Some((
-                                    Ok(json!(if background {
-                                        "background-final"
+                                        &observed.report_finish
+                                    };
+                                    if background {
+                                        durable_gate(
+                                            &steps,
+                                            "backgroundFinishGate",
+                                            &observed,
+                                            |observed| &observed.background_finish,
+                                        )
+                                        .await;
                                     } else {
-                                        "FINAL-MUST-NOT-REACH-CANCELLED-OWNER"
-                                    })),
-                                    (2, observed, question),
-                                ))
+                                        finish.acquire().await.unwrap().forget();
+                                    }
+                                    observed.report_final.fetch_add(1, Ordering::SeqCst);
+                                    Some((
+                                        Ok(json!(if background {
+                                            "background-final"
+                                        } else {
+                                            "FINAL-MUST-NOT-REACH-CANCELLED-OWNER"
+                                        })),
+                                        (2, observed, question),
+                                    ))
+                                }
+                                _ => None,
                             }
-                            _ => None,
                         }
                     },
                 );

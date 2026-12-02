@@ -475,17 +475,20 @@ mod fresh {
             .create_in_mode("open-old-approval", adam_protocol::RunMode::Conversation)
             .await;
         let old = fixture.wait_event(&parent, "input.requested", 0).await;
-        fixture.wait_event(&parent, "turn.completed", 0).await;
-        fixture.wait_event(&parent, "session.waiting", 0).await;
-        let before = fixture.events(&parent).await.len();
+        // An approval wait stays inside its owning turn: T0 neither completes nor waits.
+        let held = fixture.events(&parent).await;
+        assert!(kind(&held, "turn.completed").is_empty());
+        assert!(kind(&held, "session.waiting").is_empty());
+        let before = held.len();
         send(fixture, &parent, json!({"message":"FRESH-WHILE-APPROVAL"})).await;
         let requested = fixture.wait_event(&parent, "input.requested", before).await;
         let request = request_id(&requested);
         let turn = fixture
             .assert_fresh_question(&parent, std::slice::from_ref(&request))
             .await;
-        assert_ne!(turn, old["data"]["turnId"]);
-        // Native defaults withdraw the ended T0 approval when the user starts T1.
+        // The owner's fresh message steers the held turn instead of opening another one.
+        assert_eq!(turn, old["data"]["turnId"]);
+        // Native defaults withdraw the held T0 approval when the owner steers T0.
         // Configured standing-approval Join semantics are covered by the owning Harness control.
         let before_answer = fixture.events(&parent).await;
         assert_eq!(resolutions(&before_answer, &request_id(&old), "ignored"), 1);
@@ -513,12 +516,12 @@ mod fresh {
             kind(&events[boundary..], "turn.completed")
                 .iter()
                 .all(|event| event["data"]["turnId"] == turn),
-            "the genuine answer completes this same T1"
+            "the genuine answer completes this same steered turn"
         );
         assert_eq!(resolutions(&events, &request, "answered"), 1);
         assert!(kind(&events, "turn.cancelled").is_empty());
         eprintln!(
-            "CASE_COMPLETED withdrawn old approval does not revive T0; fresh Question T1 answers once"
+            "CASE_COMPLETED withdrawn old approval does not revive; steered fresh Question answers once"
         );
     }
 }
