@@ -5,9 +5,10 @@
 //! in-memory [`adam_workflow::Engine`] behind an [`ObservedStore`]: a `resumeHook` call is the
 //! store's `hook_received` append for that token, a `start` call is the run the store now holds
 //! (its input and attributes), and an injected storage fault stands in for an unexpected
-//! backing-store rejection. Inbox owners are small stub workflows that claim the tokens a real
-//! session would (with the same `sessionId` metadata), and `workflowEntry` itself is a stub that
-//! completes at once so `createSession` can be inspected without running a model.
+//! backing-store rejection. Inbox owners are stand-in sessions that the runtime accepts as real
+//! ones: `workflowEntry` runs on this deployment whose `SessionInbox` address is admitted with
+//! the run (`sessionId` = run id), as a native session's is. For a `createSession` start the same
+//! stub completes at once, so the started run can be inspected without running a model.
 //!
 //! Not ported, with reasons:
 //! - "detaches Workflow telemetry only from marked agent contexts": adam's `Engine::start` never
@@ -20,9 +21,10 @@
 //!   owner; `EntityConflictError` has no adam counterpart on the resume path.
 //!
 //! The `waitForCommandHookOwner` cases are ported in `wait_for_command_hook_owner.rs` (adam's
-//! owner lookup runs as a journaled step of the parent). The five activity-collector
-//! `createSession` cases are ported at the end of this file; porting them found that
-//! `createSession` never started the root collector, now fixed. The six `createSession trace seed
+//! owner lookup runs as a journaled step of the parent). The activity-collector `createSession`
+//! cases are ported at the end of this file; adam now admits the collector launch with the root
+//! session and starts it from inside that session, so they assert the admitted launch, and the
+//! failed-collector case runs on a real session in `session_runtime.rs`. The six `createSession trace seed
 //! allocation` cases need the instrumentation runtime, which sits above this crate; they are
 //! ported in `adam-instrumentation-runtime/tests/create_session_trace_seed_eve_ports.rs`
 //! (porting them found that `createSession` never allocated the session trace seed at ingress).
@@ -53,7 +55,9 @@ use adam_session::session_inbox::address::{
     SESSION_INBOX_SESSION_ID_METADATA_KEY, session_command_hook_token, session_inbox_hook_token,
 };
 use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
-use adam_workflow::{Engine, EngineConfig, MemoryStore, StartOptions, WorkflowError};
+use adam_workflow::{
+    Engine, EngineConfig, HookPurpose, MemoryStore, StartHook, StartOptions, WorkflowError,
+};
 use bytes::Bytes;
 use futures::StreamExt;
 use serde_json::{Value as JsonValue, json};
@@ -81,12 +85,7 @@ fn harness() -> Harness {
             ..EngineConfig::for_deployment("dpl_current")
         },
     );
-    register_inbox_owner(&engine);
-    engine
-        .registry()
-        .register_fn(workflow_entry_workflow_id(), |_ctx, _input| {
-            Box::pin(async { Ok(JsonValue::Null) })
-        });
+    register_workflow_entry(&engine);
     let runtime = SessionRuntime::new(engine.clone(), SessionRuntimeConfig::default());
     Harness {
         engine,
@@ -95,46 +94,62 @@ fn harness() -> Harness {
     }
 }
 
-const INBOX_OWNER: &str = "workflow//adam-session-tests//inbox-owner";
+/// Marks a `workflowEntry` input as a stand-in session owner rather than a `createSession` start.
+const STAND_IN_OWNER: &str = "adamTestStandInOwner";
 
-/// A stand-in session owner: claims each logical token's physical inbox hook with the same
-/// `sessionId` metadata a real session records (`metadata: null` models an owner whose identity
-/// cannot be hydrated), then accepts commands until a `reset` retires it.
-fn register_inbox_owner(engine: &Arc<Engine>) {
-    engine.registry().register_fn(INBOX_OWNER, |ctx, input| {
-        Box::pin(async move {
-            let token = input["token"].as_str().unwrap_or_default().to_string();
-            let metadata = match &input["sessionId"] {
-                JsonValue::String(session_id) => {
-                    Some(json!({ SESSION_INBOX_SESSION_ID_METADATA_KEY: session_id }))
+/// `workflowEntry` as these cases need it. A `createSession` start completes at once so its run
+/// can be inspected without a model. A stand-in owner behaves as a native session's inbox does:
+/// it runs as `workflowEntry` on this deployment, adopts the `SessionInbox` address admitted with
+/// its run (carrying `sessionId` = its run id), and accepts commands until a `reset` retires it.
+/// An owner seeded without a session id instead claims a later address with no identity
+/// metadata, the only way a native-shaped owner can lack one.
+fn register_workflow_entry(engine: &Arc<Engine>) {
+    engine
+        .registry()
+        .register_fn(workflow_entry_workflow_id(), |ctx, input| {
+            Box::pin(async move {
+                if input.get(STAND_IN_OWNER) != Some(&JsonValue::Bool(true)) {
+                    return Ok(JsonValue::Null);
                 }
-                _ => None,
-            };
-            let hook = ctx.create_hook(adam_workflow::ctx::HookOptions {
-                token: Some(session_inbox_hook_token(&token)),
-                metadata,
-                is_system: true,
-                ..Default::default()
-            });
-            hook.get_conflict().await?;
-            loop {
-                let command = hook.next().await?;
-                if command["kind"] == "reset" {
-                    return Ok::<JsonValue, WorkflowError>(JsonValue::Null);
+                let token = session_inbox_hook_token(input["token"].as_str().unwrap_or_default());
+                let hook = if input["sessionId"].is_string() {
+                    ctx.adopt_start_hook(&token, HookPurpose::SessionInbox)?
+                } else {
+                    ctx.create_hook(adam_workflow::ctx::HookOptions {
+                        token: Some(token),
+                        purpose: Some(HookPurpose::SessionInbox),
+                        is_system: true,
+                        ..Default::default()
+                    })
+                };
+                hook.get_conflict().await?;
+                loop {
+                    let command = hook.next().await?;
+                    if command["kind"] == "reset" {
+                        return Ok::<JsonValue, WorkflowError>(JsonValue::Null);
+                    }
                 }
-            }
-        })
-    });
+            })
+        });
 }
 
-/// Starts an owner run `run_id` claiming `token` and drives it to its park.
+/// Starts a stand-in session owner `run_id` claiming `token` and drives it to its park. With a
+/// session id (always the run id, as for a native session) the address is admitted with the run.
 async fn seed_owner(h: &Harness, run_id: &str, token: &str, session_id: Option<&str>) {
+    if let Some(session_id) = session_id {
+        assert_eq!(session_id, run_id, "a native session's id is its run id");
+    }
     h.engine
         .start(
-            INBOX_OWNER,
-            json!({ "token": token, "sessionId": session_id }),
+            &workflow_entry_workflow_id(),
+            json!({ STAND_IN_OWNER: true, "token": token, "sessionId": session_id }),
             StartOptions {
                 run_id: Some(run_id.to_string()),
+                start_hook: session_id.map(|session_id| StartHook {
+                    token: session_inbox_hook_token(token),
+                    purpose: HookPurpose::SessionInbox,
+                    metadata: Some(json!({ SESSION_INBOX_SESSION_ID_METADATA_KEY: session_id })),
+                }),
                 ..Default::default()
             },
         )
@@ -171,6 +186,24 @@ fn result_json(result: &SessionCommandResult) -> JsonValue {
 
 fn to_json(value: &impl serde::Serialize) -> JsonValue {
     serde_json::to_value(value).unwrap()
+}
+
+/// An accepted send's wire shape without its receipt, after checking the receipt: adam adds a
+/// receipt (absent in eve) once the owner's registered metadata proves the accepting session.
+fn accepted_send_json(result: &SessionCommandResult) -> JsonValue {
+    let mut value = result_json(result);
+    let receipt = value
+        .as_object_mut()
+        .and_then(|object| object.remove("receipt"))
+        .expect("an accepted send carries a verified receipt");
+    assert_eq!(receipt["sessionId"], value["sessionId"], "{receipt}");
+    assert!(
+        receipt["receiptId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "{receipt}"
+    );
+    value
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -237,7 +270,7 @@ async fn preserves_the_current_send_command_through_a_continuation_alias() {
         .unwrap();
 
     assert_eq!(
-        result_json(&result),
+        accepted_send_json(&result),
         json!({ "sessionId": "owner-run", "status": "accepted" })
     );
     assert_eq!(
@@ -247,6 +280,11 @@ async fn preserves_the_current_send_command_through_a_continuation_alias() {
 }
 
 /// "distinguishes an unclaimed inbox for a %s workflow" (all five statuses)
+///
+/// Adapted: eve answers `retryable: true` for a pending or running run, because its session
+/// claims its inbox only after boot. A native session's address is admitted atomically with its
+/// run, so an unclaimed address is never a session still starting: every status is plainly
+/// inactive, and nothing is started.
 #[tokio::test]
 async fn distinguishes_an_unclaimed_inbox_for_a_status_workflow() {
     for status in ["pending", "running", "completed", "failed", "cancelled"] {
@@ -283,12 +321,11 @@ async fn distinguishes_an_unclaimed_inbox_for_a_status_workflow() {
             .await
             .unwrap();
 
-        let expected = if status == "pending" || status == "running" {
-            json!({ "status": "session_not_active", "retryable": true })
-        } else {
-            json!({ "status": "session_not_active" })
-        };
-        assert_eq!(result_json(&result), expected, "{status}");
+        assert_eq!(
+            result_json(&result),
+            json!({ "status": "session_not_active" }),
+            "{status}"
+        );
         assert_eq!(
             h.engine
                 .store()
@@ -307,11 +344,14 @@ async fn distinguishes_an_unclaimed_inbox_for_a_status_workflow() {
     }
 }
 
-/// A failed status lookup is not authority to retire a still-live session's prompt.
+/// A failed status lookup is not authority to retire a still-live session's prompt. The owner's
+/// run is read before any command is written, so a live owner whose run cannot be read fails
+/// the dispatch without writing, and the same send is accepted once reads recover.
 #[tokio::test]
 async fn preserves_unknown_run_status_lookup_errors_without_retiring_the_session() {
     let h = harness();
-    support::seed_running_run(&h.engine, "session-1").await;
+    let token = session_command_hook_token("session-1");
+    seed_owner(&h, "session-1", &token, Some("session-1")).await;
     h.store.fail_run_reads("transient status read failure");
     let error = h
         .runtime
@@ -326,7 +366,7 @@ async fn preserves_unknown_run_status_lookup_errors_without_retiring_the_session
     assert!(matches!(cause.downcast_ref::<adam_workflow::WorldError>(),
         Some(adam_workflow::WorldError::Storage(message)) if message == "transient status read failure"));
     assert!(!adam_channel::inactive_prompt::is_unanswerable_response_error(error.as_ref()));
-    assert!(resumed(&h, &session_command_hook_token("session-1")).is_empty());
+    assert!(resumed(&h, &token).is_empty());
 
     h.store.disarm();
     let recovered = h
@@ -335,9 +375,10 @@ async fn preserves_unknown_run_status_lookup_errors_without_retiring_the_session
         .await
         .unwrap();
     assert_eq!(
-        result_json(&recovered),
-        json!({"status":"session_not_active", "retryable":true})
+        accepted_send_json(&recovered),
+        json!({"sessionId":"session-1", "status":"accepted"})
     );
+    assert_eq!(resumed(&h, &token).len(), 1);
 
     // Actual out-of-band native cancellation remains authoritative terminal state.
     h.engine.cancel_run("session-1", None).await.unwrap();
@@ -375,11 +416,14 @@ async fn preserves_unknown_run_status_lookup_errors_without_retiring_the_session
         result_json(&missing),
         json!({"status":"session_not_active"})
     );
-    assert!(
+    assert_eq!(
         h.store
             .log()
             .iter()
-            .all(|entry| entry.kind != "hook_received")
+            .filter(|entry| entry.kind == "hook_received")
+            .count(),
+        1,
+        "only the recovered send was written"
     );
 }
 
@@ -404,8 +448,12 @@ async fn dispatches_commands_through_the_stable_session_inbox() {
 }
 
 /// "does not report an accepted command as missing when metadata hydration fails"
+///
+/// Adapted: eve writes first and then finds it cannot name the accepting session. adam proves
+/// the owner's session identity from its registered hook before writing, so an owner without
+/// one is refused with an error (never reported as a missing session) and nothing is written.
 #[tokio::test]
-async fn does_not_report_an_accepted_command_as_missing_when_metadata_hydration_fails() {
+async fn refuses_an_owner_whose_session_identity_cannot_be_proved_before_writing() {
     let h = harness();
     seed_owner(&h, "owner", "alias", None).await;
 
@@ -415,8 +463,8 @@ async fn does_not_report_an_accepted_command_as_missing_when_metadata_hydration_
         .await
         .expect_err("identity cannot be resolved");
 
-    assert!(error.to_string().contains("command accepted"), "{error}");
-    assert_eq!(resumed(&h, "alias").len(), 1);
+    assert!(error.to_string().contains("session ID"), "{error}");
+    assert!(resumed(&h, "alias").is_empty());
 }
 
 /// "preserves the delivery payload through the stable session inbox"
@@ -433,7 +481,7 @@ async fn preserves_the_delivery_payload_through_the_stable_session_inbox() {
         .unwrap();
 
     assert_eq!(
-        result_json(&result),
+        accepted_send_json(&result),
         json!({ "sessionId": "session-1", "status": "accepted" })
     );
     assert_eq!(
@@ -466,7 +514,7 @@ async fn acknowledges_the_exact_delivery_accepted_by_the_session_inbox() {
         .unwrap();
 
     assert_eq!(
-        result_json(&result),
+        accepted_send_json(&result),
         json!({
             "sessionId": "session-1",
             "status": "accepted",
@@ -773,6 +821,8 @@ async fn starts_workflowentry_on_the_deployment_accepting_the_request() {
             "$eve.title": "hello",
             "$eve.trigger": "http",
             "$eve.type": "session",
+            // Untraced runs keep no terminal history (adam's trace-derived run retention).
+            "$retention": "0",
         })
     );
 }
@@ -940,6 +990,8 @@ async fn serializes_the_channel_request_id_into_workflow_context() {
             "$eve.title": "hello",
             "$eve.trigger": "http",
             "$eve.type": "session",
+            // Untraced runs keep no terminal history (adam's trace-derived run retention).
+            "$retention": "0",
         })
     );
 }
@@ -1178,7 +1230,19 @@ fn fail_run_creation(h: &Harness, nth: usize, message: &str) {
     });
 }
 
+/// The collector launch a root session was admitted with. adam starts the collector inside the
+/// admitted session rather than at ingress, so a session start that fails never leaves one behind.
+fn admitted_collector_start(entry: &adam_workflow::WorkflowRun) -> &JsonValue {
+    let launch = &entry.input["activityCollectorStart"];
+    assert!(launch.is_object(), "{}", entry.input);
+    launch
+}
+
 /// "starts one collector and injects its opaque sink for a root channel with renderers"
+///
+/// Adapted: the one collector is admitted with the session (and started by it, see
+/// `a_session_whose_collector_cannot_start_runs_without_activity` in `session_runtime.rs`), not
+/// started at ingress.
 #[tokio::test]
 async fn starts_one_collector_and_injects_its_opaque_sink_for_a_root_channel_with_renderers() {
     install_bundle().await;
@@ -1189,18 +1253,18 @@ async fn starts_one_collector_and_injects_its_opaque_sink_for_a_root_channel_wit
         .await
         .unwrap();
 
-    let collectors = runs_of(&h, activity_collector_workflow_id()).await;
-    assert_eq!(collectors.len(), 1);
-    let collector = &collectors[0];
-    let token = collector.input["token"].as_str().expect("a token");
-    assert_eq!(token.len(), 43);
-    assert!(collector.input["serializedContext"].is_object());
-
-    let entry = started_entry(&h).await;
-    assert_eq!(
-        entry.input["activityCollectorRunId"],
-        json!(collector.run_id)
+    assert!(
+        runs_of(&h, activity_collector_workflow_id())
+            .await
+            .is_empty()
     );
+    let entry = started_entry(&h).await;
+    let launch = admitted_collector_start(&entry);
+    assert_eq!(launch["deploymentId"], "dpl_current");
+    assert_eq!(entry.input["activityCollectorRunId"], launch["runId"]);
+    let token = launch["input"]["token"].as_str().expect("a token");
+    assert_eq!(token.len(), 43);
+    assert!(launch["input"]["serializedContext"].is_object());
     let sink_url = entry.input["serializedContext"]["eve.activityObserver"]["sink"]["url"]
         .as_str()
         .expect("an activity sink")
@@ -1233,11 +1297,11 @@ async fn uses_independent_collector_retention_when_session_timeout_is_disabled()
         .await
         .unwrap();
 
-    let collectors = runs_of(&h, activity_collector_workflow_id()).await;
-    assert_eq!(collectors.len(), 1);
+    let entry = started_entry(&h).await;
     let expires_at: chrono::DateTime<chrono::Utc> =
-        serde_json::from_value(collectors[0].input["expiresAt"].clone()).unwrap();
-    let retention = expires_at - collectors[0].created_at;
+        serde_json::from_value(admitted_collector_start(&entry)["input"]["expiresAt"].clone())
+            .unwrap();
+    let retention = expires_at - entry.created_at;
     assert!(
         (retention - chrono::Duration::hours(24))
             .num_seconds()
@@ -1245,42 +1309,21 @@ async fn uses_independent_collector_retention_when_session_timeout_is_disabled()
             < 60,
         "{retention}"
     );
-    let entry = started_entry(&h).await;
     assert!(entry.input["sessionTimeoutMs"].is_null(), "{}", entry.input);
 }
 
-/// "starts the root without activity when collector launch fails"
-#[tokio::test]
-async fn starts_the_root_without_activity_when_collector_launch_fails() {
-    install_bundle().await;
-    let h = harness();
-    fail_run_creation(&h, 0, "collector failed");
-
-    h.runtime
-        .create_session(activity_input("hello"))
-        .await
-        .unwrap();
-
-    let entry = started_entry(&h).await;
-    assert!(
-        entry.input["serializedContext"]
-            .get("eve.activityObserver")
-            .is_none()
-    );
-    assert!(
-        entry
-            .input
-            .get("activityCollectorRunId")
-            .is_none_or(JsonValue::is_null)
-    );
-}
+// "starts the root without activity when collector launch fails" now runs on a real session:
+// `a_session_whose_collector_cannot_start_runs_without_activity` in `session_runtime.rs`.
 
 /// "cancels the collector when root workflow startup fails"
+///
+/// Adapted: the collector is started only by the admitted session, so a root start that fails
+/// leaves no collector to cancel.
 #[tokio::test]
-async fn cancels_the_collector_when_root_workflow_startup_fails() {
+async fn leaves_no_collector_when_root_workflow_startup_fails() {
     install_bundle().await;
     let h = harness();
-    fail_run_creation(&h, 1, "root start failed");
+    fail_run_creation(&h, 0, "root start failed");
 
     let error = h
         .runtime
@@ -1289,14 +1332,19 @@ async fn cancels_the_collector_when_root_workflow_startup_fails() {
         .expect_err("root start fails");
     assert!(error.to_string().contains("root start failed"), "{error}");
 
-    let collectors = runs_of(&h, activity_collector_workflow_id()).await;
-    assert_eq!(collectors.len(), 1);
-    let cancellations = h.store.cancellations_of(&collectors[0].run_id);
-    assert_eq!(cancellations.len(), 1, "{cancellations:?}");
-    assert_eq!(
-        cancellations[0].payload,
-        Some(json!("Root session creation did not complete"))
+    assert!(
+        runs_of(&h, activity_collector_workflow_id())
+            .await
+            .is_empty()
     );
+    let created: Vec<_> = h
+        .store
+        .log()
+        .into_iter()
+        .filter(|observed| observed.kind == "run_created")
+        .collect();
+    assert_eq!(created.len(), 1, "only the failed root start: {created:?}");
+    assert!(created[0].faulted);
 }
 
 /// "does not inspect continuation ownership after accepting a root candidate"
@@ -1332,6 +1380,20 @@ mod capability_diagnostics {
         }
     }
     struct Capture(Events);
+
+    /// Installs the capture process-wide, once. A thread-scoped subscriber races with other
+    /// cases in this binary that reach the same log callsites first and cache them as disabled.
+    fn capture() -> Events {
+        static EVENTS: std::sync::OnceLock<Events> = std::sync::OnceLock::new();
+        EVENTS
+            .get_or_init(|| {
+                let events = Events::default();
+                tracing::subscriber::set_global_default(Capture(events.clone()))
+                    .expect("no other global subscriber in this test binary");
+                events
+            })
+            .clone()
+    }
     impl tracing::Subscriber for Capture {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
             true
@@ -1402,8 +1464,8 @@ mod capability_diagnostics {
                 )
                 .await;
             }
-            let events = Events::default();
-            let _guard = tracing::subscriber::set_default(Capture(events.clone()));
+            let events = capture();
+            events.lock().clear();
             let error = match operation {
                 "create" | "subagent-create" | "observer-create" | "activity-create" => {
                     h.store
@@ -1464,9 +1526,13 @@ mod capability_diagnostics {
                     .is_some()
             );
             let logs = events.lock();
+            // The activity collector now starts inside the admitted session, so an
+            // activity-rendering start that fails at ingress fails as the root run's start; its
+            // freshly minted sink token must be redacted like any other capability.
             let expected = match operation {
-                "create" | "subagent-create" | "observer-create" => "failed to start workflow run",
-                "activity-create" => "failed to start activity collector",
+                "create" | "subagent-create" | "observer-create" | "activity-create" => {
+                    "failed to start workflow run"
+                }
                 "lookup" => "failed to resolve session by continuation token",
                 _ => "failed to dispatch session command",
             };
@@ -1476,8 +1542,11 @@ mod capability_diagnostics {
                     event
                         .get("message")
                         .is_some_and(|message| message == expected)
+                        && event
+                            .get("error")
+                            .is_some_and(|error| error.contains("backing-store outage for "))
                 })
-                .expect("actual transport failure diagnostic");
+                .unwrap_or_else(|| panic!("{operation}: actual transport failure diagnostic"));
             assert!(!diagnostic["error_id"].is_empty());
             assert!(diagnostic["error"].contains("backing-store outage"));
             assert!(diagnostic["error_detail"].contains("[redacted]"));
@@ -1485,6 +1554,23 @@ mod capability_diagnostics {
                 assert_eq!(diagnostic["command"], "send");
             }
             let text = format!("{logs:?}");
+            if operation == "activity-create" {
+                let sink = h
+                    .store
+                    .log()
+                    .iter()
+                    .filter(|event| event.kind == "run_created")
+                    .find_map(|event| {
+                        event.payload.as_ref()?["serializedContext"]["eve.activityObserver"]["sink"]
+                            ["url"]
+                            .as_str()
+                            .map(str::to_owned)
+                    })
+                    .expect("the failed start carried its activity sink");
+                let sink_token = sink.rsplit('/').next().unwrap().to_string();
+                assert_eq!(sink_token.len(), 43, "{sink}");
+                known.extend([sink, sink_token]);
+            }
             for capability in &known {
                 assert!(
                     !text.contains(capability),
