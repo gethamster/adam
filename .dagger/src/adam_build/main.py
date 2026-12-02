@@ -30,13 +30,16 @@ WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-
 SHELL_TESTS = ["sh", "-c", "cargo test --locked --no-fail-fast -p adam-sandbox-shell; "
                "cargo test --locked --no-fail-fast -p adam-runtime --test bounded_grep --test sandbox_workspace_folders_scenario"]
 SHELL_TEST_SECONDS = 600
-# The Releases worker stops the whole build call at 3540 s. The tests get what
-# the binary build left of TEST_DEADLINE_SECONDS (counted from this function's
-# start, leaving room for engine start-up, export and a margin), at most
-# WORKSPACE_TEST_SECONDS; with under a minute left they are skipped and the
-# report says so, so a slow build never loses its publish.
+# The Releases worker stops the whole build call at 3540 s, counted from before
+# the engine connects and this module loads until the output is exported, and
+# when the call's log passes 4 MiB. The tests get what the binary build and
+# packaging left of TEST_DEADLINE_SECONDS (counted from this function's start),
+# at most WORKSPACE_TEST_SECONDS; with under a minute left they are skipped and
+# the report says so, so a slow build never loses its publish. The 840 s left
+# over covers module load before this function, the report merge, the export
+# and a margin. scripts/test-report.py keeps the test output out of the log.
 WORKSPACE_TEST_SECONDS = 2400
-TEST_DEADLINE_SECONDS = 3060
+TEST_DEADLINE_SECONDS = 2700
 # The dev-profile test binaries are statically linked and large, so they build
 # without debug info in their own cache. That cache persists like the release
 # target, emptied by the guard once it holds more than TEST_TARGET_GIB; the run is

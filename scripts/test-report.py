@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Run a test command as a report, never as a gate.
 
-Streams and saves the command's output, records each libtest result line
-under its test binary, and writes the summary as JSON. Test failures, compile
-errors and timeouts are recorded in the report and this script still exits 0,
-so the caller's build continues. Only a failure to write the report is an error.
+Saves the command's output to <name>.log only (at most LOG_LIMIT bytes),
+records each libtest result line under its test binary, writes the summary as
+JSON and prints a summary of at most a few KB. The build's own log is capped
+by the Releases worker (4 MiB for the whole call), so the test output must
+never reach stdout. Test failures, compile errors and timeouts are recorded in
+the report and this script still exits 0, so the caller's build continues. Only a failure to write the report is an error.
 """
 import argparse
 import json
@@ -13,7 +15,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -27,12 +28,20 @@ DOCTESTS = re.compile(r'^\s+Doc-tests (?P<crate>\S+)')
 TARGET = re.compile(r'^error: (?:test failed, to rerun pass `(?P<rerun>[^`]+)`|could not compile `(?P<crate>[^`]+)` \((?P<kind>[^)]+)\))')
 STATUS = {'ok': 'passed', 'FAILED': 'failed', 'ignored': 'ignored'}
 MIN_SECONDS = 60
+# Only these lines matter to parse(); everything else stays in the log file.
+RELEVANT = re.compile(r'^(?:test |error: |\s+Running |\s+Doc-tests )')
+LOG_LIMIT = 64 * 1024 * 1024
+# The printed summary names at most this many failures of each kind, each cut
+# to SUMMARY_LINE characters: about 10 KB in all.
+SUMMARY_NAMES = 25
+SUMMARY_LINE = 200
 
 
 def run(command, log_path, timeout):
-    """Stream combined output to stdout and the log; return lines, exit code and whether it timed out."""
+    """Save combined output to the log; return the lines parse() needs, exit code and whether it timed out."""
     lines = []
     expired = threading.Event()
+    written = 0
     with log_path.open('w', encoding='utf-8') as log:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, errors='replace', start_new_session=True)
@@ -45,9 +54,13 @@ def run(command, log_path, timeout):
         timer.start()
         try:
             for line in process.stdout:
-                sys.stdout.write(line)
-                log.write(line)
-                lines.append(line.rstrip('\n'))
+                if written < LOG_LIMIT:
+                    log.write(line)
+                    written += len(line)
+                    if written >= LOG_LIMIT:
+                        log.write(f'[log truncated at {LOG_LIMIT} bytes; results are still counted]\n')
+                if RELEVANT.match(line):
+                    lines.append(line.rstrip('\n'))
             code = process.wait()
         finally:
             timer.cancel()
@@ -136,11 +149,17 @@ def main():
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f"test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
           f"{counts['ignored']} ignored, exit {code}{', timed out' if timed_out else ''}{', skipped' if skipped else ''}")
-    print(f"{counts['failed_targets']} failed test targets")
-    for name in results['failed_targets']:
-        print(f'FAILED TARGET {name}')
-    for name in results['failed']:
-        print(f'FAILED {name}')
+    print(f"{counts['failed_targets']} failed test targets; full output in {log_path.name}")
+    summarise('FAILED TARGET', results['failed_targets'])
+    summarise('FAILED', results['failed'])
+
+
+def summarise(label, names):
+    """Print the first SUMMARY_NAMES names, each shortened; the JSON report has all of them."""
+    for name in names[:SUMMARY_NAMES]:
+        print(f'{label} {name[:SUMMARY_LINE]}')
+    if len(names) > SUMMARY_NAMES:
+        print(f'{label}: {len(names) - SUMMARY_NAMES} more in the JSON report')
 
 
 if __name__ == '__main__':
