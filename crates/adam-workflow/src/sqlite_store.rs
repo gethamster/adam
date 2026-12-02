@@ -129,6 +129,9 @@ pub struct SqliteStore {
     /// arrival order and always win the SQLite write lock on its first attempt once it holds the
     /// permit, so `busy_timeout`/SQLITE_BUSY never has anything left to arbitrate.
     write_lock: Arc<Semaphore>,
+    /// For [`SqliteStore::in_memory`]: the private directory holding its throwaway database
+    /// file, removed when the last clone of the store is dropped.
+    _scratch: Option<Arc<tempfile::TempDir>>,
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -313,13 +316,27 @@ impl SqliteStore {
         Self::connect(&url).await
     }
 
-    /// An in-memory database (one connection so the schema persists).
+    /// A private throwaway database for tests and local tools, deleted with the store.
+    ///
+    /// It is a file in its own temporary directory rather than `sqlite::memory:`: an in-memory
+    /// database exists only on the connection that created it, so when the pool replaces its
+    /// connection (for example after a query is cancelled) the replacement opened an empty
+    /// database and every later read failed with "no such table". One pooled connection keeps
+    /// the previous serialized access.
     pub async fn in_memory() -> Result<Self, WorldError> {
-        Self::connect_with(
-            SqliteConnectOptions::from_str("sqlite::memory:").map_err(storage)?,
-            1,
-        )
-        .await
+        let directory = tempfile::Builder::new()
+            .prefix("adam-workflow-store-")
+            .tempdir()
+            .map_err(|error| WorldError::Storage(error.to_string()))?;
+        let options = SqliteConnectOptions::new()
+            .filename(directory.path().join("store.sqlite"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(10));
+        let mut store = Self::connect_with(options, 1).await?;
+        store._scratch = Some(Arc::new(directory));
+        Ok(store)
     }
 
     pub async fn connect(url: &str) -> Result<Self, WorldError> {
@@ -397,6 +414,7 @@ impl SqliteStore {
             clock: Arc::new(SystemClock),
             retention_ttl: DEFAULT_RETENTION_TTL,
             write_lock: Arc::new(Semaphore::new(1)),
+            _scratch: None,
         })
     }
 
