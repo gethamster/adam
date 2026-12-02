@@ -22,23 +22,12 @@ pub(super) struct CallRow {
     pub(super) background: Option<adam_harness::execute_tool::PreparedRuntimeWorkflowTask>,
     pub(super) blocking: Option<adam_harness::execute_tool::PreparedRuntimeWorkflowTask>,
     pub(super) workflow_input: Option<Box<crate::tools::workflow::types::WorkflowToolRunInput>>,
-    pub(super) requester: Option<adam_protocol::SessionAuthContext>,
     pub(super) clearance_owner: Option<adam_harness::usage_handoff::ProviderCallOwner>,
     pub(super) task_id: Option<String>,
     pub(super) task_run_id: Option<String>,
     pub(super) cleared: Option<(NativeCallClearance, Option<Box<SessionDeliveryDecision>>)>,
     pub(super) outcome: Option<NativeCallOutcome>,
     pub(super) order: usize,
-}
-fn requester(input: &JsonValue) -> SessionResult<Option<adam_protocol::SessionAuthContext>> {
-    input
-        .get("serializedContext")
-        .and_then(|c| c.get(adam_context::keys::AUTH_KEY.name()))
-        .filter(|v| !v.is_null())
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(Into::into)
 }
 fn name(request: &RuntimeActionRequest) -> SessionResult<&str> {
     match request {
@@ -356,7 +345,6 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
                         background: background.clone(),
                         blocking: blocking.clone(),
                         workflow_input: None,
-                        requester: requester(&binding.original_input)?,
                         clearance_owner: None,
                         task_id: None,
                         task_run_id: None,
@@ -625,7 +613,6 @@ impl DeliveryCapture {
                     background: background.clone(),
                     blocking: blocking.clone(),
                     workflow_input: None,
-                    requester: requester(&self.0.input)?,
                     clearance_owner: None,
                     task_id: None,
                     task_run_id: None,
