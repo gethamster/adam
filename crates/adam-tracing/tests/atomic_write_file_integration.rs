@@ -2,8 +2,8 @@
 //! [`adam_tracing::atomic_write_file`], which already implements the write-temp-then-rename
 //! semantics of eve's `atomicWriteFile` (see `src/local_trace_span_processor.rs`, which has its
 //! own unit-level `atomic_write_leaves_no_temp_file_behind`; these are the integration-boundary
-//! ports of the same three eve cases). adam ships no Windows target (see `release.yml`'s
-//! macOS/Linux matrix), so eve's `it.skipIf(process.platform === "win32")` guard on the
+//! ports of the same three eve cases). adam ships no Windows target, so eve's
+//! `it.skipIf(process.platform === "win32")` guard on the
 //! concurrent-reader case does not apply here.
 
 use std::collections::HashSet;

@@ -9,8 +9,7 @@
 # <name>` and `xtask conformance --model <name>` resolve a registered short name to its `id` and
 # forward it as `ADAM_E2E_MODEL` to each fixture's evals process (see `e2e/e2e-config`, ported
 # from eve's `e2e/fixtures/e2e-config`), but only run against one when `--model` selects it
-# explicitly, since it needs live provider credentials — `.github/workflows/nightly-evals.yml`'s
-# `real-model-evals` job is the one place that does.
+# explicitly, since it needs live provider credentials.
 #
 # `worlds` drives which `adam-workflow` `WorldStore` backend a fixture is spawned against.
 # `sqlite` is the default and always runs (`adam-workflow::SqliteStore` against a scratch file).

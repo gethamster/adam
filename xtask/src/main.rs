@@ -12,11 +12,10 @@
 //!   build; `e2e`, `conformance`, and `ci` run it automatically (see `extension_fixtures.rs`).
 //!   `e2e`/`conformance` also accept `--fixture <dir>` (repeatable) to run only those fixtures.
 //! - `soak`: a long-running chaos soak over `adam-workflow` (see `soak.rs`).
-//! - `ci [lint|test|e2e]`: run the same static/test gates as `.github/workflows/ci.yml`'s
-//!   `lint`/`test`/`e2e` jobs (all of them when no group is given), locally and in the same order
-//!   (decision 14's "Static gates"), so a contributor can reproduce a CI failure without pushing.
-//!   `ci e2e --shard K/N` is the CI flavour of `e2e` (see `ci_e2e.rs`). The nightly real-model
-//!   job in `.github/workflows/nightly-evals.yml` is not reproduced here (it needs live model
+//! - `ci [lint|test|e2e]`: run the `lint`/`test`/`e2e` static/test gates (all of them when no group
+//!   is given), locally and in the same order (decision 14's "Static gates"), so a contributor can
+//!   reproduce a CI failure without pushing. `ci e2e --shard K/N` is the CI flavour of `e2e` (see
+//!   `ci_e2e.rs`). The nightly real-model job is not reproduced here (it needs live model
 //!   credentials).
 
 // Repo tooling: it reads the process environment and spawns cargo. The workspace lint exists for
@@ -303,7 +302,7 @@ fn main() -> Result<()> {
 }
 
 /// Runs a subprocess and turns a non-zero exit into an error, printing a banner first so the
-/// step boundaries are visible in the log (mirrors each `- name:` step of `ci.yml`'s jobs).
+/// step boundaries are visible in the log.
 fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<()> {
     println!("xtask ci: {label}");
     let mut command = std::process::Command::new(cmd);
@@ -320,7 +319,7 @@ fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> 
     Ok(())
 }
 
-/// Runs the same static/test gates as `.github/workflows/ci.yml`, in the same order: fmt,
+/// Runs the static/test gates in order: fmt,
 /// clippy, `cargo deny check`, `cargo xtask check-deps`, the `cargo doc` lint gate (the `lint`
 /// job), the workspace test suite (the `test` job), and `cargo xtask e2e` (sqlite, the `e2e`
 /// job, via `ci_e2e`: sharded with `--shard K/N`). `group` selects one of those jobs
