@@ -168,6 +168,7 @@ async fn steering_retires_the_call_so_typed_and_button_approvals_cannot_run_it()
     );
     assert_eq!(executions.load(Ordering::SeqCst), 0);
     let typed = advance(&harness, steered, text("approve")).await;
+    let before_button = calls.load(Ordering::SeqCst);
     let button = advance(
         &harness,
         typed,
@@ -177,6 +178,11 @@ async fn steering_retires_the_call_so_typed_and_button_approvals_cannot_run_it()
         },
     )
     .await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        before_button,
+        "a stale answer to a retired approval is not a message and asks the model nothing"
+    );
     let replied = advance(&harness, button, text("What is next?")).await;
     assert_eq!(
         executions.load(Ordering::SeqCst),
@@ -184,9 +190,10 @@ async fn steering_retires_the_call_so_typed_and_button_approvals_cannot_run_it()
         "superseded call never executes"
     );
     assert!(get_pending_input_batches(replied.state.as_ref()).is_empty());
-    assert!(
-        calls.load(Ordering::SeqCst) >= 5,
-        "steering, stale answers and next message receive model replies"
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        4,
+        "the first message, steering, the typed text and the next message receive model replies"
     );
     assert!(
         serde_json::to_string(&replied.history)
