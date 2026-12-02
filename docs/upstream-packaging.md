@@ -1,6 +1,6 @@
 # Upstream npm packaging source evidence
 
-> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository.
 
 This bounded review uses the existing frozen ledgers: AI `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`, Eve `8aba0f6a6ee3c719bd4465e5849b9a53011c126a`, interval September 20 through October 20, 2026 at `22:37:13Z`. It does not move collection cutoffs, implement behavior or certify a release. Explicit source-disposition corrections are recorded below.
 

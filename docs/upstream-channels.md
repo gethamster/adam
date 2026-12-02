@@ -1,6 +1,6 @@
 # Chat SDK and channel upstream receipts
 
-> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository.
 
 The inventory below records all 69 Chat SDK PRs in the collector’s frozen September 20–October 20, 2026 window. A pending row has no completed behavioral disposition. This file does not establish whole-repository parity or release qualification.
 

@@ -1,6 +1,6 @@
 # Model upstream port evidence
 
-> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository.
 
 This records bounded native behavior reviewed against `vercel/ai` at frozen commit
 `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`. It does not establish exhaustive
