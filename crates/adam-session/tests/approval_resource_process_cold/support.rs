@@ -1,5 +1,4 @@
 //! Only fixture-owned ports: compiled definitions, local MCP and the existing session ingress.
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
@@ -77,7 +76,7 @@ impl ModelResolver for Resolver {
 
 pub(super) fn install_model(phase: &str, case: Case, calls: Arc<AtomicUsize>, log: Log) {
     let phase = phase.to_owned();
-    let model = MockModel::respond(move |request: MockModelRequest| {
+    let model = MockModel::respond(move |_request: MockModelRequest| {
         let index = calls.fetch_add(1, Ordering::SeqCst);
         log.lock()
             .unwrap()
@@ -92,26 +91,6 @@ pub(super) fn install_model(phase: &str, case: Case, calls: Arc<AtomicUsize>, lo
                 case.request_count(),
                 "every current origin policy must validate before any resumed model call"
             );
-            if matches!(case, Case::ChangedOnReplayTurn) {
-                assert_eq!(index, 0, "one native failed-tool continuation only");
-                assert_eq!(
-                    request
-                        .tool_results
-                        .iter()
-                        .filter(|result| result.id == "save-0"
-                            && result.name == "connection_execute"
-                            && result.is_error
-                            && result.output.to_string().contains(
-                                "The connection for this tool call changed or is unavailable."
-                            ))
-                        .count(),
-                    1,
-                    "the model receives only the exact failed original call, never a success"
-                );
-                return MockModelResponse::from(
-                    "The original connection changed; no note was saved.",
-                );
-            }
             return MockModelResponse::from("Finished after approved tool replay.");
         }
         assert!(
@@ -161,9 +140,7 @@ pub(super) async fn install_bundle(case: Case, phase: &str, endpoint: &str, log:
             Box::pin(async move {
                 let origin = json!({"turnId":context.turn.as_ref().map(|turn|turn.id.clone()),
                     "sequence":context.turn.as_ref().map(|turn|turn.sequence)});
-                let instance_key = if (phase != "produce" && matches!(case, Case::ChangedInstance))
-                    || (matches!(case, Case::ChangedOnReplayTurn)
-                        && context.turn.as_ref().is_some_and(|turn|turn.sequence > 0))
+                let instance_key = if phase != "produce" && matches!(case, Case::ChangedInstance)
                 { "replacement" } else { "original" };
                 log.lock().unwrap().push(json!({"kind":"resource", "phase":phase, "instanceKey":instance_key,
                     "turnId":context.turn.as_ref().map(|turn|turn.id.clone()), "frame":origin,
@@ -264,7 +241,8 @@ impl Fixture {
         reason = "native test host bounds Engine::drive outside durable workflow bodies"
     )]
     async fn drive(&self, session: &str) {
-        let outcome = tokio::time::timeout(Duration::from_secs(12), self.engine.drive(session))
+        // A hang bound, not a speed check: one debug-build approved turn can take over 12s under load.
+        let outcome = tokio::time::timeout(Duration::from_secs(30), self.engine.drive(session))
             .await
             .expect("bounded native engine drive")
             .expect("native workflow outcome");

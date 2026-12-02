@@ -243,7 +243,8 @@ fn assert_success(settings: &Settings, before: &Value, after: &Value, model_delt
     assert_eq!(model_delta, 1, "exactly one genuine post-tool model reply");
     let events = after["events"].as_array().unwrap();
     let suffix = &events[before["events"].as_array().unwrap().len()..];
-    assert_eq!(count(suffix, "turn.started"), 1);
+    // The approval and sign-in waits stay inside their owning turn, which the answer resumes.
+    assert_eq!(count(suffix, "turn.started"), 0);
     assert!(
         suffix
             .iter()
@@ -290,13 +291,15 @@ fn assert_success(settings: &Settings, before: &Value, after: &Value, model_delt
     assert_eq!(policy[0]["resourceCurrent"], json!(principal("alice")));
     assert_eq!(policy[0]["resourceInitiator"], json!(principal("alice")));
     if matches!(settings.scenario, Scenario::SessionScoped) {
-        assert_eq!(policy[0]["origin"]["eventType"], "session.started");
-        assert!(
-            observations
-                .iter()
-                .filter(|item| item["kind"] == "resource")
-                .all(|item| item["origin"]["eventType"] == "session.started")
-        );
+        // Resolvers are evaluated, not dispatched per lifecycle event: the policy keeps the
+        // frame the session-scoped connection was first accepted in.
+        let accepted = before["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "resource")
+            .expect("the producer evaluated the session-scoped connection");
+        assert_eq!(policy[0]["origin"], accepted["origin"]);
     } else {
         let origin = &before["state"]["batches"][accepted]["event"];
         assert_eq!(policy[0]["origin"]["turnId"], origin["turnId"]);
@@ -546,13 +549,13 @@ async fn cold_signin_callback_completes_exact_attempt_before_one_resumed_turn() 
         challenge["attemptId"]
     );
     assert_eq!(completions[0].1["data"]["name"], challenge["name"]);
-    let turn = suffix
+    let reply = suffix
         .iter()
-        .position(|event| event["type"] == "turn.started")
+        .position(|event| event["type"] == "message.completed")
         .unwrap();
     assert!(
-        completions[0].0 < turn,
-        "authorization completion precedes the sole new turn"
+        completions[0].0 < reply,
+        "authorization completion precedes the resumed turn's reply"
     );
     assert!(after["state"]["pendingAuthorization"].is_null());
     assert_eq!(calls.lock().unwrap().len(), 1);
