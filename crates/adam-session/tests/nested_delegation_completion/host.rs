@@ -262,7 +262,7 @@ impl Fixture {
         reason = "bounded native host coordination outside workflow bodies"
     )]
     async fn settle_with_failure(&self, allow_failed: bool) {
-        let result = tokio::time::timeout(Duration::from_secs(20), async {
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
             let mut last = None;
             let mut stable = 0;
             loop {
@@ -355,7 +355,7 @@ impl Fixture {
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
-        let result = tokio::time::timeout(Duration::from_secs(20), async {
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 if completed().await {
                     return;

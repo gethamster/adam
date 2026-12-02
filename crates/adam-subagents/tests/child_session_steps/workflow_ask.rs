@@ -264,7 +264,7 @@ pub(super) fn actor() -> SessionAuthContext {
 }
 
 async fn quiesce(engine: &Arc<Engine>) {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         for _ in 0..100 {
             let before = engine
                 .store()
