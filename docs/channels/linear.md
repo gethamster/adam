@@ -15,7 +15,7 @@ access token and webhook secret are always supplied the portable way. See
 `agent/channels/linear.rs` wraps `adam::channels::linear::linear_channel::linear_channel` in
 `adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom.md)). Add
 `adam-channel-linear` as a direct dependency alongside `adam`. To let the agent search and update
-Linear through MCP, install the separate [Linear connection](../connections/overview.md).
+Linear through MCP, install the separate Linear connection with `adam add connection/linear`.
 
 1. Create the Linear OAuth app and enable Agent Session events.
 2. Configure the OAuth authorize URL with `actor=app` and grant the app scopes that let it appear

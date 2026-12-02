@@ -37,9 +37,8 @@ See [Auth & route protection](../auth-and-route-protection.md).
 
 ## Persist workflow state
 
-`adam-workflow`'s default `SqliteStore` persists run state to a database file (check
-`crates/adam-workflow/src/` for the exact default path under `.adam/`, and whether it's
-configurable via an environment variable or CLI flag). Mount that file's directory on persistent
+The server persists run state to `.adam/adam.db` under the app root. `ADAM_DB` sets another path,
+and `ADAM_STORE=memory` keeps it in memory instead. Mount that file's directory on persistent
 storage so runs survive process and container replacement.
 
 SQLite is a single-process store and adam has no server database. Run one harness process per
@@ -101,8 +100,9 @@ research.example.com {
 
 Apply the authentication, persistent storage, and sandbox configuration above to each member. If
 agents delegate to one another, configure an explicit remote or workspace subagent transport with
-the peer's URL and credentials — see [Remote agents](../remote-agents.md). Ensure callback URLs
-are reachable from the services that call them.
+the peer's URL and credentials — see [Subagents](../../subagents/index.md)
+and [Remote agents](../remote-agents.md). Ensure callback URLs are reachable from the services that
+call them.
 
 ### Add a peer frontend
 

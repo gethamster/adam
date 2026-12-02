@@ -114,7 +114,7 @@ suspend independently. A default workflow tool can suspend too, with its origina
 still pending. Declare background work with `#[adam::workflow_tool(background)]`; `#[adam::tool]` always executes
 inside its initiating step.
 
-An awaited workflow operation provides the durable wait. See [background execution](../tools#background-execution) and
+An awaited workflow operation provides the durable wait. See [background execution](../tools/overview.md#background-execution) and
 [workflow suspension](../tools/workflows.md#how-suspension-works) for the execution and result rules.
 
 ## Message delivery and steering
