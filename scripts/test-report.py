@@ -26,10 +26,15 @@ DOCTESTS = re.compile(r'^\s+Doc-tests (?P<crate>\S+)')
 # Cargo names every test target that failed, including one that crashed or
 # failed to build before printing any per-test result.
 TARGET = re.compile(r'^error: (?:test failed, to rerun pass `(?P<rerun>[^`]+)`|could not compile `(?P<crate>[^`]+)` \((?P<kind>[^)]+)\))')
+# scripts/test-runner.py stops a binary at its time cap, says what it planned and
+# what the deadline left out.
+TIMED_OUT = re.compile(r'^error: test timed out after \d+ s, to rerun pass `(?P<rerun>[^`]+)`')
+PLANNED = re.compile(r'^\s+Planned (?P<count>\d+) test binaries')
+NOT_RUN = re.compile(r'^\s+Not run: (?P<name>.+?)\s*$')
 STATUS = {'ok': 'passed', 'FAILED': 'failed', 'ignored': 'ignored'}
 MIN_SECONDS = 60
 # Only these lines matter to parse(); everything else stays in the log file.
-RELEVANT = re.compile(r'^(?:test |error: |\s+Running |\s+Doc-tests )')
+RELEVANT = re.compile(r'^(?:test |error: |\s+Running |\s+Doc-tests |\s+Planned |\s+Not run: )')
 LOG_LIMIT = 64 * 1024 * 1024
 # The printed summary names at most this many failures of each kind, each cut
 # to SUMMARY_LINE characters: about 10 KB in all.
@@ -69,9 +74,22 @@ def run(command, log_path, timeout):
 
 def parse(lines):
     """Group libtest result lines by status, each named <binary>::<test>."""
-    results = {**{status: [] for status in STATUS.values()}, 'failed_targets': [], 'binaries': []}
+    results = {**{status: [] for status in STATUS.values()}, 'failed_targets': [], 'timed_out_targets': [],
+               'not_run': [], 'binaries': [], 'planned_binaries': None}
     binary = ''
     for line in lines:
+        found = TIMED_OUT.match(line)
+        if found:
+            results['timed_out_targets'].append(found.group('rerun'))
+            continue
+        found = PLANNED.match(line)
+        if found:
+            results['planned_binaries'] = int(found.group('count'))
+            continue
+        found = NOT_RUN.match(line)
+        if found:
+            results['not_run'].append(found.group('name'))
+            continue
         found = TARGET.match(line)
         if found:
             target = found.group('rerun') or f"{found.group('crate')} ({found.group('kind')}) did not compile"
@@ -137,19 +155,24 @@ def main():
         log_path.write_text(lines[0] + '\n', encoding='utf-8')
     else:
         try:
+            os.environ['TEST_REPORT_DEADLINE'] = str(int(time.time() + args.timeout))
             lines, code, timed_out = run(command, log_path, args.timeout)
         except OSError as error:
             lines, code, timed_out = [f'could not start the test command: {error}'], None, False
             log_path.write_text(lines[0] + '\n', encoding='utf-8')
     results = parse(lines)
-    counts = {status: len(names) for status, names in results.items() if status != 'binaries'}
+    counts = {status: len(names) for status, names in results.items() if isinstance(names, list) and status != 'binaries'}
+    counts['binaries_run'] = len(results['binaries'])
     report = {'command': command, 'skipped': reason, 'timeout_seconds': args.timeout,
               'exit_code': code, 'timed_out': timed_out,
               'duration_seconds': round(time.monotonic() - started, 1), 'counts': counts, **results}
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f"test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
           f"{counts['ignored']} ignored, exit {code}{', timed out' if timed_out else ''}{', skipped' if skipped else ''}")
-    print(f"{counts['failed_targets']} failed test targets; full output in {log_path.name}")
+    print(f"{counts['binaries_run']} of {results['planned_binaries'] or '?'} test binaries ran, "
+          f"{counts['failed_targets']} failed, {counts['timed_out_targets']} timed out, {counts['not_run']} not run; "
+          f"full output in {log_path.name}")
+    summarise('TIMED OUT', results['timed_out_targets'])
     summarise('FAILED TARGET', results['failed_targets'])
     summarise('FAILED', results['failed'])
 
