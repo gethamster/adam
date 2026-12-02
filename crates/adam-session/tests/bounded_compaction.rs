@@ -640,9 +640,20 @@ async fn compact_and_reopen(model: &Model, scenario: Scenario, message: UserCont
         "successful automatic compaction commits typed summary and ordinary usage in the native settled checkpoint"
     );
     let receipts = host.receipts(&id).await;
+    // A successful step still keeps its known usage before the native checkpoint, so a lost
+    // checkpoint cannot drop paid spend. Successful work leaves only first-attempt receipts
+    // whose every reserved model call was observed.
     assert!(
-        receipts.is_empty(),
-        "successful automatic work needs no failed-attempt usage handoff"
+        !receipts.is_empty()
+            && receipts.iter().all(|receipt| {
+                receipt["run_id"] == id.as_str()
+                    && receipt["attempt"] == 1
+                    && receipt["reserved"].as_u64()
+                        == receipt["observations"]
+                            .as_array()
+                            .map(|observations| observations.len() as u64)
+            }),
+        "successful automatic work keeps only complete first-attempt usage: {receipts:#?}"
     );
     host.close().await;
     let host = Host::open(&path).await;
