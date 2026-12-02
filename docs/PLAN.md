@@ -4,7 +4,7 @@
 
 [vercel/eve](https://github.com/vercel/eve) is a "filesystem-first framework for durable AI agents" written in TypeScript
 (~250k LOC in `packages/eve`, deeply tied to Vercel Workflows, Vercel Sandbox, AI Gateway, and the Vercel AI SDK).
-The user wants a Rust version. Decisions made with the user:
+Decisions:
 
 - **Scope: FULL PARITY. No subset is acceptable.** Every eve subsystem is replicated in adam: discover/compiler,
   harness/agent loop, durable workflow engine, sessions + NDJSON protocol, all channels (eve/HTTP, Slack, Discord,
@@ -22,9 +22,7 @@ The user wants a Rust version. Decisions made with the user:
   Model calls via provider APIs directly (or any OpenAI/Anthropic-compatible gateway).
 - **Structure:** one crate per component in a cargo workspace, named `adam`.
 
-A reference clone of eve is at
-`/private/tmp/claude-501/-Users-andrew-code-adam/3fa4dedc-b6fe-4119-ad22-d1d20850174f/scratchpad/eve` (scratchpad;
-re-clone with `git clone --depth 1 https://github.com/vercel/eve.git` if it's gone).
+Clone eve with `git clone --depth 1 https://github.com/vercel/eve.git`.
 
 ## Reference findings from the eve clone (what adam must reproduce)
 
