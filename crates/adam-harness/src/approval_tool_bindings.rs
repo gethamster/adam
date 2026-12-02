@@ -198,18 +198,29 @@ pub fn approved_call_requester(
     history: &[ModelMessage],
     call_id: &str,
 ) -> HarnessResult<Option<Option<SessionAuthContext>>> {
-    let session = HarnessSession {
-        state: state.cloned(),
-        history: history.to_vec(),
-        ..Default::default()
-    };
-    if let Some(binding) = read(&session)?.get(call_id) {
-        return Ok(Some(binding.requester.clone()));
+    // Read the bindings straight from state: callers run this on every publication fold, and a
+    // copy of the session's history each time grows with the session.
+    if let Some(bindings) = state.and_then(|state| state.get(APPROVED_BINDINGS)) {
+        let bindings: BTreeMap<String, ApprovedBinding> = serde_json::from_value(bindings.clone())
+            .map_err(|_| HarnessError::type_error("Invalid retained approval tool bindings."))?;
+        if let Some(binding) = bindings.get(call_id) {
+            return Ok(Some(binding.requester.clone()));
+        }
+    }
+    let batch = crate::coordination::get_pending_coordination_batch(state);
+    let responses = batch
+        .as_ref()
+        .map(|batch| batch.response_messages.as_slice())
+        .unwrap_or_default();
+    // Approval resumes are read only from a transcript that ends in tool approval responses.
+    if !matches!(
+        responses.last().or(history.last()),
+        Some(ModelMessage::Tool { .. })
+    ) {
+        return Ok(None);
     }
     let mut messages = history.to_vec();
-    if let Some(batch) = crate::coordination::get_pending_coordination_batch(state) {
-        messages.extend(batch.response_messages);
-    }
+    messages.extend_from_slice(responses);
     // Legacy approval transcripts carry no verified snapshot. Treat those as unattributed,
     // never as ordinary new calls allowed to inherit the latest caller.
     Ok(crate::model_call::find_approval_resumes(&messages)

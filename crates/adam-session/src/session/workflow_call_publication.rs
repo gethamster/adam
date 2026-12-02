@@ -38,6 +38,29 @@ fn completed(state: &DeliveryState, id: &str) -> SessionResult<SessionCompletedS
         output: step.output.clone().unwrap_or(JsonValue::Null),
     })
 }
+/// The requester a dispatched blocking call carries, read as the dispatcher read it: an approved
+/// call's recorded requester, else the caller in the requesting turn step's resulting context.
+/// The step's input context predates the step adopting a later turn's sender, so it cannot stand
+/// in for the caller of a call that step made.
+fn dispatched_requester(
+    source: &SessionCompletedSource,
+    snapshot: &crate::durable_session_store::DurableSessionState,
+    call_id: &str,
+) -> SessionResult<Option<adam_protocol::SessionAuthContext>> {
+    if let Some(requester) = adam_harness::approval_tool_bindings::approved_call_requester(
+        snapshot.session_state(),
+        &snapshot.session().history,
+        call_id,
+    )
+    .map_err(|error| SessionError::message(error.to_string()))?
+    {
+        return Ok(requester);
+    }
+    Ok(source.output["serializedContext"]
+        .get(adam_context::keys::AUTH_KEY.name())
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
 fn verify_start(
     state: &DeliveryState,
     row: &CallRow,
@@ -91,7 +114,7 @@ fn verify_start(
         || input.execute_input != task.execute_input
         || input.call_id != task.call_id
         || input.tool_name != task.tool_name
-        || input.session.auth.current != row.requester
+        || input.session.auth.current != dispatched_requester(source, &snapshot, &task.call_id)?
         || input.session.id != state.terminal.session_run_id
         || input.session.turn.id != row.native_turn
         || input.session.turn.sequence != batch.event.sequence
