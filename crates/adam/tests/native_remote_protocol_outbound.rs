@@ -24,7 +24,13 @@ use std::time::Duration;
 type Log = Arc<Mutex<Vec<Value>>>;
 const CHILD_MODE: &str = "ADAM_NATIVE_REMOTE_PROTOCOL_CASE";
 
+/// Each case is a whole native runtime in its own debug process, with 15-second bounds on its
+/// durable waits. Run in parallel, the cases starve one another's processes past those bounds;
+/// one child process at a time keeps each case's timing what it was written for.
+static ONE_CHILD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn isolated(mode: &str) {
+    let _one = ONE_CHILD.lock().await;
     let output = tokio::time::timeout(
         Duration::from_secs(120),
         tokio::process::Command::new(std::env::current_exe().unwrap())
