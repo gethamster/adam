@@ -82,6 +82,8 @@ async fn subprocess(exe: &Path, root: &Path, phase: &str) -> u32 {
             "--test-threads=1",
         ])
         .env_clear()
+        // The child runs the same unoptimised futures and needs the same thread stack.
+        .envs(std::env::var_os("RUST_MIN_STACK").map(|value| ("RUST_MIN_STACK", value)))
         .env(ROOT_ENV, root)
         .env(PHASE_ENV, phase)
         .env("TMPDIR", root)
