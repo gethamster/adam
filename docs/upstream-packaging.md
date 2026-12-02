@@ -10,7 +10,7 @@ Metadata selection found 96 AI and 40 Eve rows titled `Version Packages`. That i
 
 Each immutable merge delta was read in full, including tests, workflow permissions, package metadata and removed changesets. Reproduction uses `git diff --no-ext-diff --binary --full-index SOURCE^1 SOURCE`; the table binds its exact bytes with SHA-256 and line count. Actual Git file paths were compared with the complete ledger file list. There were no omitted binary patches or truncated review inputs. For the metadata-only version rows, parsed package JSON before/after objects differ exclusively in `version`; changelog dependency notices do not themselves change dependency ranges.
 
-The exclusion is npm/Vercel release infrastructure or version bookkeeping, never a missing Rust provider/adapter. Adam already owns native tag/version checks in `xtask/src/release.rs` and native CLI publication in `release.json`; these receipts do not relax that workflow, repository protections, SLSA verification, System shipping gates or immutable artifact identity. No upstream JavaScript was executed. No build, model call, credential read or live operation was performed.
+The exclusion is npm/Vercel release infrastructure or version bookkeeping, never a missing Rust provider/adapter. Adam already owns native tag/version checks in `xtask/src/release.rs` and the native CLI build and packaging recipe in `release.json`; these receipts do not relax that recipe, repository protections, SLSA verification, System shipping gates or immutable artifact identity. No upstream JavaScript was executed. No build, model call, credential read or live operation was performed.
 
 ## Reviewed source deltas
 

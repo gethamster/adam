@@ -3,8 +3,8 @@
 //!
 //! A scaffolded project depends on adam as `{ git = "...", tag = "v<CARGO_PKG_VERSION>" }`, so the
 //! CLI built from tag `vX.Y.Z` must report version `X.Y.Z`, and so must every adam crate that tag
-//! serves. `--tag` defaults to
-//! `GITHUB_REF_NAME` (set by GitHub Actions for tag pushes).
+//! serves. Without `--tag`, the check falls back to the `GITHUB_REF_NAME` environment variable
+//! when it is set, and fails otherwise.
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::MetadataCommand;
