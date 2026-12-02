@@ -158,20 +158,19 @@ fn active_auth_takes_precedence_over_current_session_auth_and_initiator() {
 }
 
 #[test]
-fn absent_or_null_auth_seed_falls_back_to_current_session_auth() {
+fn absent_auth_seed_falls_back_to_current_session_auth_but_explicit_null_does_not() {
     let current = actor("current-caller");
-    for auth_seed in [None, Some(None)] {
-        let parked = park(
-            &session(),
-            "request",
-            auth_seed,
-            Some(SessionAuth {
-                current: Some(current.clone()),
-                initiator: Some(actor("session-owner")),
-            }),
-        );
-        assert_eq!(requester(&cold(&parked), "request"), json!(current));
-    }
+    let auth = || {
+        Some(SessionAuth {
+            current: Some(current.clone()),
+            initiator: Some(actor("session-owner")),
+        })
+    };
+    let parked = park(&session(), "request", None, auth());
+    assert_eq!(requester(&cold(&parked), "request"), json!(current));
+    // An explicitly unauthenticated message is never attributed to the session's caller.
+    let parked = park(&session(), "request", Some(None), auth());
+    assert_eq!(requester(&cold(&parked), "request"), JsonValue::Null);
 }
 
 #[test]
