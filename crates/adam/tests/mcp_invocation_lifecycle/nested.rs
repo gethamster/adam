@@ -20,6 +20,7 @@ const CANCEL: &str = "mcp-nested-cancel";
 const INTERIM: &str = "MCP-NESTED-INTERIM";
 const FINAL: &str = "MCP-NESTED-FINAL";
 const RESULT: &str = "MCP-NESTED-TASK-RESULT";
+const CANCELLED: &str = "MCP-NESTED-CANCELLED";
 
 struct GatedTask {
     release: Semaphore,
@@ -182,6 +183,13 @@ fn model(work: Arc<NestedWork>) -> MockModel {
                 .expect("real working receipt")
                 .into(),
         );
+        if request
+            .user_messages
+            .iter()
+            .any(|message| message.contains("is cancelled."))
+        {
+            return MockModelResponse::from(CANCELLED);
+        }
         let marker = format!("{RESULT}:{case}");
         if let Some(actual) = request
             .messages
@@ -260,7 +268,9 @@ async fn await_interim_and_actual_task(
                     .expect("actual task run dispatched by the producer");
                 assert_ne!(run.run_id, invocation);
                 let owner = engine.store().get_run(invocation).await.unwrap();
-                assert_eq!(owner.input["serializedContext"]["eve.mode"], "task");
+                // Invocations run as persistent sessions; a background task's outcome arrives as
+                // a later turn, and the invocation stays working until that turn answers.
+                assert_eq!(owner.input["serializedContext"]["eve.mode"], "conversation");
                 assert_eq!(run.input["execution"], "background");
                 assert_eq!(run.input["taskId"], task_id);
                 assert!(
@@ -360,16 +370,15 @@ async fn mcp_task_waits_for_its_actual_background_producer_before_publishing_fin
     .await;
     assert_eq!(repeated["structuredContent"], completed);
     let events = stream_events(&engine, &invocation).await;
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event["type"] == "session.completed")
-            .count(),
-        1
-    );
+    let count = |kind: &str| events.iter().filter(|event| event["type"] == kind).count();
+    // The persistent session stays open: the interim turn and the turn that received the
+    // task's outcome each completed once.
+    assert_eq!(count("turn.completed"), 2);
+    assert_eq!(count("session.completed"), 0);
 
-    // Cancellation settles the same real held path; releasing a late producer must never
-    // replace its terminal cancellation with the scripted success response.
+    // Cancelling while only the background task is pending cancels that task too. The session
+    // tells the model in a follow-up turn, and the invocation completes with that reply. The
+    // producer never delivers a result, even when its gate opens afterwards.
     let cancelled_id = start(&router, CANCEL).await;
     let cancelled_gate = &work.cases[CANCEL];
     let task_run =
@@ -390,23 +399,20 @@ async fn mcp_task_waits_for_its_actual_background_producer_before_publishing_fin
         &["cancelled", "failed", "completed"],
     )
     .await;
-    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
-    assert!(cancelled.get("result").is_none());
-    cancelled_gate.release.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !engine
+    assert_eq!(cancelled["status"], "completed", "{cancelled}");
+    assert_eq!(cancelled["result"], CANCELLED);
+    assert!(
+        engine
             .store()
             .get_run(&task_run)
             .await
             .unwrap()
             .status
-            .is_terminal()
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("fixture-owned background producer must settle after cancellation or release");
+            .is_terminal(),
+        "cancel stops the background task before the invocation settles"
+    );
+    cancelled_gate.release.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
     let stable = call_tool(
         &router,
         "alice",
@@ -415,18 +421,14 @@ async fn mcp_task_waits_for_its_actual_background_producer_before_publishing_fin
     )
     .await;
     assert_eq!(stable["structuredContent"], cancelled);
+    assert_eq!(cancelled_gate.completed.load(Ordering::SeqCst), 0);
     assert_eq!(cancelled_gate.final_response.load(Ordering::SeqCst), 0);
-    let history = engine
-        .store()
-        .list_events(&cancelled_id, 0, 10_000)
-        .await
-        .unwrap();
-    assert_eq!(
-        history
+    let events = stream_events(&engine, &cancelled_id).await;
+    assert!(
+        !events
             .iter()
-            .filter(|event| matches!(event.data, adam_workflow::EventData::RunCancelled { .. }))
-            .count(),
-        1
+            .any(|event| event.to_string().contains(&format!("{RESULT}:{CANCEL}"))),
+        "no task result follows the cancellation"
     );
     worker.shutdown().await;
 }

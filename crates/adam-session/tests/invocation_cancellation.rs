@@ -162,7 +162,8 @@ async fn cancel_pending_invocation(auth: Option<SessionAuthContext>) {
         received[0].get("turnId").is_none(),
         "current-turn selection remains native"
     );
-    assert!(received[0].get("tasks").is_none());
+    // Cancelling an invocation also cancels the background tasks its session owns.
+    assert_eq!(received[0]["tasks"], true);
     assert!(
         events
             .iter()

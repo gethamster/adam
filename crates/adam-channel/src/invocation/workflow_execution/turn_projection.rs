@@ -1,6 +1,7 @@
 //! Latest-turn projection of the existing native event stream.
 use super::*;
 use adam_protocol::AuthorizationRequiredData;
+use std::collections::BTreeSet;
 
 enum Settlement {
     Completed,
@@ -28,6 +29,10 @@ impl WorkflowAgentInvocationExecution {
         let mut structured = false;
         let mut settled = None;
         let mut session_ended = false;
+        // Background tasks the latest turn started. Each stays here until a later turn starts,
+        // which is the turn that receives its outcome: until then the latest turn's completion is
+        // not the invocation's answer.
+        let mut background_tasks = BTreeSet::new();
         for event in events {
             let owns = |id: &str, sequence: u64| {
                 latest_turn
@@ -41,6 +46,7 @@ impl WorkflowAgentInvocationExecution {
             match &event.body {
                 StreamEventBody::TurnStarted(data) => {
                     latest_turn = Some((data.turn_id.clone(), data.sequence));
+                    background_tasks.clear();
                     authorizations.clear();
                     result = None;
                     structured = false;
@@ -82,6 +88,17 @@ impl WorkflowAgentInvocationExecution {
                 {
                     result = Some(data.result.clone());
                     structured = true;
+                }
+                StreamEventBody::ActionResult(data) if compatible(&data.turn_id, data.sequence) => {
+                    if let Some(task) = data.task.as_deref().filter(|task| {
+                        task.matches_result(data)
+                            && latest_turn
+                                .as_ref()
+                                .is_some_and(|(owner, _)| owner == &task.owner_turn_id)
+                    }) {
+                        // A receipt starts the task; its outcome still awaits the next turn.
+                        background_tasks.insert(task.task_id.clone());
+                    }
                 }
                 StreamEventBody::TurnCompleted(data) if owns(&data.turn_id, data.sequence) => {
                     settled = Some(Settlement::Completed)
@@ -140,7 +157,13 @@ impl WorkflowAgentInvocationExecution {
             }
         } else {
             match settled {
-                Some(Settlement::Completed) => AgentInvocationState::Completed { result },
+                Some(Settlement::Completed) if background_tasks.is_empty() => {
+                    AgentInvocationState::Completed { result }
+                }
+                Some(Settlement::Completed) => AgentInvocationState::Working {
+                    poll_after_ms: INVOCATION_POLL_AFTER_MS,
+                    result,
+                },
                 Some(Settlement::Cancelled) => AgentInvocationState::Cancelled,
                 Some(Settlement::Failed(error)) => AgentInvocationState::Failed { error },
                 None if session_ended => AgentInvocationState::Completed { result },
