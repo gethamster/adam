@@ -204,17 +204,13 @@ async fn approval_starts_exactly_one_real_workflow_and_duplicate_answer_does_not
     {
         let events = f.events.lock().unwrap();
         let resumed = &events[resume_events_start..];
-        let turns: Vec<_> = resumed
-            .iter()
-            .filter_map(|event| match event {
-                StreamEventBody::TurnStarted(data) => Some(data.turn_id.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            turns.len(),
-            1,
-            "one resumed turn owns workflow dispatch and completion"
+        // An approval wait stays inside its owning turn: the answer resumes that turn, which
+        // owns workflow dispatch and completion, rather than opening a new one.
+        assert!(
+            !resumed
+                .iter()
+                .any(|event| matches!(event, StreamEventBody::TurnStarted(_))),
+            "the approved call runs in the turn that held its approval"
         );
         let steps: Vec<_> = resumed
             .iter()
@@ -223,7 +219,19 @@ async fn approval_starts_exactly_one_real_workflow_and_duplicate_answer_does_not
                 _ => None,
             })
             .collect();
-        assert_eq!(steps, vec![(turns[0].clone(), 0), (turns[0].clone(), 1)]);
+        // The owning turn keeps counting after its approval step 0.
+        assert_eq!(
+            steps,
+            vec![(origin.turn_id.clone(), 1), (origin.turn_id.clone(), 2)]
+        );
+        let completed: Vec<_> = resumed
+            .iter()
+            .filter_map(|event| match event {
+                StreamEventBody::TurnCompleted(data) => Some(data.turn_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed, vec![origin.turn_id.clone()]);
     }
     assert_eq!(results(&f.session, "deploy").len(), 1);
     f.step(Some(answer)).await;
@@ -805,8 +813,12 @@ async fn current_workflow_response_policy_denial_keeps_the_same_request_until_al
     assert_eq!((calls[0].4, calls[1].4), (false, true));
 }
 
+/// A provider may not complete a client-side call that is still waiting for approval: since
+/// provider call identities are kept per session, a later response that reports a result for
+/// `call-deploy` without introducing it is refused as a failed model call and retried. The
+/// approval then runs the workflow exactly once, with its own result.
 #[tokio::test]
-async fn approved_provider_result_continuation_never_admits_an_already_completed_workflow() {
+async fn provider_result_for_a_pending_approval_call_is_refused_and_approval_runs_it_once() {
     let mut f = Fixture::new(
         "approved-provider-result",
         &[("deploy", Some(Approval::always()))],
@@ -817,9 +829,6 @@ async fn approved_provider_result_continuation_never_admits_an_already_completed
     let original = get_pending_input_batches(f.session.state.as_ref());
     let request = original[0].requests[0].clone();
     assert_eq!(request.action.call_id, "call-deploy");
-    // A later native provider/broker response can report the original call without
-    // repeating its ToolCall. The real model adapter retains that outcome in an
-    // Assistant message; no pending batch or model history is constructed here.
     let receipt = json!({"source":"provider-broker", "status":"already completed"});
     *f.model.first.lock().unwrap() = Some(vec![
         ModelStreamPart::ToolResult {
@@ -832,22 +841,24 @@ async fn approved_provider_result_continuation_never_admits_an_already_completed
     ]);
     // This scenario intentionally joins the existing approval wait instead of steering it.
     f.approval_wait_message_policy = adam_harness::types::ApprovalWaitMessagePolicy::Join;
+    let calls_before = f.model.prompts.lock().unwrap().len();
     f.step(Some(message(
         "Record the provider completion while review remains pending.",
     )))
     .await;
     assert_eq!(
+        f.model.prompts.lock().unwrap().len(),
+        calls_before + 2,
+        "the refused provider response is retried once"
+    );
+    assert_eq!(
         get_pending_input_batches(f.session.state.as_ref()),
         original
     );
-    assert!(f.session.history.iter().any(|message| matches!(message,
-        adam_protocol::ModelMessage::Assistant {
-            content:adam_protocol::AssistantMessageContent::Parts(parts), ..
-        } if parts.iter().any(|part| matches!(part,
-            adam_protocol::AssistantContentPart::ToolResult {
-                tool_call_id, provider_executed:Some(true), ..
-            } if *tool_call_id == request.action.call_id)))));
-    assert_eq!(results(&f.session, "deploy").len(), 1);
+    assert!(
+        results(&f.session, "deploy").is_empty(),
+        "a provider cannot settle a call that awaits approval"
+    );
     f.reopen().await;
     f.step(Some(f.answer(&[("deploy", "approve")]))).await;
     assert!(f.events.lock().unwrap().iter().any(|event| matches!(event,
@@ -855,10 +866,10 @@ async fn approved_provider_result_continuation_never_admits_an_already_completed
             resolution.request_id == request.request_id &&
             resolution.outcome == adam_protocol::InputResolutionOutcome::Approved))));
     f.dispatch().await;
-    // The earlier Assistant result precedes the new approval Tool tail. Neither
-    // authoritative approval nor SQLite recovery may turn it into a second run.
-    f.zero("deploy").await;
+    assert_eq!(f.world.admissions("deploy").await, 1);
+    assert_eq!(f.world.bodies("deploy"), 1);
+    f.complete().await;
     let outcomes = results(&f.session, "deploy");
     assert_eq!(outcomes.len(), 1, "terminal outcomes: {outcomes:#?}");
-    assert_eq!(outcomes[0]["output"]["value"], receipt);
+    assert_ne!(outcomes[0]["output"]["value"], receipt);
 }
