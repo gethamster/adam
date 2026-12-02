@@ -36,15 +36,21 @@ def merge(base, override):
     replaced |= {target_binary(target) for target in override.get('failed_targets', [])} - {None}
     merged = {key: [test for test in base.get(key, []) if binary(test) not in replaced]
               + list(override.get(key, [])) for key in LISTS}
-    merged['failed_targets'] = [target for target in base.get('failed_targets', [])
-                                if target_binary(target) not in replaced] + list(override.get('failed_targets', []))
+    for key in ('failed_targets', 'timed_out_targets'):
+        merged[key] = [target for target in base.get(key, [])
+                       if target_binary(target) not in replaced] + list(override.get(key, []))
+    # `package::target` or `package (lib)` labels of binaries the deadline left out.
+    merged['not_run'] = [label for label in base.get('not_run', [])
+                         if label.split('::')[-1].replace('-', '_').split(' ')[0] not in replaced]
     report = {key: base.get(key) for key in ('command', 'skipped', 'timeout_seconds', 'exit_code', 'timed_out')}
     report['duration_seconds'] = round(base.get('duration_seconds', 0) + override.get('duration_seconds', 0), 1)
     report['runs'] = [{key: run.get(key) for key in ('command', 'skipped', 'exit_code', 'timed_out', 'duration_seconds')}
                       for run in (base, override)]
-    report['counts'] = {key: len(merged[key]) for key in (*LISTS, 'failed_targets')}
+    report['counts'] = {key: len(merged[key]) for key in (*LISTS, 'failed_targets', 'timed_out_targets', 'not_run')}
     report.update(merged)
     report['binaries'] = sorted(set(base.get('binaries', [])) | replaced)
+    report['planned_binaries'] = base.get('planned_binaries')
+    report['counts']['binaries_run'] = len(report['binaries'])
     return report
 
 
@@ -65,7 +71,8 @@ def main():
         ''.join(log.read_text(encoding='utf-8', errors='replace') for log in logs if log.exists()), encoding='utf-8')
     counts = report['counts']
     print(f"merged test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
-          f"{counts['ignored']} ignored, {counts['failed_targets']} failed test targets")
+          f"{counts['ignored']} ignored, {counts['failed_targets']} failed and {counts['timed_out_targets']} timed out "
+          f"test targets, {counts['not_run']} not run")
 
 
 if __name__ == '__main__':

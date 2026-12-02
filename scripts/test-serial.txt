@@ -1,0 +1,21 @@
+# Test binaries that share state with each other, so scripts/test-runner.py runs
+# them one at a time in their own lane (with the longer serial time cap), beside
+# the parallel lanes. One `package target` per line.
+
+# Both bind the ChatGPT sign-in callback port 127.0.0.1:1455.
+adam-setup chatgpt_auth_scenario
+adam-setup login_ported
+
+# Each runs nested cargo builds or fetches on the shared test target and cargo
+# cache; in parallel they would wait on cargo's lock and hit their time cap.
+adam-cli new_user_smoke
+adam-cli distribution
+adam-cli dev_server_workflow_generations_scenario
+adam-cli dev_server_workspace_extension_rebuild_scenario
+adam-cli registry_items_compile
+adam-cli cli_scenario_build
+adam-cli integration_channels_compile
+adam-cli init_integration
+adam-cli cli
+adam-setup scaffold_index_ported
+adam-setup scaffold_index_integration

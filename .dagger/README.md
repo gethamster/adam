@@ -27,6 +27,12 @@ run there. After the binary is built, `scripts/test-report.py` runs the workspac
 tests for up to 40 minutes (less when a slow binary build leaves less of the
 worker's time limit, skipped under a minute) and publishes `adam-test-report.json` (pass, fail and
 ignored test names with counts) and `adam-test-report.log` beside the archive.
+The test binaries build once (`cargo test --no-run`) and `scripts/test-runner.py`
+runs six at a time, each stopped after 120 s; the report lists every stopped
+binary under `timed_out_targets`, and any the deadline left out under `not_run`.
+Binaries listed in `scripts/test-serial.txt` share a port or cargo's lock with
+each other, so they run one at a time in their own lane, each stopped after 300 s.
+Doc tests are not part of this run.
 The test output goes only to that log (cut at 64 MiB); the build log gets a
 summary of a few KB. The Releases worker stops a build call whose log passes
 4 MiB or that runs past 3540 s, so the tests end 2700 s after the build function

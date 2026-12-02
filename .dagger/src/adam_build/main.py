@@ -20,9 +20,20 @@ RELEASE_TARGET_GIB = "40"
 # its project requires no checks, so Releases never calls `test` there. The
 # report is published beside the archive and the build always continues.
 # This is the `cargo xtask ci test` group: extension fixtures first, then the
-# dev-profile suite. Release-profile test binaries each take a thin-LTO link
+# dev-profile suite (its doc tests are not run here). Release-profile test binaries each take a thin-LTO link
 # and did not finish compiling within the budget.
-WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-extensions && cargo test --workspace --locked --no-fail-fast"]
+# The test binaries build once and scripts/test-runner.py runs them TEST_JOBS at a
+# time, each stopped after TEST_BINARY_SECONDS (the ones in scripts/test-serial.txt,
+# which share a port or cargo's lock, one at a time after TEST_SERIAL_SECONDS).
+# Run one after another, a few binaries waiting out failing tests' own timeouts
+# used the whole budget (build 76dcbb01: 16 of about 411 binaries ran).
+TEST_JOBS = 6
+TEST_BINARY_SECONDS = 120
+TEST_SERIAL_SECONDS = 300
+WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-extensions && "
+                   f"python3 scripts/test-runner.py --jobs {TEST_JOBS} --binary-timeout {TEST_BINARY_SECONDS} "
+                   f"--serial-file scripts/test-serial.txt --serial-timeout {TEST_SERIAL_SECONDS} -- "
+                   "cargo test --workspace --locked --no-fail-fast --no-run"]
 # The shell sandbox confines its worker in a new user namespace, which the default
 # container refuses ("creating shell worker user namespace: Operation not permitted").
 # Only these targets need it: they re-run after the workspace run in their own step with
