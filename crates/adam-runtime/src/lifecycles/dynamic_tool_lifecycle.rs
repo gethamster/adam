@@ -427,6 +427,12 @@ pub struct EvaluateDynamicToolsInput<'a> {
     pub channel_kind: Option<String>,
 }
 
+/// The framework's `tools/connection_search` slot, kept by older compiled artifacts. The
+/// compiler reserves the slot, so no authored resolver can take this slug.
+fn is_legacy_connection_search(resolver: &ResolvedDynamicToolResolver) -> bool {
+    resolver.slug == "connection_search" && resolver.extension_namespace.is_none()
+}
+
 fn assert_not_connection_owned(name: &str, connections: &[String]) -> Result<(), BoxError> {
     for connection in connections {
         if name == connection || name.starts_with(&format!("{connection}__")) {
@@ -505,7 +511,9 @@ pub async fn evaluate_dynamic_tools(input: EvaluateDynamicToolsInput<'_>) -> Res
                 .lock()
                 .get(&adam_tools::connections::CONNECTION_REGISTRY_KEY)
                 .cloned();
-            if let Some(registry) = registry {
+            // The legacy framework discovery resolver returns connection-owned tools by design
+            // (`<connection>__<tool>`); only authored resolvers may not claim those names.
+            if let Some(registry) = registry.filter(|_| !is_legacy_connection_search(resolver)) {
                 let connections = registry.connection_names();
                 for (name, _, _) in &named {
                     assert_not_connection_owned(name, &connections)?;
