@@ -155,3 +155,9 @@ Vendored crates
 
 vendor/crossterm and vendor/openidconnect are copies of third-party crates.
 Each keeps its own LICENSE files in its directory.
+
+------------------------------------------------------------------------------
+Rust skills
+------------------------------------------------------------------------------
+
+Rust skills under .agents/skills: MIT License; see each skill's LICENSE.
