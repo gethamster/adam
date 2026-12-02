@@ -1,9 +1,7 @@
 //! Where a scaffolded project gets its adam crates from.
 //!
 //! adam is distributed as git dependencies pinned to a release tag, not through crates.io: every
-//! adam crate lives in one repository, and scaffolds pin to `v<CLI version>` (the release steps
-//! in `CONTRIBUTING.md` keep every crate version equal to the tag). A scaffolded project
-//! therefore depends on
+//! adam crate lives in one repository. A scaffolded project therefore depends on
 //!
 //! ```toml
 //! adam = { git = "https://github.com/gethamster/adam", tag = "v0.1.0" }
