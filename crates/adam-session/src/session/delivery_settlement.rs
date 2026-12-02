@@ -1431,10 +1431,17 @@ pub(crate) async fn publish_relay_answer_facts(
         }
     }
     // Forwarding proves transport only. The actual child acknowledgment owns response
-    // settlement and the resulting pause, including the remaining open interactions.
-    let forwarded = routing.answers.iter().any(|answer| {
-        answer.disposition == crate::child_session_runtime::NativeRelayAnswerDisposition::Forwarded
-    });
+    // settlement and the resulting pause, including the remaining open interactions. That
+    // acknowledgment settles only questions of a live owner turn without a task route; an
+    // answer forwarded to anything else (a background task's question, a parent whose turn
+    // already ended) settles here, or its delivery would never settle.
+    let forwarded = live
+        && routing.answers.iter().any(|answer| {
+            answer.disposition
+                == crate::child_session_runtime::NativeRelayAnswerDisposition::Forwarded
+                && answer.request.route.task_id.is_none()
+                && answer.request.route.answer_hook.is_none()
+        });
     let waiting = live
         && !forwarded
         && !routing.remaining.is_empty()
