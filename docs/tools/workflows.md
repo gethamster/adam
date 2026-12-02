@@ -16,7 +16,7 @@ workflow can suspend in either execution mode; running in the background does no
 suspension.
 
 The body receives a `WorkflowToolContext` (`crates/adam-definitions/src/tool.rs`). On top of the
-ordinary [`ToolContext`](./overview#the-ctx-parameter) it provides:
+ordinary [`ToolContext`](./overview.md#the-ctx-parameter) it provides:
 
 | Method | eve equivalent | What it does |
 | --- | --- | --- |
@@ -223,7 +223,7 @@ channel; a task-input capability alone grants answer delivery, not identity asse
 - A response never steers. A new human message while a request is pending follows the session's
   normal turn policy.
 
-Compare the [`approval`](../tools/human-in-the-loop) policy, which gates the call before `execute`
+Compare the [`approval`](../tools/human-in-the-loop.md) policy, which gates the call before `execute`
 runs and can only show the model's input. Both compose: `approval` before the run, `ctx.ask`
 inside it.
 
@@ -356,7 +356,7 @@ eve's `defineWorkflowTool` executor can be an async generator that yields progre
 before its final value. adam's form is `#[adam::workflow_tool(streaming)]`: the body returns an
 `impl Stream<Item = Result<JsonValue, E>>` (built with `async-stream`'s `stream!` or any other
 stream), with the same snapshot semantics as a
-[streaming `#[adam::tool]`](./overview#stream-preliminary-tool-results): earlier items are
+[streaming `#[adam::tool]`](./overview.md#stream-preliminary-tool-results): earlier items are
 `action.partial` events and the final item is the tool's output. Durable waits
 such as `ctx.ask` work inside the stream the same way. See
 `e2e/fixtures/agent-workflow-tools/agent/tools/confirm_deploy.rs` for a worked example that

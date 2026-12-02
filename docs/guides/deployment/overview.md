@@ -29,7 +29,7 @@ Every production deployment must satisfy the same runtime requirements:
 `adam link` records a Docker or systemd target for the directory, and `adam deploy` (or `/deploy`
 in the terminal UI) builds the release binary locally and hands off to `docker build` or
 `systemctl` rather than starting a system service on your behalf; see
-[`adam deploy`](../../reference/cli#adam-deploy). You can also run the steps above by hand.
+[`adam deploy`](../../reference/cli.md#adam-deploy). You can also run the steps above by hand.
 
 `adam build` always writes compiler artifacts under `.adam/` (`.adam/discovery/`, `.adam/compile/`
 — see [Project Structure](../../concepts/project-structure.md)). There is no separate per-platform

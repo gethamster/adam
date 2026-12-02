@@ -24,7 +24,7 @@ agent, the URL stays the same, so the session carries on against the new build.
 
 > **Known gaps.** Subagent child-session sections, connection-authorization panels, and
 > server-initiated turns while the prompt is idle (for example background-task completions) are
-> not yet streamed into the UI; use [`adam traces`](../reference/cli#adam-traces) or the
+> not yet streamed into the UI; use [`adam traces`](../reference/cli.md#adam-traces) or the
 > [eve channel](../channels/eve.md) stream routes to inspect those. `/traces` inside the UI lists the
 > local `.adam/traces` store and summarizes a trace, but does not open the full-screen viewer.
 
@@ -222,7 +222,7 @@ By default, the UI shows `stderr` logs. Use `/loglevel <all|stderr|sandbox|none>
 display; bare `/loglevel` reports the current setting. `Ctrl+L` cycles the same modes.
 
 Every `adam dev` process writes diagnostic logs to `.adam/logs/`, regardless of the display mode.
-Read them with [`adam logs`](../reference/cli#adam-logs).
+Read them with [`adam logs`](../reference/cli.md#adam-logs).
 
 Use `/traces` to inspect traces recorded during local development under `.adam/traces/`. See
 [OpenTelemetry](./instrumentation/otel.md) for trace capture and retention settings.
@@ -239,7 +239,7 @@ adam dev --tools full --reasoning collapsed --logs all
 Use `--host` and `--port` to bind the local server, or `--no-ui` to run without the terminal UI.
 Set `ADAM_TUI_RENDER_MARKDOWN=0` (or eve's `EVE_TUI_RENDER_MARKDOWN=0`) to show assistant and
 subagent responses without Markdown parsing or styling; `1` (the default) enables Markdown
-rendering. See the [`adam dev` CLI reference](../reference/cli#adam-dev) for the complete option
+rendering. See the [`adam dev` CLI reference](../reference/cli.md#adam-dev) for the complete option
 list, accepted values, and defaults.
 
 ## Connect to a deployment

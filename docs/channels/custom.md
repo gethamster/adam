@@ -462,8 +462,7 @@ supported image/PDF signatures against the media type. A refusal becomes a model
 and other attachments continue. Omitting the policy preserves the channel's existing behavior.
 
 The framework handles staging bytes to the sandbox and hydrating files
-for the model call. See [Inbound attachments](../sandbox.md#inbound-attachments) for the shared
-storage, size, and provider-input behavior.
+for the model call.
 
 ## What to read next
 

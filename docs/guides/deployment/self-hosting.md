@@ -101,15 +101,14 @@ research.example.com {
 
 Apply the authentication, persistent storage, and sandbox configuration above to each member. If
 agents delegate to one another, configure an explicit remote or workspace subagent transport with
-the peer's URL and credentials — see [Subagents](../../subagents/index.md#remote-and-workspace-subagents)
-and [Remote agents](../remote-agents.md). Ensure callback URLs are reachable from the services that
-call them.
+the peer's URL and credentials — see [Remote agents](../remote-agents.md). Ensure callback URLs
+are reachable from the services that call them.
 
 ### Add a peer frontend
 
 A frontend is another service managed by your host, not by the agent binary's `serve` subcommand.
 Build and start it using its own framework's commands, and either mount adam into it directly with
-[`adam-axum`](../frontend/overview) (same process) or point it at the agent's URL over the network
+[`adam-axum`](../frontend/overview.md) (same process) or point it at the agent's URL over the network
 and configure [CORS](../../channels/eve.md#cors) for that deployment.
 
 ## Run schedules

@@ -156,7 +156,7 @@ are the exception, for platforms with no first-class adam channel.
 A web app / browser chat UI is not yet in this table: eve's `useEveAgent` React/Vue/Svelte hooks
 have no adam equivalent, and `adam-web` (a Leptos CSR chat UI) does not exist as a crate in this
 workspace yet. Drive the eve channel from Rust with the [Client SDK](../guides/client/overview.md)
-today, or mount adam inside an existing web app with [`adam-axum`](../guides/frontend/overview).
+today, or mount adam inside an existing web app with [`adam-axum`](../guides/frontend/overview.md).
 
 ## Disclaimer
 

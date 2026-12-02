@@ -12,7 +12,7 @@ Start with one root agent in `agent/`. A root agent accepts requests through its
 | Several separately addressable agents sharing a package and deployment  | `agents/<name>/agent/` in an adam agent workspace     |
 | Separate dependencies, versions, or release schedules                   | Separate agent crates or projects                     |
 
-Every root agent can have [declared subagents](/docs/subagents#declared-subagents) with their own prompts, tools, and sandboxes. These specialists have no separate channel endpoint and do not inherit the parent's authored capabilities. Use a [skill](../skills.md) instead when you only need an optional procedure.
+Every root agent can have [declared subagents](../subagents/index.md#declared-subagents) with their own prompts, tools, and sandboxes. These specialists have no separate channel endpoint and do not inherit the parent's authored capabilities. Use a [skill](../skills.md) instead when you only need an optional procedure.
 
 ## One agent
 

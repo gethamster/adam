@@ -16,7 +16,7 @@ Work nests in three levels:
 Every session runs as one durable workflow, built on adam's own Rust-native durable workflow engine, `adam-workflow` (adam's replacement for eve's `@workflow/*` World, keeping the same durable model — see its crate doc comment for the full design). The session workflow executes each turn and checkpoints progress at step boundaries. Your code runs inside a managed step, so tools, the sandbox, and subagents feel synchronous even though the session underneath them is durable.
 
 The experimental
-[`experimental.workflow.model_calls_per_step`](../agent-config#workflow-checkpoint-batching)
+[`experimental.workflow.model_calls_per_step`](../agent-config.md#experimental-workflow-durability)
 agent setting can group several sequential model-and-tool cycles into one
 durable step. This reduces checkpoint overhead but makes the entire group one
 replay unit.
@@ -102,7 +102,7 @@ Durability itself needs no configuration. adam owns the workflow lifecycle, and
 sessions are durable by default; checkpoint batching is an explicit
 experimental opt-in.
 
-For ordinary tools, adam manages the workflow around your executor. Use [`#[adam::workflow_tool]`](../tools/workflows) when your own tool body needs durable waits, such as a timer, webhook, or human answer. Two surfaces give your own code session data: tools read the current session's metadata (id, turn, auth, parent lineage) via `ctx.session()`, and [`adam_context::context_key!`](./state) reads or writes session-scoped durable state. See [State](./state.md) for the read/write model.
+For ordinary tools, adam manages the workflow around your executor. Use [`#[adam::workflow_tool]`](../tools/workflows.md) when your own tool body needs durable waits, such as a timer, webhook, or human answer. Two surfaces give your own code session data: tools read the current session's metadata (id, turn, auth, parent lineage) via `ctx.session()`, and [`adam_context::context_key!`](./state.md) reads or writes session-scoped durable state. See [State](./state.md) for the read/write model.
 
 ## Parked work
 

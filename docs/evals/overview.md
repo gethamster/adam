@@ -124,7 +124,7 @@ Related seams:
 
 - `adam::models::mock("name")` resolves a model registered elsewhere, such as a JSON-scripted catalog loaded from `ADAM_MOCK_SCRIPT`. A catalog entry with the same name as a `mock_fn` responder replaces it, so a fixture should use one or the other.
 - `adam_evals::mock_model(Some(text))` and `adam_evals::mock_model::mock_model_with(respond)` build an unregistered `MockModel` for code that drives a language model directly, such as a unit test or an `EvaluationModel::Model(..)`, rather than an agent's `model:` field.
-- For a deterministic judge, see [`mock_evaluation_model`](./judge#deterministic-judges-for-fixtures).
+- For a deterministic judge, see [`mock_evaluation_model`](./judge.md#deterministic-judges-for-fixtures).
 
 ## The `t` context
 

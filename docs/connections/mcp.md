@@ -157,7 +157,7 @@ the pause-and-resume contract.
 
 A remote MCP server usually mixes read tools with destructive or publishing ones, so a blanket
 `always()` would prompt on every harmless call. Pass a custom `ApprovalPolicy` instead — the same
-[`Approval`](../tools/human-in-the-loop#approvals) shape authored tools use — to gate only the
+[`Approval`](../tools/human-in-the-loop.md#approvals) shape authored tools use — to gate only the
 calls that matter. The policy receives an `ApprovalContext { session, tool_name, tool_input,
 approved_tools, call_id, abort }` and returns an `ApprovalStatus`, synchronously or as a future.
 
@@ -182,7 +182,7 @@ run without a prompt; return `Approved`/`Denied` to decide automatically without
 
 adam sends an MCP tool's returned content to the model as the tool result. MCP connections do not
 expose a per-result transform equivalent to an authored tool's
-[`to_model_output`](../tools/overview#shape-what-the-model-sees-with-to_model_output).
+[`to_model_output`](../tools/overview.md#shape-what-the-model-sees-with-to_model_output).
 
 When a remote tool returns more data than the model needs, narrow the result at the MCP server.
 Prefer a purpose-built search or summary tool, or return a stable handle that another call can use

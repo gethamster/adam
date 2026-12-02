@@ -89,7 +89,7 @@ adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
 
 A `DynamicSubagentResult::None` result removes the subagent's description
 and tool definition from the model-visible surface; the subagent's filesystem manifest is always
-compiled. See [Subagents](../subagents/index.md#conditional-availability).
+compiled. See [Subagents](../subagents/index.md#declared-subagents).
 
 ## Dynamic tools
 

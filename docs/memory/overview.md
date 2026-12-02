@@ -77,7 +77,7 @@ automatically or only through explicit tool calls.
 
 eve additionally ships hosted providers — Supermemory, Upstash AgentKit,
 Kybernesis Arcana — as installable packages. adam has no packaged equivalents
-yet; the [`MemoryProvider`](./custom-provider) trait is the same seam a hosted
+yet; the [`MemoryProvider`](./custom-provider.md) trait is the same seam a hosted
 provider crate would implement, so porting one is a matter of writing the
 trait impl described in [Build a memory provider](./custom-provider.md), not a
 framework change.
