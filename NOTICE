@@ -155,3 +155,12 @@ Vendored crates
 
 vendor/crossterm and vendor/openidconnect are copies of third-party crates.
 Each keeps its own LICENSE files in its directory.
+
+------------------------------------------------------------------------------
+Agent skills
+------------------------------------------------------------------------------
+
+- shadcn/ui component references (.agents/skills/interface-design/assets/studio).
+  MIT License; see src/styles/shadcn-LICENSE.md there.
+- Rust guidance skills under .agents/skills (rust-port, rust-best-practices,
+  rust-review). MIT License; see each skill's LICENSE.
