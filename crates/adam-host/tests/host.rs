@@ -98,6 +98,26 @@ impl Runtime for FakeRuntime {
             Err("unknown session".into())
         }
     }
+
+    fn supports_delivery_publication(&self) -> bool {
+        true
+    }
+
+    /// Scheduled and proactive work is accepted with a receipt; the fake only records it.
+    async fn create_delivery(
+        &self,
+        _input: RunInput,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        let session_id = adam_protocol::ulid::create_ulid();
+        self.sessions.lock().unwrap().insert(session_id.clone(), ());
+        Ok(adam_channel::delivery::AcceptedCommand {
+            receipt: adam_protocol::delivery::DeliveryReceipt {
+                session_id,
+                delivery_id: adam_protocol::ulid::create_ulid(),
+            },
+            acknowledgement: None,
+        })
+    }
 }
 
 /// Resolves a bare [`adam_channel::compiled_channel::Channel`] into
@@ -267,9 +287,33 @@ async fn test_state_with_manifest(
     preflight: Vec<CompiledChannelPreflightDefinition>,
     mode: HostMode,
 ) -> Arc<AppState> {
+    test_state_with_eve_auth(manifest, extra_channels, preflight, mode, no_auth()).await
+}
+
+/// A trusted service caller: agent inspection is limited to operator principals.
+fn service_auth() -> adam_channel_auth::AuthFn {
+    adam_channel_auth::AuthFn::new(|_request| async {
+        Ok(Some(adam_protocol::SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "test-service".into(),
+            issuer: None,
+            principal_id: "operator".into(),
+            principal_type: "service".into(),
+            subject: None,
+        }))
+    })
+}
+
+async fn test_state_with_eve_auth(
+    manifest: Arc<CompiledAgentManifest>,
+    extra_channels: Vec<ResolvedChannelDefinition>,
+    preflight: Vec<CompiledChannelPreflightDefinition>,
+    mode: HostMode,
+    eve_auth: adam_channel_auth::AuthFn,
+) -> Arc<AppState> {
     let runtime: SharedRuntime = Arc::new(FakeRuntime::default());
     let mut all_channels =
-        resolve_bare_channel("eve", eve_channel(EveChannelInput::new(vec![no_auth()])));
+        resolve_bare_channel("eve", eve_channel(EveChannelInput::new(vec![eve_auth])));
     all_channels.extend(extra_channels);
     let all_channels = Arc::new(all_channels);
     let cross_channel_to =
@@ -383,7 +427,26 @@ async fn health_route_answers_ready() {
 /// and a model object with only eve's strict keys (including a resolved `endpoint`).
 #[tokio::test]
 async fn info_route_reports_every_computable_section() {
-    let state = test_state(Vec::new(), Vec::new(), HostMode::Development).await;
+    // Agent inspection is for operators: an anonymous caller is refused.
+    let anonymous =
+        adam_host::dispatch::mount(test_state(Vec::new(), Vec::new(), HostMode::Development).await)
+            .oneshot(
+                Request::builder()
+                    .uri("/eve/v1/info")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
+    let state = test_state_with_eve_auth(
+        test_manifest(),
+        Vec::new(),
+        Vec::new(),
+        HostMode::Development,
+        service_auth(),
+    )
+    .await;
     let router = adam_host::dispatch::mount(state);
     let response = router
         .oneshot(
