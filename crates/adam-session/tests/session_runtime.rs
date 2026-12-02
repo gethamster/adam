@@ -2098,6 +2098,81 @@ fn cold_activity_input(message: &str) -> RunInput {
     input
 }
 
+/// eve's "starts the root without activity when collector launch fails", on a real session: the
+/// collector now starts inside the admitted session, so a collector that cannot be created must
+/// cost the session its activity sink, not its turn.
+#[tokio::test]
+async fn a_session_whose_collector_cannot_start_runs_without_activity() {
+    let _process_globals = install_bundle().await;
+    let observed = atomic_observed_store::ObservedStore::new(Arc::new(MemoryStore::new()));
+    let harness = harness_with_store(
+        MockModel::respond(|_| "still answered".to_string()),
+        None,
+        observed.clone(),
+    );
+    let handle = harness
+        .runtime
+        .create_session(cold_activity_input("hello"))
+        .await
+        .expect("the root is admitted before its collector starts");
+    let session_id = handle.session_id.clone();
+    let collector = harness
+        .engine
+        .store()
+        .get_run(&session_id)
+        .await
+        .unwrap()
+        .input["activityCollectorStart"]["runId"]
+        .as_str()
+        .expect("a prepared collector")
+        .to_string();
+    let failing_collector = collector.clone();
+    observed.fail_when("collector failed", move |event| {
+        event.kind == "run_created" && event.run_id.as_deref() == Some(failing_collector.as_str())
+    });
+
+    drive(&harness.engine, &session_id).await;
+
+    assert!(
+        observed
+            .log()
+            .iter()
+            .any(|event| event.faulted && event.run_id.as_deref() == Some(collector.as_str())),
+        "the collector start was attempted and failed"
+    );
+    assert!(matches!(
+        harness.engine.store().get_run(&collector).await,
+        Err(adam_workflow::WorldError::RunNotFound(_))
+    ));
+    let journal = harness
+        .engine
+        .store()
+        .list_events(&session_id, 0, 10_000)
+        .await
+        .unwrap();
+    let created_context = journal
+        .iter()
+        .find_map(|event| match &event.data {
+            adam_workflow::EventData::StepCreated { step_name, input }
+                if step_name == "createSession" =>
+            {
+                Some(input["serializedContext"].clone())
+            }
+            _ => None,
+        })
+        .expect("the session was created");
+    assert!(
+        created_context.get("eve.activityObserver").is_none(),
+        "{created_context}"
+    );
+    let events = recorded_events(&harness.runtime, &session_id).await;
+    assert!(
+        event_types(&events).contains(&"turn.completed"),
+        "{:?}",
+        event_types(&events)
+    );
+}
+
 #[tokio::test]
 async fn session_start_reconciles_lost_ack_without_starting_loser_collectors() {
     let _process_globals = install_bundle().await;
