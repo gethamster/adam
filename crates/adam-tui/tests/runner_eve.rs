@@ -283,10 +283,16 @@ async fn clear_clears_the_active_session_context_without_sending_a_prompt() {
     clears_the_active_session_context("/clear").await;
 }
 
-/// "%s clears the active session context without sending a prompt" (`/new`)
+/// `/new` starts a fresh session (the same reset as `/reset`) rather than clearing context.
 #[tokio::test]
-async fn new_clears_the_active_session_context_without_sending_a_prompt() {
-    clears_the_active_session_context("/new").await;
+async fn new_starts_a_fresh_session_without_sending_a_prompt() {
+    let renderer = RecordingRenderer::with_prompts(&["/new"]);
+    let turns = Arc::new(RecordingTurns::default());
+    *turns.session.lock() = Some("session_1".into());
+    run(&renderer, &turns).await.expect("run");
+    assert_eq!(turns.resets.load(Ordering::SeqCst), 1);
+    assert_eq!(turns.clears.load(Ordering::SeqCst), 0);
+    assert!(turns.sends.lock().is_empty());
 }
 
 /// "cancels an active turn without sending a prompt"
