@@ -325,8 +325,8 @@ async fn native_session_workflow_reports_only_after_approval_and_resumes_one_tur
                 "approval or cancellation reaches one new completion model request");
             assert_successful_reply(resumed);
 
-            let turns = matching(resumed,"turn.started");
-            assert_eq!(turns.len(),1,"exactly one resumed turn");
+            // An approval wait stays inside its owning turn: the answer resumes that turn.
+            assert!(matching(resumed,"turn.started").is_empty(),"the approved call runs in the turn that held its approval");
             let resolutions = matching(resumed,"input.resolved");
             assert_eq!(resolutions.len(),1);
             let items = resolutions[0].1["data"]["resolutions"].as_array().unwrap();
@@ -364,12 +364,15 @@ async fn native_session_workflow_reports_only_after_approval_and_resumes_one_tur
                 assert_eq!(results[0].1["data"]["result"]["output"],json!({"service":"deploy"}));
                 let completed = matching(resumed,"turn.completed");
                 assert_eq!(completed.len(),1);
-                assert!(turns[0].0<partials[0].0 && partials[0].0<results[0].0 && results[0].0<completed[0].0,
-                    "actual SessionRuntime turn→partial→result→completion order");
+                assert_eq!(completed[0].1["data"]["turnId"],requests[0].1["data"]["turnId"],"the owning turn completes");
+                assert!(partials[0].0<results[0].0 && results[0].0<completed[0].0,
+                    "actual SessionRuntime partial→result→completion order");
                 let steps = matching(resumed,"step.started");
                 assert_eq!(steps.len(),1,"accepted work drains without a provider step");
-                assert_eq!(steps.iter().map(|(_,event)|event["data"]["stepIndex"].as_u64().unwrap()).collect::<Vec<_>>(),vec![1]);
-                for (_,step) in steps { assert_eq!(step["data"]["turnId"],turns[0].1["data"]["turnId"]); }
+                // The owning turn keeps counting its steps after the approval step.
+                assert!(steps.iter().all(|(_,event)|event["data"]["stepIndex"].as_u64().unwrap()
+                    > requests[0].1["data"]["stepIndex"].as_u64().unwrap()));
+                for (_,step) in steps { assert_eq!(step["data"]["turnId"],requests[0].1["data"]["turnId"]); }
             } else {
                 assert_eq!(fixture.admissions().await,0);
                 assert!(effects.lock().unwrap().is_empty());
