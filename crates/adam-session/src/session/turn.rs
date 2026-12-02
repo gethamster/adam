@@ -102,6 +102,10 @@ fn turn_step_failure(
 fn retained_result_failure(error: &SessionError) -> adam_workflow::StepError {
     if error.is_execution_ownership_lost() {
         adam_workflow::StepError::OwnershipLost
+    } else if super::delivery_publication::is_confirmed_publication_rollback(error) {
+        // The store proved this write did not commit, so nothing became visible. The failed
+        // attempt's usage receipt is already persisted; retrying replays nothing it published.
+        adam_workflow::StepError::failed("The turn step's publication rolled back before commit.")
     } else {
         // The body may already have completed effects. Neither an unreadable receipt nor a
         // failed append proves that replay is safe.
