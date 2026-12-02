@@ -780,7 +780,9 @@ async fn paid_late_result_survives_an_actual_failed_native_checkpoint_and_repeat
                 && event.slot > retry.slot
                 && matches!(event.data, EventData::StepCompleted { .. }))
     );
-    assert_eq!(state.trace(&id), (3, 28, 37));
+    // The completed turn was retained before the failed native checkpoint, so the retry adopts
+    // the paid result instead of paying for another model call.
+    assert_eq!(state.trace(&id), (2, 15, 20));
     assert_eq!(host.observed.effects.load(Ordering::SeqCst), 1);
     assert_eq!(callback_count(&state, &id, &source, "actions.requested"), 1);
     assert_eq!(callback_count(&state, &id, &source, "action.result"), 1);
