@@ -142,6 +142,10 @@ pub struct SessionInputQueue {
     seen_delivery_ids: BTreeSet<String>,
     admitted_keys: Arc<Mutex<IndexSet<String>>>,
     next_sequence: u64,
+    /// The background task the current turn executes for, when a parent task delegated it.
+    caller_task_id: Option<String>,
+    /// The input requests the current hold is waiting on.
+    held_request_ids: BTreeSet<String>,
 }
 
 impl SessionInputQueue {
@@ -214,6 +218,10 @@ impl SessionInputQueue {
     }
     pub(crate) fn bind_current_hold(&mut self, session: &adam_harness::types::HarnessSession) {
         self.held_admission = HeldAdmission::for_session(session);
+        self.held_request_ids =
+            adam_harness::input_requests::get_pending_input_request_ids(session.state.as_ref())
+                .into_iter()
+                .collect();
         self.pending_authorization_ids =
             adam_harness::authorization::get_pending_authorization(session.state.as_ref())
                 .into_iter()
@@ -368,6 +376,12 @@ impl SessionInputQueue {
     }
 
     /// A caller's own task id counts as seen so its echo is not admitted twice.
+    /// Binds the task the next turn executes for (or none), so a person's answer that exact
+    /// parent task forwards can reach a held input request of that turn.
+    pub fn set_caller_task(&mut self, task_id: Option<String>) {
+        self.caller_task_id = task_id;
+    }
+
     pub fn remember_task(&mut self, task_id: &str) {
         self.seen_task_delivery_ids.insert(task_id.to_string());
     }
@@ -573,12 +587,21 @@ impl SessionInputQueue {
                 && self
                     .held_admission
                     .permits(self.native_positions.get(&sequence));
-            if !admitted.contains(&sequence)
-                || !is_steering_delivery_with_hold(
+            // A person's answer forwarded by this turn's own parent task can answer its hold,
+            // subject to the same principal and request admission as a direct answer.
+            let forwarded_answer = self.held_admission.is_held()
+                && is_caller_task_answer(
                     delivery,
-                    caller_call_id,
-                    held_later || (self.held_admission.is_held() && has_answers),
-                )
+                    self.caller_task_id.as_deref(),
+                    &self.held_request_ids,
+                );
+            if !admitted.contains(&sequence)
+                || !(forwarded_answer
+                    || is_steering_delivery_with_hold(
+                        delivery,
+                        caller_call_id,
+                        held_later || (self.held_admission.is_held() && has_answers),
+                    ))
                 || (!same_principal && !has_answers)
                 || (!selected.is_empty() && (selected_foreign || !same_principal))
                 || selected
@@ -1034,6 +1057,35 @@ impl SessionInputQueue {
 pub fn is_steering_delivery(delivery: &DeliverHookPayload, caller_call_id: Option<&str>) -> bool {
     is_steering_delivery_with_hold(delivery, caller_call_id, false)
 }
+/// A person's answer that the task this turn executes forwarded to it: exactly that task's
+/// `<task id>:answer:<digest>` delivery, carrying only responses to requests the turn holds now.
+fn is_caller_task_answer(
+    delivery: &DeliverHookPayload,
+    caller_task_id: Option<&str>,
+    held_request_ids: &BTreeSet<String>,
+) -> bool {
+    let (Some(id), Some(task)) = (delivery.task_delivery_id.as_deref(), caller_task_id) else {
+        return false;
+    };
+    delivery.caller.is_none()
+        && delivery.task_delivery_ids.is_none()
+        && id
+            .strip_prefix(task)
+            .and_then(|rest| rest.strip_prefix(":answer:"))
+            .is_some_and(|digest| !digest.is_empty() && !digest.contains(':'))
+        && !delivery.payloads.is_empty()
+        && delivery.payloads.iter().all(|payload| {
+            payload.input_responses.as_ref().is_some_and(|responses| {
+                !responses.is_empty()
+                    && responses
+                        .iter()
+                        .all(|response| held_request_ids.contains(&response.request_id))
+            }) && payload.message.is_none()
+                && payload.task.is_none()
+                && payload.history.is_none()
+        })
+}
+
 fn is_steering_delivery_with_hold(
     delivery: &DeliverHookPayload,
     caller_call_id: Option<&str>,
@@ -1213,6 +1265,69 @@ fn terminal_task_id(delivery: &DeliverHookPayload) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn forwarded_answer(task_delivery_id: &str, request_id: &str) -> DeliverHookPayload {
+        DeliverHookPayload {
+            payloads: vec![DeliverPayload {
+                input_responses: Some(vec![adam_protocol::InputResponse {
+                    request_id: request_id.into(),
+                    option_id: Some("approve".into()),
+                    text: None,
+                }]),
+                ..Default::default()
+            }],
+            task_delivery_id: Some(task_delivery_id.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_the_own_parent_tasks_answer_to_a_held_request_reaches_the_hold() {
+        let held = BTreeSet::from(["approval_call".to_string()]);
+        let own = forwarded_answer("task_1:answer:digest", "approval_call");
+        assert!(is_caller_task_answer(&own, Some("task_1"), &held));
+
+        // An answer forwarded by another task, from another session.
+        assert!(!is_caller_task_answer(&own, Some("task_2"), &held));
+        assert!(!is_caller_task_answer(&own, None, &held));
+        let alias = forwarded_answer("task_1x:answer:digest", "approval_call");
+        assert!(!is_caller_task_answer(&alias, Some("task_1"), &held));
+        let nested = forwarded_answer("task_1:answer:other:digest", "approval_call");
+        assert!(!is_caller_task_answer(&nested, Some("task_1"), &held));
+        let notice = forwarded_answer("task_1:ready:completed", "approval_call");
+        assert!(!is_caller_task_answer(&notice, Some("task_1"), &held));
+
+        // An answer for a different call, or for an approval that is no longer held (stale).
+        let other_call = forwarded_answer("task_1:answer:digest", "approval_other");
+        assert!(!is_caller_task_answer(&other_call, Some("task_1"), &held));
+        assert!(!is_caller_task_answer(
+            &own,
+            Some("task_1"),
+            &BTreeSet::new()
+        ));
+
+        // Only input responses: no text, task envelope, or caller override rides along.
+        let mut with_text = own.clone();
+        with_text.payloads[0].message = Some("also do this".into());
+        assert!(!is_caller_task_answer(&with_text, Some("task_1"), &held));
+        let mut with_caller = own.clone();
+        with_caller.caller = Some(
+            serde_json::from_value(serde_json::json!({
+                "callId": "call", "subagentName": "agent",
+                "replyTo": {"kind": "hook", "token": "hook"}
+            }))
+            .unwrap(),
+        );
+        assert!(!is_caller_task_answer(&with_caller, Some("task_1"), &held));
+    }
+
+    #[test]
+    fn a_replayed_forwarded_answer_is_admitted_once() {
+        let mut queue = SessionInputQueue::new();
+        let answer = forwarded_answer("task_1:answer:digest", "approval_call");
+        assert!(queue.enqueue_delivery(answer.clone()).is_some());
+        assert!(queue.enqueue_delivery(answer).is_none());
+    }
 
     #[test]
     fn native_receipts_follow_queue_coalescing_into_private_turn_input() {
