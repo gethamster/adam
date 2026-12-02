@@ -680,6 +680,12 @@ fn run_turn<'a>(
                 write_held_caller(cursor, &held).await?;
             }
         }
+        queue.set_caller_task(
+            progress
+                .caller
+                .as_ref()
+                .and_then(|caller| caller.task_id.clone()),
+        );
         if let Some(caller) = progress.caller.clone() {
             if let Some(task_id) = &caller.task_id {
                 queue.remember_task(task_id);

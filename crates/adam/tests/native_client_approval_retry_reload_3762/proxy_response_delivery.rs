@@ -87,10 +87,11 @@ async fn parent_waiting_for_request(fixture: &Fixture, parent: &str) -> Vec<Valu
                             .iter()
                             .any(|request| request["action"]["toolName"] == TOOL)
                     })
-            }) && events
-                .last()
-                .is_some_and(|event| event["type"] == "session.waiting")
-            {
+            }) && events.last().is_some_and(|event| {
+                // A parent that owns the call holds its turn on the approval; a background
+                // parent has already ended its turn.
+                event["type"] == "session.waiting" || event["type"] == "input.requested"
+            }) {
                 return events;
             }
             tokio::task::yield_now().await;
