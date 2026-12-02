@@ -24,7 +24,8 @@ RELEASE_TARGET_GIB = "40"
 # and did not finish compiling within the budget.
 # The test binaries build once and scripts/test-runner.py runs them TEST_JOBS at a
 # time, each stopped after TEST_BINARY_SECONDS (the ones in scripts/test-serial.txt,
-# which share a port or cargo's lock, one at a time after TEST_SERIAL_SECONDS).
+# which share a port or cargo's lock, one at a time after TEST_SERIAL_SECONDS; the ones in
+# scripts/test-caps.txt, which pass but run longer, after their own listed cap).
 # Run one after another, a few binaries waiting out failing tests' own timeouts
 # used the whole budget (build 76dcbb01: 16 of about 411 binaries ran).
 TEST_JOBS = 6
@@ -32,7 +33,8 @@ TEST_BINARY_SECONDS = 120
 TEST_SERIAL_SECONDS = 300
 WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-extensions && "
                    f"python3 scripts/test-runner.py --jobs {TEST_JOBS} --binary-timeout {TEST_BINARY_SECONDS} "
-                   f"--serial-file scripts/test-serial.txt --serial-timeout {TEST_SERIAL_SECONDS} -- "
+                   f"--serial-file scripts/test-serial.txt --serial-timeout {TEST_SERIAL_SECONDS} "
+                   "--caps-file scripts/test-caps.txt -- "
                    "cargo test --workspace --locked --no-fail-fast --no-run"]
 # The shell sandbox confines its worker in a new user namespace, which the default
 # container refuses ("creating shell worker user namespace: Operation not permitted").
