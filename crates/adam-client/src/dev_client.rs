@@ -13,8 +13,8 @@
 //! [`crate::dev_routes`] is the underlying dev-route client this refresher's revision memory sits
 //! on top of. A separate, runner-specific variant already exists at
 //! `adam-tui/src/runtime_artifacts.rs` (returns the observed change instead of invoking a
-//! callback, and does not model an input-responses turn); that file is out of scope here — see
-//! `HANDOFF.md`. All 7 cases of `services/dev-client.test.ts` are ported below as `eve_ports`
+//! callback, and does not model an input-responses turn); that file is out of scope here.
+//! All 7 cases of `services/dev-client.test.ts` are ported below as `eve_ports`
 //! tests; none are adapted.
 
 use std::sync::{Arc, Mutex};

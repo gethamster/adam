@@ -10,9 +10,9 @@
 //! tests, against the anonymous/authorized state machine implemented here. None are adapted.
 //!
 //! eve's `DevelopmentCredentialGrant.target` is a full `VerifiedVercelTarget` (`#setup/
-//! vercel-deployment.js`); `adam-client` has no dependency on `adam-setup` (and must not gain one
-//! — see `HANDOFF.md`'s crate-DAG rules), so [`DevelopmentCredentialGrant`] carries only the
-//! verified origin the real caller needs to check.
+//! vercel-deployment.js`); `adam-client` has no dependency on `adam-setup` (and must not gain
+//! one), so [`DevelopmentCredentialGrant`] carries only the verified origin the real caller needs
+//! to check.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
