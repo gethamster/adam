@@ -539,3 +539,112 @@ async fn provider_denial_keeps_its_declined_outcome_and_safe_reason() {
     assert_eq!(provider.exchanges.load(Ordering::SeqCst), 1);
     assert_eq!(uses.load(Ordering::SeqCst), 0);
 }
+
+/// Runs one authored step whose first completion fails to save, and returns the body's output
+/// and how many times the step body ran. With `credentials`, the step asks for an app token.
+async fn completion_fault_retry(run: &'static str, credentials: bool) -> (String, usize) {
+    let world = World::new();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let workflow: &'static str = if credentials {
+        "workflow//adam-session-tests//completion-fault-credentials"
+    } else {
+        "workflow//adam-session-tests//completion-fault-plain"
+    };
+    let counter = runs.clone();
+    register_workflow(
+        workflow,
+        Arc::new(move |_, ctx| {
+            let counter = counter.clone();
+            Box::pin(async move {
+                let original = ctx.clone();
+                let output = ctx
+                    .step(
+                        "work",
+                        Value::Null,
+                        Arc::new(move |_| {
+                            let (ctx, counter) = (original.clone(), counter.clone());
+                            Box::pin(async move {
+                                counter.fetch_add(1, Ordering::SeqCst);
+                                if credentials {
+                                    ctx.get_token(app_provider(), None).await?;
+                                }
+                                Ok(json!("work-done"))
+                            })
+                        }),
+                    )
+                    .await?;
+                Ok(ToolOutcome::Value(output))
+            })
+        }),
+    );
+    let mut input = base_input(workflow);
+    input.session.auth.current = input_auth();
+    world.engine.registry().register_fn(
+        format!("workflow//adam-session-tests//{run}"),
+        move |ctx, _| {
+            let input = input.clone();
+            Box::pin(async move {
+                Ok(serde_json::to_value(
+                    execute_workflow_body(&ctx, &input, CancelToken::new())
+                        .await
+                        .outcome,
+                )
+                .unwrap())
+            })
+        },
+    );
+    // The first step completion of this run fails to save, as a transient storage error.
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    world
+        .store
+        .fail_when("transient completion write", move |entry| {
+            entry.kind == "step_completed"
+                && entry.run_id.as_deref() == Some(run)
+                && !failed.swap(true, Ordering::SeqCst)
+        });
+    world
+        .engine
+        .start(
+            &format!("workflow//adam-session-tests//{run}"),
+            Value::Null,
+            adam_workflow::StartOptions {
+                run_id: Some(run.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    world.drive(run, 60).await;
+    let output = world
+        .engine
+        .get_run(run)
+        .return_value()
+        .await
+        .unwrap()
+        .to_string();
+    (output, runs.load(Ordering::SeqCst))
+}
+
+fn input_auth() -> Option<adam_protocol::SessionAuthContext> {
+    input().session.auth.current
+}
+
+#[tokio::test]
+async fn a_credential_free_step_runs_again_after_its_completion_failed_to_save() {
+    let _serial = SERIAL.lock().await;
+    let (output, runs) = completion_fault_retry("completion-fault-plain", false).await;
+    assert!(output.contains("work-done"), "{output}");
+    assert_eq!(runs, 2, "the step body is at-least-once");
+}
+
+#[tokio::test]
+async fn a_step_that_used_credentials_is_never_retried_after_its_completion_failed_to_save() {
+    let _serial = SERIAL.lock().await;
+    let (output, runs) = completion_fault_retry("completion-fault-credentials", true).await;
+    assert!(
+        output.contains("no verified durable acknowledgement"),
+        "{output}"
+    );
+    assert!(!output.contains("work-done"));
+    assert_eq!(runs, 1, "credentials are never reopened");
+}
