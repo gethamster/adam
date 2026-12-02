@@ -237,7 +237,29 @@ async fn poll_invocation(
     invocation_id: &str,
     statuses: &[&str],
 ) -> Map<String, Value> {
-    let deadline = Instant::now() + OPERATION_TIMEOUT;
+    poll_invocation_within(
+        client,
+        server,
+        principal,
+        era,
+        invocation_id,
+        statuses,
+        OPERATION_TIMEOUT,
+    )
+    .await
+}
+
+/// [`poll_invocation`] with its own deadline.
+async fn poll_invocation_within(
+    client: &reqwest::Client,
+    server: &Server,
+    principal: &str,
+    era: Era,
+    invocation_id: &str,
+    statuses: &[&str],
+    timeout: Duration,
+) -> Map<String, Value> {
+    let deadline = Instant::now() + timeout;
     let mut last = Map::new();
     while Instant::now() < deadline {
         last = call_tool(
@@ -415,13 +437,17 @@ async fn runs_a_durable_input_lifecycle_through_negotiated_and_legacy_requests()
     )
     .await;
     let failing_invocation_id = required_string(&failing, "invocationId");
-    let failed = poll_invocation(
+    // A failed model call does not end the turn at once: the harness reissues it within the
+    // turn's recovery budget (5 failures, pauses 2+4+8+16+32 s), so the invocation reads
+    // `working` until that budget is spent and then ends `failed`.
+    let failed = poll_invocation_within(
         client,
         server,
         "alice",
         Era::Negotiated,
         &failing_invocation_id,
         &["failed"],
+        Duration::from_secs(120),
     )
     .await;
     let failure = match failed.get("error") {
