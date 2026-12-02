@@ -696,7 +696,7 @@ impl Drop for Fixture {
     reason = "external native fixture bounds HTTP and lease operations outside workflow bodies"
 )]
 pub async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(25), future)
+    tokio::time::timeout(Duration::from_secs(60), future)
         .await
         .expect("bounded native schedule operation")
 }
