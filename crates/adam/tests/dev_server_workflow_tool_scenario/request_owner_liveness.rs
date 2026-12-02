@@ -96,11 +96,23 @@ fn owner_app(observed: Arc<Observed>) -> TestApp {
             {
                 return MockModelResponse::from("CHILD_OWNER_DONE");
             }
+            // A steering message interrupts the child's unfinished question, so the child asks
+            // again with a fresh call.
+            let interrupted = request
+                .tool_results
+                .iter()
+                .filter(|result| result.name == "question")
+                .count();
+            let id = if interrupted == 0 {
+                "child-question".to_string()
+            } else {
+                format!("child-question-{interrupted}")
+            };
             return MockModelResponse {
                 tool_calls: vec![MockModelToolCall {
                     name: "question".into(),
                     input: Some(json!({})),
-                    id: Some("child-question".into()),
+                    id: Some(id),
                 }],
                 ..Default::default()
             };
@@ -509,12 +521,17 @@ async fn running_task_mirrors_questions_after_original_and_later_steering_calls_
     assert_eq!(receipt["data"]["task"]["taskId"], task_id);
     assert_eq!(receipt["data"]["task"]["ownerCallId"], "owner-original");
     live_task_after_turn_cleanup(&runtime, &source, task_id, 1).await;
-    // A steering receipt may precede the child consuming its queued update. The
-    // existing live producer remains owned by the serving task after both calls reply.
-    let current_gate = original_gate.clone();
+    // The steering message reaches the child as its owner's message, which interrupts the
+    // child's unfinished blocking question. Its producer ends and its gate closes; the child
+    // asks again with a fresh producer, still owned by the same serving task.
+    let fresh_gate = wait_gate(&observed, 1, 1).await;
+    assert!(
+        release(&runtime, &original_gate).await.is_err(),
+        "steering interrupts the original producer"
+    );
     for phase in [1, 2] {
         let gate = if phase == 1 {
-            current_gate.clone()
+            fresh_gate.clone()
         } else {
             wait_gate(&observed, 2, 0).await
         };
