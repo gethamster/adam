@@ -186,19 +186,21 @@ impl Harness {
             .await
             .expect("starts the sink");
         world.drive("sink", 50).await;
+        // The run's own identity is the `from` its body stamps on every owner-channel message
+        // (see `from`); the owner drops messages from any other sender.
         let input = json!({
             "agents": {},
-            "callId": "call-1",
+            "callId": "tool-call-1",
             "hookToken": TASK_TOKEN,
-            "input": {},
+            "input": { "message": "authorize" },
             "owner": { "inbox": "unused" },
             "session": {
                 "auth": { "current": null, "initiator": null },
                 "id": SESSION_ID,
-                "turn": { "id": "turn-1", "sequence": 0 },
+                "turn": { "id": "turn-parent", "sequence": 0 },
             },
             "stepIndex": 0,
-            "toolName": "worker",
+            "toolName": "approval-worker",
             "workflowId": workflow_id,
             "execution": "background",
             "taskId": "task-1",
@@ -316,6 +318,7 @@ impl Harness {
     }
 }
 
+/// The owner run's own body reference: messages on its owner channel come from its body.
 fn from(run_id: &str) -> Value {
     json!({
         "callId": "tool-call-1",
@@ -324,6 +327,7 @@ fn from(run_id: &str) -> Value {
         "runId": run_id,
         "sequence": 0,
         "stepIndex": 0,
+        "taskId": "task-1",
         "toolName": "approval-worker",
         "turnId": "turn-parent",
     })
@@ -423,7 +427,7 @@ async fn keeps_ordinary_input_answerable_when_authorization_completes_with_the_s
     )
     .await;
     h.command(ready()).await;
-    let mut approval = json!({
+    let approval = json!({
         "kind": "request",
         "from": from(OWNER_RUN),
         "replyTo": "answer-hook",
@@ -434,7 +438,6 @@ async fn keeps_ordinary_input_answerable_when_authorization_completes_with_the_s
             "action": { "kind": "tool-call", "callId": "deploy", "toolName": "deploy", "input": {} },
         },
     });
-    approval["from"]["runId"] = json!("run-1");
     h.owner_message(approval).await;
     h.owner_message(authorization_request("request-1", false))
         .await;
@@ -733,7 +736,7 @@ async fn consumes_tool_and_subagent_progress_and_only_forwards_subagent_updates(
             assert_eq!(
                 notifications,
                 vec![
-                    "task-1:update:task-1:0:call-1".to_string(),
+                    "task-1:update:task-1:0:tool-call-1".to_string(),
                     "task-1:ready:completed".to_string(),
                 ]
             );
