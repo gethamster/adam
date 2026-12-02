@@ -420,7 +420,9 @@ async fn upstream_task_mode_pending_corrupt_restore_surfaces_the_registry_error(
         ..Default::default()
     };
     let snapshot = serde_json::to_value(create_durable_session_state(&session)).unwrap();
-    let handle = support::start_ctx(&world.engine, "corrupt-pending-owner", move |ctx| {
+    // A native session's id is its run id; otherwise its turn refuses to start before it reads
+    // the registry this case corrupts.
+    let handle = support::start_ctx(&world.engine, OWNER, move |ctx| {
         let context = context.clone();
         let snapshot = snapshot.clone();
         async move {
