@@ -468,7 +468,7 @@ async fn settles_an_abort_shaped_memory_recall_error_after_explicit_cancellation
 }
 
 #[tokio::test]
-async fn keeps_an_abort_shaped_memory_recall_error_terminal_while_the_turn_signal_is_active() {
+async fn never_reads_an_abort_shaped_memory_recall_error_as_turn_cancellation() {
     let fixture = create_abort_recall_runtime("turn-active-memory-abort", false).await;
     let mut session = fixture
         .runtime
@@ -476,12 +476,15 @@ async fn keeps_an_abort_shaped_memory_recall_error_terminal_while_the_turn_signa
         .await;
 
     fixture.recall_started().await;
-    let failed_turn = session.next_turn().await;
+    // A memory provider error does not end the session: the turn continues without recall.
+    // An error that merely looks like an abort is never treated as the turn being cancelled.
+    let turn = session.next_turn().await;
     assert_eq!(
-        event_type(failed_turn.last().expect("an event")),
-        "session.failed"
+        event_type(turn.last().expect("an event")),
+        "session.waiting"
     );
-    assert_eq!(events_of(&failed_turn, "turn.cancelled").len(), 0);
+    assert_eq!(events_of(&turn, "turn.completed").len(), 1, "{turn:#?}");
+    assert_eq!(events_of(&turn, "turn.cancelled").len(), 0, "{turn:#?}");
 
     session.cancel().await;
 }
