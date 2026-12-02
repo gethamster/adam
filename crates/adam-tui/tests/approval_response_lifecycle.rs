@@ -54,6 +54,11 @@ async fn refused_response_reoffers_the_same_approval_before_sending_cancel() {
         let posts = Arc::new(Mutex::new(Vec::<Value>::new()));
         let recorded = posts.clone();
         let selected_outcome = outcome.to_string();
+        // Each live stream read serves the next lifecycle phase (the client ends the first at the
+        // held request inside the owning turn); a history read from the start with the tail index
+        // returns everything served so far.
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let served = Arc::new(Mutex::new(Vec::<StreamEvent>::new()));
         let transport = ScriptedTransport::with_handler(move |transport_request| {
             if transport_request.method == Method::Post {
                 recorded.lock().push(
@@ -72,28 +77,47 @@ async fn refused_response_reoffers_the_same_approval_before_sending_cancel() {
                 .and_then(|rest| rest.split('&').next())
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or_default();
-            let values = match start {
+            let history_read = start == 0 && transport_request.url.contains("includeTailIndex=1");
+            let lines = |events: &[StreamEvent]| -> Vec<String> {
+                events
+                    .iter()
+                    .map(|event| serde_json::to_string(event).unwrap())
+                    .collect()
+            };
+            if history_read && reads.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                let history = lines(&served.lock());
+                return ScriptedResponse::ndjson(
+                    200,
+                    vec![
+                        ("x-eve-stream-version".into(), "25".into()),
+                        (
+                            "x-eve-stream-tail-index".into(),
+                            (history.len() as i64 - 1).to_string(),
+                        ),
+                    ],
+                    history.iter().map(String::as_str).collect(),
+                );
+            }
+            let values = match reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => vec![
                     json!({"type":"turn.started","data":{"sequence":0,"turnId":"turn-3762"}}),
                     request("tool-approval", "approval-3762", "call-3762"),
-                    waiting(),
                 ],
-                3 => vec![
+                1 => vec![
                     candidate("pending"),
                     candidate(&selected_outcome),
                     waiting(),
                 ],
-                6 => vec![
+                2 => vec![
                     json!({"type":"input.resolved","data":{"resolutions":[{"kind":"tool-approval","outcome":"denied","requestId":"approval-3762","response":{"requestId":"approval-3762","optionId":"cancel"}}],"sequence":0,"stepIndex":0,"turnId":"turn-3762"}}),
                     json!({"type":"approval.settled","data":{"outcome":"cancelled","requestId":"approval-3762","responderPrincipalId":"alice","sequence":0,"stepIndex":0,"turnId":"turn-3762"}}),
                     waiting(),
                 ],
                 _ => return ScriptedResponse::text(500, "unexpected lifecycle stream offset"),
             };
-            let lines: Vec<_> = wire(values, &format!("offset-{start}"))
-                .iter()
-                .map(|event| serde_json::to_string(event).unwrap())
-                .collect();
+            let events = wire(values, &format!("offset-{start}"));
+            served.lock().extend(events.iter().cloned());
+            let lines = lines(&events);
             ScriptedResponse::ndjson(
                 200,
                 vec![("x-eve-stream-version".into(), "25".into())],
