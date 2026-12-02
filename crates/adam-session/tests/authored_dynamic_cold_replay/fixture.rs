@@ -98,8 +98,9 @@ pub(super) async fn install(case: &str, phase: &str, log: Log) {
                         .iter()
                         .find(|tool| tool.name == "saved")
                         .and_then(|tool| tool.description.as_deref()),
-                    Some("Captured authored replacement"),
-                    "new model sees the new turn definition, not the retained call binding"
+                    // The approval resumes its owning turn, whose memoized resolution stands.
+                    Some("Captured authored original"),
+                    "the owning turn's model call keeps that turn's authored definition"
                 );
             } else if model_case == "conversation-missing" {
                 assert!(
@@ -236,8 +237,19 @@ impl Fixture {
             ),
             "native session remains healthy: {outcome:?}"
         );
-        let run = self.engine.get_run(id).get().await.unwrap();
-        assert!(run.error.is_none());
+        // A completed native run is purged at its terminal commit, so read only its metadata.
+        if matches!(outcome, ExecutionOutcome::Parked { .. }) {
+            let run = self.engine.get_run(id).get().await.unwrap();
+            assert!(run.error.is_none());
+        }
+    }
+    /// The run's status, and whether its terminal commit purged its events and steps.
+    pub(super) async fn status(&self, id: &str) -> (String, bool) {
+        let metadata = self.store.get_run_metadata(id).await.unwrap();
+        (
+            format!("{:?}", metadata.status),
+            metadata.expired_at.is_some(),
+        )
     }
     pub(super) async fn produce(&self, case: &str) -> String {
         let handle = self
