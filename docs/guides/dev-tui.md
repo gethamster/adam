@@ -25,7 +25,7 @@ agent, the URL stays the same, so the session carries on against the new build.
 > **Known gaps.** Subagent child-session sections, connection-authorization panels, and
 > server-initiated turns while the prompt is idle (for example background-task completions) are
 > not yet streamed into the UI; use [`adam traces`](../reference/cli#adam-traces) or the
-> [eve channel](../channels/eve) stream routes to inspect those. `/traces` inside the UI lists the
+> [eve channel](../channels/eve.md) stream routes to inspect those. `/traces` inside the UI lists the
 > local `.adam/traces` store and summarizes a trace, but does not open the full-screen viewer.
 
 ## Commands
@@ -225,7 +225,7 @@ Every `adam dev` process writes diagnostic logs to `.adam/logs/`, regardless of 
 Read them with [`adam logs`](../reference/cli#adam-logs).
 
 Use `/traces` to inspect traces recorded during local development under `.adam/traces/`. See
-[OpenTelemetry](./instrumentation/otel) for trace capture and retention settings.
+[OpenTelemetry](./instrumentation/otel.md) for trace capture and retention settings.
 
 ## Display options
 
@@ -264,6 +264,6 @@ Trusted Sources rule) have no adam counterpart, since adam deploys to self-hoste
 
 ## What to read next
 
-- [Instrumentation](./instrumentation/instrumentation): traces, OpenTelemetry, and diagnostics.
-- [CLI](../reference/cli): commands and flags.
-- [Agent Client Protocol (ACP)](../protocols/acp): drive the same agent from ACP clients such as Zed instead of the TUI.
+- [Instrumentation](./instrumentation/instrumentation.md): traces, OpenTelemetry, and diagnostics.
+- [CLI](../reference/cli.md): commands and flags.
+- [Agent Client Protocol (ACP)](../protocols/acp.md): drive the same agent from ACP clients such as Zed instead of the TUI.

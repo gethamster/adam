@@ -62,7 +62,7 @@ Instructions and [skills](./skills.md) both feed text into the model's context. 
 
 Keep instructions short and stable. Long or situational procedures belong in [skills](./skills.md), where they only enter context when the request calls for them.
 
-Static instructions never run code at runtime. When you need typed executable behavior, reach for a [tool](./tools.md).
+Static instructions never run code at runtime. When you need typed executable behavior, reach for a [tool](./tools/overview.md).
 
 ## Dynamic instructions
 
@@ -88,7 +88,7 @@ Where an adam agent communicates with people, you may be required to disclose th
 
 ## What to read next
 
-- [Tools](./tools.md): typed actions, the next capability to add
+- [Tools](./tools/overview.md): typed actions, the next capability to add
 - [Context control](./concepts/context-control.md): all the levers for what the model sees
 - [Skills](./skills.md): on-demand procedures, the counterpart to always-on instructions
-- [Memory](./memory.md): provider-backed context that outlives a session, recalled before each turn
+- [Memory](./memory/overview.md): provider-backed context that outlives a session, recalled before each turn

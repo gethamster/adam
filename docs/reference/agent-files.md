@@ -5,7 +5,7 @@ description: "Look up agent directory slots, path-derived names, subagent files,
 
 adam builds an agent from files under its agent directory. Each supported path determines how
 adam loads the file. For recommended project layouts and when to split agents, read
-[Project Structure](../concepts/project-structure).
+[Project Structure](../concepts/project-structure.md).
 
 ## Agent directory layout
 
@@ -60,16 +60,16 @@ paths marked **Yes**.
 
 | Path | Purpose | Available to subagents | Notes |
 | --- | --- | --- | --- |
-| `agent.rs` | Runtime config | Yes | Model, model options, limits, and experimental settings via `adam::agent!`. See [Agents](../agent-config). |
-| `instructions.md` / `instructions.rs` / `instructions/` | Base system prompt | Yes | A flat file or directory of `.md` and `.rs` files. Required on the root, optional on subagents. See [Instructions](../instructions). |
-| `instrumentation/` | Telemetry providers and destinations | No | One path-named provider per file, via `adam::instrumentation!`. See [Instrumentation](../guides/instrumentation/instrumentation). |
-| `channels/` | HTTP and messaging entry points | No | See [Channels](../channels/overview). |
+| `agent.rs` | Runtime config | Yes | Model, model options, limits, and experimental settings via `adam::agent!`. See [Agents](../agent-config.md). |
+| `instructions.md` / `instructions.rs` / `instructions/` | Base system prompt | Yes | A flat file or directory of `.md` and `.rs` files. Required on the root, optional on subagents. See [Instructions](../instructions.md). |
+| `instrumentation/` | Telemetry providers and destinations | No | One path-named provider per file, via `adam::instrumentation!`. See [Instrumentation](../guides/instrumentation/instrumentation.md). |
+| `channels/` | HTTP and messaging entry points | No | See [Channels](../channels/overview.md). |
 | `connections/` | External MCP and OpenAPI services | Yes | Static files define path-named connections via `adam::connection!`; dynamic sources can resolve caller-specific connections via `adam::dynamic!(connections |ctx| async move { .. })`. |
-| `extensions/` | Mounted reusable capabilities | Yes | File mounts via `adam::mount!`. See [Extensions](../extensions). |
+| `extensions/` | Mounted reusable capabilities | Yes | File mounts via `adam::mount!`. See [Extensions](../extensions.md). |
 | `hooks/` | Lifecycle and stream-event subscribers | Yes | Module-backed only (`adam::hook!`); recursive directories are supported. |
 | `skills/` | On-demand procedures and capability packs | Yes | Flat Markdown (`SKILL.md`/`<name>.md`) or `adam::skill!`-backed skills. |
 | `lib/` | Shared authored helper code | Yes | Import-only; not copied into the sandbox. |
-| `memory.rs` or `memory/<name>.rs` | Cross-session memory | Yes | Provider-backed slots via `adam::memory!`. See [Memory](../memory/overview). |
+| `memory.rs` or `memory/<name>.rs` | Cross-session memory | Yes | Provider-backed slots via `adam::memory!`. See [Memory](../memory/overview.md). |
 | `sandbox.rs` or `sandbox/sandbox.rs` | The agent's sandbox | Yes | The framework default applies when neither is authored, via `adam::sandbox!`. |
 | `sandbox/workspace/**` | Files seeded into the sandbox | Yes | Mirrored into `/workspace/` when a session starts. |
 | `tools/` | Typed executable integrations | Yes | Module-backed only (`#[adam::tool]`/`#[adam::workflow_tool]`). |
@@ -97,7 +97,7 @@ files, and packaged skill resources remain available.
 Agent source files are not automatically available to shell commands. Put files to copy into the
 sandbox's `/workspace/` under `agent/sandbox/workspace/`. Skill runtime files are seeded separately
 under `$HOME/.agents/skills/`, with `/workspace/skills/` as a fallback. See
-[Sandbox](../sandbox) and [Skills](../skills).
+[Sandbox](../sandbox.md) and [Skills](../skills.md).
 
 ## Local subagents
 
@@ -113,7 +113,7 @@ agent/subagents/researcher/
 
 It uses the same `adam::agent!` macro as the root and supports the slots marked **Yes** above.
 Channels, schedules, and instrumentation are root-only. A declared subagent does not inherit its
-parent's authored slots; see [Subagents](../subagents/index#the-isolation-boundary) for defaults
+parent's authored slots; see [Subagents](../subagents/index.md#the-isolation-boundary) for defaults
 and isolation behavior.
 
 ## Flat layout
@@ -130,7 +130,7 @@ my-agent/
 ```
 
 Workspace members can also use flat agent files directly under `agents/<name>/`. Prefer the nested
-layouts in [Project Structure](../concepts/project-structure) to keep application files separate
+layouts in [Project Structure](../concepts/project-structure.md) to keep application files separate
 from agent definitions.
 
 ## Project markers and ignored directories
@@ -149,10 +149,10 @@ of eve's `.d.ts`/`.map` ignoring, since Rust has no declaration-file convention.
 
 Run `adam info` from the agent's app directory. It lists the discovered files and diagnostics.
 adam also writes inspectable artifacts under `.adam/`: `.adam/discovery/agent-discovery-manifest.json`
-and `.adam/discovery/diagnostics.json`; see the [CLI reference](./cli#adam-info).
+and `.adam/discovery/diagnostics.json`; see the [CLI reference](./cli.md#adam-info).
 
 ## Read next
 
-- [Project Structure](../concepts/project-structure): recommended layouts and when to split agents.
-- [Reference: Rust API](./rust-api): every macro that authors a slot in this table.
-- [CLI reference](./cli): `adam info`'s output in detail.
+- [Project Structure](../concepts/project-structure.md): recommended layouts and when to split agents.
+- [Reference: Rust API](./rust-api.md): every macro that authors a slot in this table.
+- [CLI reference](./cli.md): `adam info`'s output in detail.

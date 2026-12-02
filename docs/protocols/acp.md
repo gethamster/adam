@@ -89,5 +89,5 @@ stderr so they never corrupt the protocol stream.
 
 ## Read next
 
-- [Reference: Rust API](../reference/rust-api): where `adam_acp::run_acp` and the ACP types live.
-- [Client guide](../guides/client/overview): the `adam-client` session API the adapter bridges to.
+- [Reference: Rust API](../reference/rust-api.md): where `adam_acp::run_acp` and the ACP types live.
+- [Client guide](../guides/client/overview.md): the `adam-client` session API the adapter bridges to.

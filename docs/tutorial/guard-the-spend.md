@@ -11,12 +11,12 @@ with your answer. That's human-in-the-loop, and you wire it up with one field on
 `approval` runs before the tool's handler. Return `ApprovalStatus::UserApproval` and the turn
 parks on an approval request; you answer, and the run picks up from that exact step. The policy
 gets the tool input, so you can make the decision cost-based — see
-[Human-in-the-loop](../tools/human-in-the-loop#input-dependent-policies).
+[Human-in-the-loop](../tools/human-in-the-loop.md#input-dependent-policies).
 
 ## Estimate, then gate
 
 This step keeps `run_sql` on the Step 3 sample dataset so you can demo the gate locally. If you
-later [connect a warehouse](./connect-a-warehouse), use the provider's dry-run estimate to decide
+later [connect a warehouse](./connect-a-warehouse.md), use the provider's dry-run estimate to decide
 when approval is needed.
 
 Add a cheap estimator and gate `run_sql` on it:
@@ -77,7 +77,7 @@ pub async fn run_sql(input: Input, _ctx: &dyn ToolContext) -> Result<Output, any
 ```
 
 (Same input-dependent `Approval::Policy` shape already documented in
-[Human-in-the-loop](../tools/human-in-the-loop#input-dependent-policies), applied to this
+[Human-in-the-loop](../tools/human-in-the-loop.md#input-dependent-policies), applied to this
 tutorial's own `run_sql` tool.)
 
 Cheap queries run straight through. A query estimated above the threshold trips the gate.
@@ -100,8 +100,8 @@ it's rejected, so there's no way to double-resume the same parked turn.
 
 The same machinery backs the built-in `ask_question` tool, where the model asks you mid-turn, and
 per-connection approval via `approval: Some(adam::approval::once())`. See
-[Tools and human-in-the-loop](../tools/human-in-the-loop).
+[Tools and human-in-the-loop](../tools/human-in-the-loop.md).
 
-→ Next: [Ship it](./ship-it)
+→ Next: [Ship it](./ship-it.md)
 
-Learn more: [Tools and human-in-the-loop](../tools/human-in-the-loop)
+Learn more: [Tools and human-in-the-loop](../tools/human-in-the-loop.md)

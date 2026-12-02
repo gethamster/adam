@@ -79,7 +79,7 @@ eve additionally ships hosted providers — Supermemory, Upstash AgentKit,
 Kybernesis Arcana — as installable packages. adam has no packaged equivalents
 yet; the [`MemoryProvider`](./custom-provider) trait is the same seam a hosted
 provider crate would implement, so porting one is a matter of writing the
-trait impl described in [Build a memory provider](./custom-provider), not a
+trait impl described in [Build a memory provider](./custom-provider.md), not a
 framework change.
 
 ### File memory
@@ -91,7 +91,7 @@ no external service under `adam dev` and stores to a filesystem data
 directory (or SQLite, or an S3/R2/GCS-compatible object store) when
 self-hosted — no Vercel Blob dependency.
 
-Read [File memory](./file) for size limits, storage backends, and options.
+Read [File memory](./file.md) for size limits, storage backends, and options.
 
 ### Build your own
 
@@ -103,7 +103,7 @@ one a locked scope key, the projected conversation, and a stable operation ID.
 Anything that can read and write under that key can be a memory provider: a
 Postgres table, a vector index, a key-value store, or an HTTP API.
 
-Read [Build a memory provider](./custom-provider) for the contract, a working
+Read [Build a memory provider](./custom-provider.md) for the contract, a working
 example, and the lifecycle and failure guarantees adam enforces.
 
 [provider-trait]: /docs/snippets/src/memory/custom_provider.rs
@@ -196,7 +196,7 @@ where
 
 Write a resolver when the boundary also needs a tenant, channel, or
 conversation identifier; see
-[Multi-tenant memory](../patterns/multi-tenant-memory) for a complete setup.
+[Multi-tenant memory](../patterns/multi-tenant-memory.md) for a complete setup.
 
 adam validates the scope, locks it for the operation, and hands the provider an
 opaque `memory.scope.key` derived from the namespace and scope. The provider
@@ -283,6 +283,6 @@ but the provider's store is untouched and a later turn recalls it again.
 
 ## What to read next
 
-- [File memory](./file): options, limits, and storage backends for the built-in provider.
-- [Build a memory provider](./custom-provider): the provider contract, lifecycle, and failure behavior.
-- [Multi-tenant memory](../patterns/multi-tenant-memory): scope any provider by authenticated tenant and caller.
+- [File memory](./file.md): options, limits, and storage backends for the built-in provider.
+- [Build a memory provider](./custom-provider.md): the provider contract, lifecycle, and failure behavior.
+- [Multi-tenant memory](../patterns/multi-tenant-memory.md): scope any provider by authenticated tenant and caller.

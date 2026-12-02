@@ -89,7 +89,7 @@ adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
 
 A `DynamicSubagentResult::None` result removes the subagent's description
 and tool definition from the model-visible surface; the subagent's filesystem manifest is always
-compiled. See [Subagents](../subagents/index#conditional-availability).
+compiled. See [Subagents](../subagents/index.md#conditional-availability).
 
 ## Dynamic tools
 
@@ -195,7 +195,7 @@ adam::dynamic!(skills |ctx: DynamicResolveContext| async move {
 Build system-role content from the caller's attributes. Omitting `role` (the default) keeps it out
 of durable history — unlike eve's `role: "user"` form for content that should join the
 conversation, which adam's `InstructionsDefinition` also supports (see
-[Instructions](../instructions)):
+[Instructions](../instructions.md)):
 
 ```rust title="agent/instructions/persona.rs"
 use adam::{DynamicResolveContext, DynamicInstructionsResult, InstructionsDefinition};
@@ -269,7 +269,7 @@ definition after a process restart.
 
 ## What to read next
 
-- [Reference: Rust API](../reference/rust-api): the full `dynamic!` macro reference.
-- [Connections](../connections/overview): the static connection shape dynamic connections build on.
-- [Tools](../tools/overview): the static tool shape dynamic tools build on.
-- [Session context](./session-context): the `ctx` accessors a resolver's `DynamicResolveContext` extends.
+- [Reference: Rust API](../reference/rust-api.md): the full `dynamic!` macro reference.
+- [Connections](../connections/overview.md): the static connection shape dynamic connections build on.
+- [Tools](../tools/overview.md): the static tool shape dynamic tools build on.
+- [Session context](./session-context.md): the `ctx` accessors a resolver's `DynamicResolveContext` extends.

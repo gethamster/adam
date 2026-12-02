@@ -7,17 +7,17 @@ adam has no managed deploy target (no Vercel, no hosted build service) — you b
 image yourself from the compiled binary and run it wherever you run containers. This page covers
 the pattern; there is no `adam` CLI command that does this for you yet (`adam-setup`'s deploy-target
 flows, including a docker target, are designed per the project plan but not implemented — see
-[CLI reference](../../reference/cli)).
+[CLI reference](../../reference/cli.md)).
 
 Don't confuse this with `sandbox/Dockerfile` in the adam repo, which builds the
 **sandbox backend's** base image (what the `docker` sandbox backend runs shell commands inside —
-see [Sandbox](../../sandbox)), not the agent application itself. This page is about the container
+see [Sandbox](../../sandbox.md)), not the agent application itself. This page is about the container
 that runs the agent binary's `serve` process.
 
 ## Build the image
 
 A standard multi-stage Rust build Dockerfile works — adam has no special build-output format to
-target (see [Deployment overview](./overview)):
+target (see [Deployment overview](./overview.md)):
 
 A generated project depends on adam's crates through git dependencies on the private
 `gethamster/adam` repository, so the build stage needs a GitHub token with read access. Pass it as
@@ -50,13 +50,13 @@ Run `adam build --release` locally (or inside the build stage, equivalently) to 
 compiled manifest under `.adam/` before packaging, if your deployment expects that artifact to
 exist ahead of the first `serve` invocation rather than being computed at container startup —
 check `crates/adam/src/serve.rs` for whether `serve` freezes the manifest itself on boot when
-`.adam/compile/` is missing (see [Project structure](../../concepts/project-structure) for the
+`.adam/compile/` is missing (see [Project structure](../../concepts/project-structure.md) for the
 two-tier compilation model this depends on).
 
 ## Persist durable state
 
 Mount a volume for `adam-workflow`'s SQLite store (see
-[Self-hosting: persist workflow state](./self-hosting#persist-workflow-state)) so runs survive
+[Self-hosting: persist workflow state](./self-hosting.md#persist-workflow-state)) so runs survive
 container replacement:
 
 ```bash
@@ -71,12 +71,12 @@ specifically.)
 
 Pass model provider API keys and any tool/connection secrets as container environment variables or
 mounted secrets — never bake them into the image. Configure production route auth (see
-[Auth & route protection](../auth-and-route-protection)) before exposing the container publicly.
+[Auth & route protection](../auth-and-route-protection.md)) before exposing the container publicly.
 Terminate TLS at your load balancer or reverse proxy in front of the container, the same as any
 other containerized HTTP service.
 
 ## What to read next
 
-- [Deployment overview](./overview): the shared pre-production checklist.
-- [Self-hosting](./self-hosting): running the binary directly, without a container.
-- [Sandbox](../../sandbox): the *separate* `sandbox/Dockerfile` base image for the `docker` sandbox backend.
+- [Deployment overview](./overview.md): the shared pre-production checklist.
+- [Self-hosting](./self-hosting.md): running the binary directly, without a container.
+- [Sandbox](../../sandbox.md): the *separate* `sandbox/Dockerfile` base image for the `docker` sandbox backend.

@@ -3,7 +3,7 @@ title: "Judge"
 description: "Grade evals with evaluation models using criteria, typed questions, or batches, and set thresholds on each assertion."
 ---
 
-Use `t.judge` when a deterministic [assertion](./assertions) cannot capture what a good response looks like. It calls the same evaluation machinery as `adam_model::evaluate::evaluate` and defaults to `typesafe-ai/jev`. The judge is separate from the agent under test and is used only for scoring.
+Use `t.judge` when a deterministic [assertion](./assertions.md) cannot capture what a good response looks like. It calls the same evaluation machinery as `adam_model::evaluate::evaluate` and defaults to `typesafe-ai/jev`. The judge is separate from the agent under test and is used only for scoring.
 
 ```rust
 #[adam::eval]
@@ -79,7 +79,7 @@ t.judge
     .at_least(0.8);
 ```
 
-The transcript contains user and assistant messages in turn order, excluding reasoning, tool calls, and tool results. See [Multi-turn evals](./cases#multi-turn-evals).
+The transcript contains user and assistant messages in turn order, excluding reasoning, tool calls, and tool results. See [Multi-turn evals](./cases.md#multi-turn-evals).
 
 ## Evaluate several questions together
 
@@ -208,10 +208,10 @@ Set `MockEvaluationResponse { answers, usage: Some(..) }` to report token usage.
 
 Assertion names are `judge.boolean`, `judge.score`, and `judge.choice`; batch assertion names also include their question key (`judge.boolean.accurate`). Diagnostics include the captured state, question, and raw answer. Assertion metadata retains the normalized score, judge model identity, token usage, and whether the usage is scoped to one assertion or shared across a batch. Evaluation models do not promise a prose rationale.
 
-eve's autoevals graders have no adam equivalent to migrate from directly — write an explicit `t.judge.criteria(...)` question and include any reference value in the state, the same replacement eve's own migration guidance describes: scores represent a probability rather than a binary yes/no answer, so review thresholds against your examples. For factuality, summaries, or SQL equivalence, write an explicit question and include the reference in shared state. [Braintrust reporting](./reporters) continues to accept judge scores independently of the grader implementation.
+eve's autoevals graders have no adam equivalent to migrate from directly — write an explicit `t.judge.criteria(...)` question and include any reference value in the state, the same replacement eve's own migration guidance describes: scores represent a probability rather than a binary yes/no answer, so review thresholds against your examples. For factuality, summaries, or SQL equivalence, write an explicit question and include the reference in shared state. [Braintrust reporting](./reporters.md) continues to accept judge scores independently of the grader implementation.
 
 ## What to read next
 
-- [Assertions](./assertions): deterministic run-level and value assertions
-- [Reporters](./reporters): publish scores and inspect results
-- [Targets](./targets): local and remote eval targets
+- [Assertions](./assertions.md): deterministic run-level and value assertions
+- [Reporters](./reporters.md): publish scores and inspect results
+- [Targets](./targets.md): local and remote eval targets

@@ -65,7 +65,7 @@ pub async fn get_weather(input: Input, _ctx: &dyn ToolContext) -> Result<Output,
 | `adam::subagent_remote!` (`defineRemoteAgent`) | `agent/subagents/<id>.rs` | `adam-macros/src/simple.rs` |
 | `adam::subagent_workspace!` | `agent/subagents/<id>.rs` | `adam-macros/src/simple.rs` |
 | `adam::export!` (escape hatch; also covers `defineChannel` today) | any slot | `adam-macros/src/simple.rs` |
-| `adam::main!()` | `src/main.rs` | `adam-macros/src/simple.rs` (needs `build.rs` linking — see [Project Structure](../concepts/project-structure)) |
+| `adam::main!()` | `src/main.rs` | `adam-macros/src/simple.rs` (needs `build.rs` linking — see [Project Structure](../concepts/project-structure.md)) |
 | `adam::extension!()` | extension crate `src/lib.rs` | `adam-macros/src/simple.rs` (same `build.rs` requirement) |
 | `#[adam::eval]` (`defineEval`) | `evals/<path>.eval.rs` | `adam-macros/src/eval.rs` |
 | `adam::eval_config!` (`defineEvalConfig`) | `evals/evals.config.rs` | `adam-macros/src/eval.rs` |
@@ -74,7 +74,7 @@ pub async fn get_weather(input: Input, _ctx: &dyn ToolContext) -> Result<Output,
 (`eveChannel`, `slackChannel`, ...). adam channels are defined today through the generic
 `adam::export!` escape hatch wrapping `adam::channel::define_channel::define_channel(...)` — see
 `e2e/fixtures/hello/agent/channels/webhook.rs` for the canonical worked example, and
-[Custom channels](../channels/custom). This is a gap, not a permanent design choice; a dedicated
+[Custom channels](../channels/custom.md). This is a gap, not a permanent design choice; a dedicated
 `channel!` macro may land later.
 
 ### `adam::agent!` fields
@@ -109,13 +109,13 @@ Tool-wide types (`ToolContext`, `WorkflowToolContext`, `ToolError`, approval typ
 `adam` facade's `prelude`; individual reusable framework tools (`bash`, `read_file`, `write_file`,
 `glob`, `grep`, `todo`, `web_fetch`, `web_search`, `load_skill`, `ask_question`, `sleep`, `agent`,
 `agent_router`, `connection_search`, `task_cancel`, `workflow`) live in `adam-tools`; see
-[Built-in tools](../concepts/built-in-tools).
+[Built-in tools](../concepts/built-in-tools.md).
 
 ## Runtime context (`ctx`)
 
 `ctx: &dyn ToolContext` (or `&dyn WorkflowToolContext` for workflow tools) is passed to your
 tool's `execute` function, hook handlers, and connection auth/header resolvers. It is live only
-while authored code is running. See [Session context](../guides/session-context) for the full
+while authored code is running. See [Session context](../guides/session-context.md) for the full
 model; `adam-context` (`crates/adam-context/src/lib.rs`) implements the underlying `Ctx`/
 `ContextKey<T>`/`SessionContext` machinery.
 
@@ -128,14 +128,14 @@ model; `adam-context` (`crates/adam-context/src/lib.rs`) implements the underlyi
 | `abort()` | The call's `CancelToken` (eve's `abortSignal`) |
 
 Inside an extension crate, `crate::PACKAGE.config::<C>()` returns the consumer's validated mount
-config (eve's `extension.config`); see [Extensions](../extensions#add-configuration-and-contributions).
+config (eve's `extension.config`); see [Extensions](../extensions.md#add-configuration-and-contributions).
 
 Workflow tools additionally get `ask`, `agents`, `agent`, `sleep`, `step` (eve's `"use step"`), and
-`create_webhook` (eve's `createWebhook`); see [Workflows as tools](../tools/workflows).
+`create_webhook` (eve's `createWebhook`); see [Workflows as tools](../tools/workflows.md).
 
 Eval fixtures use `adam::models::mock_fn` for a deterministic agent model and
 `adam_evals::mock_evaluation_model` for a deterministic judge; see
-[Deterministic fixture models](../evals/overview#deterministic-fixture-models).
+[Deterministic fixture models](../evals/overview.md#deterministic-fixture-models).
 
 Tools accept `available_in_subagents = false` to restrict a tool to top-level root sessions.
 
@@ -144,7 +144,7 @@ Tools accept `available_in_subagents = false` to restrict a tool to top-level ro
 eve draws a three-way "compile only / compile and runtime / runtime only" distinction based on its
 ESM bundler's module-graph reachability. adam has no separate bundler graph — `<bin> adam-compile`
 (Tier 2) and `<bin> serve` load the *same* linked binary and call the *same* `__adam_default()`
-constructors (see [Project Structure](../concepts/project-structure) for the two-tier compilation
+constructors (see [Project Structure](../concepts/project-structure.md) for the two-tier compilation
 model), so eve's exact three-way split doesn't map over verbatim. What matters in adam instead:
 
 - **Frozen into the compiled manifest** at `adam-compile` time and never re-evaluated at boot:
@@ -189,11 +189,11 @@ explicit helpers.
 `adam::models::openrouter(model)` and `adam::models::tuara(model)` use their separate
 built-in Chat Completions endpoints and `OPENROUTER_API_KEY` / `TUARA_API_KEY`.
 Pass the full model ID, such as `openai/gpt-oss-120b`; each provider's `::default()`
-selects that model. See [provider setup](../agent-config#set-the-model).
+selects that model. See [provider setup](../agent-config.md#set-the-model).
 
 ## Read next
 
-- [Agents](../agent-config): the `agent.rs` config these helpers configure.
-- [Tools](../tools/overview): `#[adam::tool]`, the most-used helper.
-- [Agent Files](./agent-files): where each macro's slot lives on disk.
-- [CLI reference](./cli): `adam info`/`adam-info` for inspecting what got linked.
+- [Agents](../agent-config.md): the `agent.rs` config these helpers configure.
+- [Tools](../tools/overview.md): `#[adam::tool]`, the most-used helper.
+- [Agent Files](./agent-files.md): where each macro's slot lives on disk.
+- [CLI reference](./cli.md): `adam info`/`adam-info` for inspecting what got linked.

@@ -46,7 +46,7 @@ options.verbose = true;
 let outcome = adam_evals::run(options).await;
 ```
 
-`options.url` targets a remote deployment; otherwise `options.spawn` (an `adam_evals::spawn::SpawnTargetOptions`) controls how the local binary is built and started — see [Targets](./targets).
+`options.url` targets a remote deployment; otherwise `options.spawn` (an `adam_evals::spawn::SpawnTargetOptions`) controls how the local binary is built and started — see [Targets](./targets.md).
 
 ## Exit codes
 
@@ -77,7 +77,7 @@ adam eval --strict --junit .adam/junit.xml
 - `--strict` turns soft threshold misses into failures, so score regressions block the merge.
 - `--junit` gives the CI provider per-eval annotations. adam does not write eve's `.eve/evals/` artifact directory; to keep the full event streams as a failure artifact, serialize `EvalRunSummary` from your own evals binary.
 
-Evals run against a live model unless the fixture agent uses a [deterministic fixture model](./overview#deterministic-fixture-models), so the CI environment must provide the model-provider credentials. Against a deployed app, add `--url`:
+Evals run against a live model unless the fixture agent uses a [deterministic fixture model](./overview.md#deterministic-fixture-models), so the CI environment must provide the model-provider credentials. Against a deployed app, add `--url`:
 
 ```bash
 adam eval --strict --url "$DEPLOY_URL" --junit .adam/junit.xml
@@ -85,6 +85,6 @@ adam eval --strict --url "$DEPLOY_URL" --junit .adam/junit.xml
 
 ## What to read next
 
-- [Targets](./targets): what `--url` and the spawned local target interact with
-- [Reporters](./reporters): Braintrust, Datadog, and JUnit output
-- [CLI reference](../reference/cli#adam-eval): every `adam eval` flag
+- [Targets](./targets.md): what `--url` and the spawned local target interact with
+- [Reporters](./reporters.md): Braintrust, Datadog, and JUnit output
+- [CLI reference](../reference/cli.md#adam-eval): every `adam eval` flag

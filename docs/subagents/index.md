@@ -113,7 +113,7 @@ adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
 The function runs before each model call. `DynamicSubagentResult::None` removes the subagent’s
 description and tool definition from the model-visible surface. The declared subagent filesystem
 is always compiled; a returned configuration supplies its runtime behavior. See
-[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-subagents) for the immutable frame,
+[Dynamic capabilities](../guides/dynamic-capabilities.md#dynamic-subagents) for the immutable frame,
 scoped memo, and restoration contract.
 
 Minimum files:
@@ -170,7 +170,7 @@ state.
 ## What the parent sees
 
 adam lowers every tool-enabled subagent visible to the current agent (the root built-in copy,
-declared, or [remote](../guides/remote-agents)) into a model-visible tool with the same
+declared, or [remote](../guides/remote-agents.md)) into a model-visible tool with the same
 `{ message, agentId?, outputSchema? }` shape. The parent packs `message` with everything the child
 needs, since the child never sees the parent's history. Set `outputSchema` to require structured
 output for that turn; the child remains available for follow-up messages afterward.
@@ -246,17 +246,17 @@ authoritative, and children that are starting or running do not appear until the
 The parent holds agent handles only for its session lifetime. When the parent session ends, adam
 terminates local children and sends authenticated reset requests for remote children. Remote reset
 is best-effort: an unreachable deployment may retain the parked child until its own session
-deadline. For [remote agents](../guides/remote-agents), upgrade both deployments before relying on
+deadline. For [remote agents](../guides/remote-agents.md), upgrade both deployments before relying on
 continuation or reset behavior introduced by a newer adam version.
 
 ## When to split
 
 Split out a subagent when the task needs a different prompt or specialist role, a narrower tool
-surface, or its own runtime context. Don't reach for one when a [skill](../skills) would do. If
+surface, or its own runtime context. Don't reach for one when a [skill](../skills.md) would do. If
 the agent can keep its identity and needs only an optional procedure, a skill is the lighter
 choice.
 
 ## What to read next
 
-- [Remote agents](../guides/remote-agents): call another adam deployment as a subagent.
-- [Workflows as tools](../tools/workflows): `ctx.agent`/`ctx.agents` from inside a workflow tool.
+- [Remote agents](../guides/remote-agents.md): call another adam deployment as a subagent.
+- [Workflows as tools](../tools/workflows.md): `ctx.agent`/`ctx.agents` from inside a workflow tool.

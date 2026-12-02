@@ -8,16 +8,16 @@ language, and over eight steps it learns to query sample data, run analysis in a
 remember your team's metric definitions, and refuse to exceed your query budget without asking.
 
 Step 1 gets it talking. In Step 3 you create a small local dataset that you use throughout the
-tutorial. You can complete the tutorial without a warehouse. [Connect a warehouse](./connect-a-warehouse)
+tutorial. You can complete the tutorial without a warehouse. [Connect a warehouse](./connect-a-warehouse.md)
 is an optional follow-up once your agent works.
 
 ## Prerequisites
 
 - Rust (stable, matching `rust-toolchain.toml`) and Cargo.
-- A working model credential, configured through [Getting Started](../getting-started). Keep the
+- A working model credential, configured through [Getting Started](../getting-started.md). Keep the
   model and credential you already tested there.
 
-If you have not run adam before, complete [Getting Started](../getting-started) first. Without a
+If you have not run adam before, complete [Getting Started](../getting-started.md) first. Without a
 credential, "Run the agent" below fails when the runtime tries to reach the model.
 
 ## Scaffold the agent
@@ -30,7 +30,7 @@ cd analytics-assistant
 The command writes the starter agent (including `agent/channels/eve.rs` if you want to override
 the default HTTP channel — most projects don't need to). `init` creates the
 `analytics-assistant/` directory, so `cd` into it before running further commands. adam has no
-deploy tooling to invoke here (see [Deployment](../guides/deployment/overview)); `init` is
+deploy tooling to invoke here (see [Deployment](../guides/deployment/overview.md)); `init` is
 non-interactive and doesn't offer to start a dev server the way eve's does.
 
 ## Keep your configured model
@@ -53,7 +53,7 @@ You are a senior data analyst. You answer questions about the team's data.
 ```
 
 Instructions are identity and standing rules. On-demand procedures belong in skills (Step 6), and
-actions belong in tools (Step 3). See [Instructions](../instructions).
+actions belong in tools (Step 3). See [Instructions](../instructions.md).
 
 ## Run the agent
 
@@ -62,8 +62,8 @@ adam build --release
 ./target/release/analytics-assistant serve
 ```
 
-adam has no interactive dev TUI wired up yet (see [Terminal UI](../guides/dev-tui)), so for now,
-send your first question with the [Client SDK](../guides/client/overview) or `curl`:
+adam has no interactive dev TUI wired up yet (see [Terminal UI](../guides/dev-tui.md)), so for now,
+send your first question with the [Client SDK](../guides/client/overview.md) or `curl`:
 
 ```bash
 curl -X POST http://127.0.0.1:3000/eve/v1/session \
@@ -74,6 +74,6 @@ curl -X POST http://127.0.0.1:3000/eve/v1/session \
 You get a reply that follows the analyst persona. It can't see your data yet (that comes in Step
 3). First, a look at what happened under the hood.
 
-→ Next: [How it runs](./how-it-runs)
+→ Next: [How it runs](./how-it-runs.md)
 
-Learn more: [Getting Started](../getting-started) · [Instructions](../instructions)
+Learn more: [Getting Started](../getting-started.md) · [Instructions](../instructions.md)

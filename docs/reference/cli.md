@@ -111,7 +111,7 @@ eve's `--channel-web-nextjs` has no adam counterpart; add a web channel with `ad
 
 ## `adam extension`
 
-Commands for reusable [extension](../extensions) crates. An extension declares its authoring and
+Commands for reusable [extension](../extensions.md) crates. An extension declares its authoring and
 distribution roots in `Cargo.toml`:
 
 ```toml
@@ -279,7 +279,7 @@ health-checked, and swapped in before the old one drains. Worker and supervisor 
 
 A fresh `adam init` opens the UI with the hidden `--onboard` flag, which reuses an available model
 connection or opens `/login`. Use `/model` to change models and settings, and `/add` to install an
-addition. See [Terminal UI](../guides/dev-tui) for commands, keys, and credentials.
+addition. See [Terminal UI](../guides/dev-tui.md) for commands, keys, and credentials.
 
 For a URL target protected by HTTP Basic auth, put the credentials in the URL; for bearer tokens or
 custom schemes, pass explicit headers with `-H`:
@@ -292,7 +292,7 @@ adam dev https://your-agent.example.com -H 'Authorization: Bearer your_token_her
 `adam acp [url] [-H <header>...]` reserves stdin and stdout for newline-delimited JSON-RPC and
 sends diagnostics to stderr. Without a URL, it supervises a local development server for the life
 of the connection; with a URL, it bridges ACP to that server's HTTP API. See
-[Agent Client Protocol (ACP)](../protocols/acp).
+[Agent Client Protocol (ACP)](../protocols/acp.md).
 
 ### `adam invoke`
 
@@ -344,7 +344,7 @@ adam traces --json          # dump the full trace as JSON
 ```
 
 Reads the local trace segments under `.adam/traces/v1`, so `adam dev` need not be running. See
-[OpenTelemetry](../guides/instrumentation/otel) for capture and retention settings.
+[OpenTelemetry](../guides/instrumentation/otel.md) for capture and retention settings.
 
 ## `adam link`
 
@@ -366,7 +366,7 @@ link questions take `--answer` values or their recommended defaults: `deploy.doc
 answer (the SSH host) prints a `blocked` NDJSON event and exits 2. eve's `--team` has no adam
 equivalent. `adam link` refuses outside an agent and on one member of an `agents/` workspace (link
 from the workspace root), and without a terminal it refuses unless `--non-interactive` is set.
-See [Deployment](../guides/deployment/overview).
+See [Deployment](../guides/deployment/overview.md).
 
 ## `adam deploy`
 
@@ -419,7 +419,7 @@ preserved. `--url` connects to the supplied target without allocating local serv
 | `--skip-report` | flag | off | Skip eval-defined reporters (e.g. Braintrust) |
 | `--verbose` | flag | off | Stream per-eval logs and workflow run IDs to stdout |
 
-See [Evals](../evals/overview) for authoring evals.
+See [Evals](../evals/overview.md) for authoring evals.
 
 ## `adam channels list`
 
@@ -438,7 +438,7 @@ adam telemetry status|enable|disable
 ```
 
 Records a machine-level preference in `~/.adam/telemetry.json`. adam ships no analytics backend,
-so nothing is sent either way; see [CLI telemetry](./telemetry).
+so nothing is sent either way; see [CLI telemetry](./telemetry.md).
 
 ## The compiled agent binary's own subcommands
 
@@ -456,7 +456,7 @@ Every agent binary built with `adam::main!()` accepts these (`crates/adam/src/en
 | --- | --- |
 | `serve [--dev]` | Stands up the full HTTP deployment: compiled artifacts, durable store, session runtime, worker, cron. `--dev`/`--development` marks the process as a development server (the framework `channels/eve` auth defaults trust a synthetic `local-dev` principal only in this mode). `--host` (default loopback) and `--port` (default `$PORT`, then 3000) set the listen address in either order, and `--bind HOST:PORT` overrides both (`ADAM_BIND` is the environment form); `--cwd`/`--app-root` sets the app root. |
 | `adam-worker` | Runs the durable worker with no HTTP listener. |
-| `adam-compile [START_PATH]` | Writes the compiled manifest under `.adam/compile/` (defaults to the agent's own root when `START_PATH` is omitted) and prints its path. See [Project Structure](../concepts/project-structure) for the two-tier model. |
+| `adam-compile [START_PATH]` | Writes the compiled manifest under `.adam/compile/` (defaults to the agent's own root when `START_PATH` is omitted) and prints its path. See [Project Structure](../concepts/project-structure.md) for the two-tier model. |
 | `adam-info` | Prints every linked slot (`logical_path`, export kind, source path) and every embedded resource (markdown, skill packages, workspace files), one line per entry. |
 | `adam-invoke MESSAGE` | Runs one session in-process against `MESSAGE` and prints its NDJSON stream, without starting a server. |
 
@@ -473,6 +473,6 @@ translated through; `adam dev` runs `serve --dev` workers behind its supervisor.
 
 ## What to read next
 
-- [Agent Files](./agent-files): what `adam info` discovers.
-- [Reference: Rust API](./rust-api): the macros these commands compile.
-- [Deployment](../guides/deployment/overview): `adam build`, `adam start`, and `adam deploy` in production.
+- [Agent Files](./agent-files.md): what `adam info` discovers.
+- [Reference: Rust API](./rust-api.md): the macros these commands compile.
+- [Deployment](../guides/deployment/overview.md): `adam build`, `adam start`, and `adam deploy` in production.

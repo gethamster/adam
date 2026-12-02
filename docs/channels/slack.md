@@ -7,12 +7,12 @@ The Slack channel puts your agent inside a workspace. It handles `@mentions`, DM
 commands, shortcuts, and interactive callbacks; replies in threads; shows typing indicators; and
 turns human-in-the-loop (HITL) prompts into buttons and modals. adam has no Vercel Connect
 equivalent, so credentials are always supplied the "portable" way: a bot token and signing secret,
-either read from the environment or passed explicitly. See [Channels](./overview) for the contract
+either read from the environment or passed explicitly. See [Channels](./overview.md) for the contract
 this builds on.
 
 ## Add the channel
 
-There is no `channel!` macro yet (see [Custom channels](./custom)), so `agent/channels/slack.rs`
+There is no `channel!` macro yet (see [Custom channels](./custom.md)), so `agent/channels/slack.rs`
 wraps `adam::channels::slack::slack_channel::slack_channel` in the generic `adam::export!` escape
 hatch, exactly like `e2e/fixtures/hello/agent/channels/webhook.rs` wraps `define_channel`. The
 crate is `adam-channel-slack`; add it as a direct dependency alongside `adam`.
@@ -86,7 +86,7 @@ pub fn slack_channel_custom_route() -> adam::channels::slack::slack_channel::Sla
 Slack public channels are `public`; DMs, group DMs, and private channels are `private`. When an
 inbound event does not identify the conversation type, adam checks Slack and treats an ambiguous
 or failed lookup as `private`. The audience controls observability content capture, not access to
-the channel. See [Audience](./overview#audience) for the shared channel model.
+the channel. See [Audience](./overview.md#audience) for the shared channel model.
 
 ## How the channel handles inbound events
 
@@ -403,12 +403,12 @@ already knows the destination's visibility.
 To post without invoking the model, use `ctx.thread.post(...)` in an inbound Slack handler or
 `channel.thread.post(...)` in an events handler. For application-managed retries and
 deduplication, see
-[Durable cross-channel notifications](../patterns/durable-cross-channel-notifications).
+[Durable cross-channel notifications](../patterns/durable-cross-channel-notifications.md).
 
 ### Attachments
 
 Inbound files behind authenticated Slack URLs are staged with `fetchFile`. See
-[File uploads](./custom#file-uploads) for the contract. Private file downloads resolve credentials
+[File uploads](./custom.md#file-uploads) for the contract. Private file downloads resolve credentials
 from the session's app installation workspace and require the Slack bot token's `files:read`
 scope.
 
@@ -433,5 +433,5 @@ model note is consumed once, including when posting the notice itself failed.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

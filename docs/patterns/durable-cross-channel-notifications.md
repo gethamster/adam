@@ -159,5 +159,5 @@ exactly once unless the provider's contract closes this ambiguity window.
 
 If the destination should run the agent rather than receive a notification,
 use `args.to(channel, target).send(...)` (see
-[Dynamic scheduling](./dynamic-scheduling)) instead. That path creates or
+[Dynamic scheduling](./dynamic-scheduling.md)) instead. That path creates or
 resumes a durable session and invokes the model.

@@ -30,11 +30,11 @@ Don't confuse CLI telemetry (this page) with the agent's own observability: `ada
 and `adam-tracing` give an *agent* structured OpenTelemetry traces of its own sessions, turns,
 tool calls, and model usage — that's authored per-agent via `agent/instrumentation/<name>.rs` and
 is about your agent's runtime behavior, not about the `adam` CLI's own usage. See
-[Instrumentation](../guides/instrumentation/instrumentation) and
-[OpenTelemetry](../guides/instrumentation/otel).
+[Instrumentation](../guides/instrumentation/instrumentation.md) and
+[OpenTelemetry](../guides/instrumentation/otel.md).
 
 ## Read next
 
-- [Instrumentation](../guides/instrumentation/instrumentation): the agent-level tracing this page
+- [Instrumentation](../guides/instrumentation/instrumentation.md): the agent-level tracing this page
   is not about.
-- [CLI reference](./cli): the full `adam-cli` command surface.
+- [CLI reference](./cli.md): the full `adam-cli` command surface.

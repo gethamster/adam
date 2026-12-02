@@ -3,7 +3,7 @@ title: "Cases"
 description: "Author single-turn and multi-turn evals with an async fn(t), and fan a dataset out over several #[adam::eval] functions."
 ---
 
-Each `#[adam::eval]` function is one graded case by default; a dataset fans out over several functions in one file (covered below). The runner executes each annotated function against the target, captures every event, and computes a verdict from the [assertions](./assertions) you recorded. Every eval shares one shape, whether single-turn, multi-turn, human-in-the-loop (HITL), or dataset-driven: one `async fn(t: EvalContext) -> Result<(), EvalAbort>` that drives the agent and asserts inline.
+Each `#[adam::eval]` function is one graded case by default; a dataset fans out over several functions in one file (covered below). The runner executes each annotated function against the target, captures every event, and computes a verdict from the [assertions](./assertions.md) you recorded. Every eval shares one shape, whether single-turn, multi-turn, human-in-the-loop (HITL), or dataset-driven: one `async fn(t: EvalContext) -> Result<(), EvalAbort>` that drives the agent and asserts inline.
 
 Before adding a case, create the required config at the root of `evals/`. An empty config is enough when you do not need shared judge, reporter, concurrency, or timeout settings:
 
@@ -169,7 +169,7 @@ To intentionally omit an eval for the current target, call `t.skip(reason)` befo
 
 Events from every session are captured in the result and artifacts. `t.log(message)` records debug lines into the eval artifact; `--verbose` also streams them to stdout as evals run. `t.signal()` is the `EvalSignal` that fires on timeout.
 
-For driving sessions created outside the eval, by a channel webhook or a schedule, see [Targets](./targets).
+For driving sessions created outside the eval, by a channel webhook or a schedule, see [Targets](./targets.md).
 
 ## Datasets: fanning out over several functions
 
@@ -193,6 +193,6 @@ Call a loader like this from inside each hand-written `#[adam::eval]` function (
 
 ## What to read next
 
-- [Assertions](./assertions): assert on what the eval did
-- [Judge](./judge): grade quality with an LLM judge
-- [Rust API reference](../reference/rust-api): the `#[adam::eval]` macro family and model helpers eval sessions build on
+- [Assertions](./assertions.md): assert on what the eval did
+- [Judge](./judge.md): grade quality with an LLM judge
+- [Rust API reference](../reference/rust-api.md): the `#[adam::eval]` macro family and model helpers eval sessions build on

@@ -117,7 +117,7 @@ adam::subagent_remote! {
 `forward_principal_subagent`.)
 
 The receiving deployment must opt in with `trusted_forwarders` — see
-[Accepting forwarded identity from another deployment](./auth-and-route-protection#accepting-forwarded-identity-from-another-deployment).
+[Accepting forwarded identity from another deployment](./auth-and-route-protection.md#accepting-forwarded-identity-from-another-deployment).
 Without that, the receiver rejects the forwarded principal with `403`.
 
 ### Preserving trace content
@@ -126,7 +126,7 @@ A trusted forwarding dispatch can also forward the original audience and its tra
 ceiling, so the receiving deployment's observability capture matches the originating channel's
 classification rather than defaulting to `unknown`. This travels alongside the forwarded principal
 through the same trust relationship — see
-[Channels overview: Audience](../channels/overview#audience) for the audience model this extends.
+[Channels overview: Audience](../channels/overview.md#audience) for the audience model this extends.
 
 ## Static headers, and hiding a remote agent from the model
 
@@ -148,7 +148,7 @@ adam::subagent_remote! {
 
 ## Dynamic remote agents
 
-Resolve a remote target before each model call, exactly like a [dynamic subagent](./dynamic-capabilities#dynamic-subagents)
+Resolve a remote target before each model call, exactly like a [dynamic subagent](./dynamic-capabilities.md#dynamic-subagents)
 — here, available only to callers in the `"us"` region:
 
 ```rust title="agent/subagents/weather.rs"
@@ -175,7 +175,7 @@ adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
 `dynamic_remote_subagent`.)
 
 `DynamicSubagentResult` covers both forms from one resolver: `Local(AgentDefinition)` for a
-same-process copy (see [Dynamic subagents](./dynamic-capabilities#dynamic-subagents)) and
+same-process copy (see [Dynamic subagents](./dynamic-capabilities.md#dynamic-subagents)) and
 `Remote(RemoteAgentDefinition)` for an HTTP target, alongside `None` to omit the subagent entirely
 for a given caller.
 
@@ -202,6 +202,6 @@ stays reserved. An authorization refusal before dispatch leaves it resumable.
 
 ## What to read next
 
-- [Subagents](../subagents/index): the shared delegation model (local, remote, and workspace).
-- [Auth & route protection](./auth-and-route-protection#accepting-forwarded-identity-from-another-deployment): trusting a forwarded principal.
-- [Dynamic capabilities](./dynamic-capabilities#dynamic-subagents): the local dynamic-subagent form.
+- [Subagents](../subagents/index.md): the shared delegation model (local, remote, and workspace).
+- [Auth & route protection](./auth-and-route-protection.md#accepting-forwarded-identity-from-another-deployment): trusting a forwarded principal.
+- [Dynamic capabilities](./dynamic-capabilities.md#dynamic-subagents): the local dynamic-subagent form.

@@ -7,7 +7,7 @@ OpenAPI connections turn an OpenAPI 3.x or Swagger 2.0 document into connection 
 operation. Use OpenAPI when a service publishes an HTTP API contract and you want adam to derive
 model-facing tools from that contract.
 
-Use an [MCP connection](./mcp) instead when the service already exposes an MCP server, when the
+Use an [MCP connection](./mcp.md) instead when the service already exposes an MCP server, when the
 server should own tool schemas dynamically, or when the remote service has richer MCP semantics
 than its raw HTTP API.
 
@@ -78,7 +78,7 @@ OpenApiConnectionDefinition {
 ## Use interactive OAuth
 
 For an OAuth-backed API, follow adam's self-hosted interactive-OAuth path described in
-[Interactive OAuth](./overview#interactive-oauth). eve's shared Vercel Connect `connect()` helper
+[Interactive OAuth](./overview.md#interactive-oauth). eve's shared Vercel Connect `connect()` helper
 has no adam equivalent.
 
 ## Static tokens and headers
@@ -86,15 +86,15 @@ has no adam equivalent.
 OpenAPI connections accept the shared connection `auth` and `headers` options. Use a `get_token`
 implementation for a bearer token, `headers` for another scheme or API version, and resolver forms
 when credentials or routing depend on the caller. See
-[Static-token auth](./overview#static-token-auth), [Headers](./overview#headers), and
-[Per-caller auth and headers](./overview#per-caller-auth-and-headers) for the canonical examples
+[Static-token auth](./overview.md#static-token-auth), [Headers](./overview.md#headers), and
+[Per-caller auth and headers](./overview.md#per-caller-auth-and-headers) for the canonical examples
 and token-lifecycle behavior.
 
 ## Application-provided operation arguments
 
 Some APIs declare operation parameters that should come from the application rather than the
 model, such as a tenant or organization ID. Configure those values with
-`tool_call.provided_arguments`, exactly as [MCP connections](./mcp#application-provided-tool-arguments)
+`tool_call.provided_arguments`, exactly as [MCP connections](./mcp.md#application-provided-tool-arguments)
 do (`ProvidedArgumentValue::Static`/`::Resolver`). adam removes configured keys from every
 operation's model-facing input schema and adds their resolved values immediately before
 constructing the HTTP request. Values apply to every operation on the connection and replace any
@@ -175,12 +175,12 @@ guiding model input; adam does not coerce annotation values.
 
 Generated operations can mutate state like authored tools. Use the shared connection `approval`
 option for human approval, and combine it with an operation `Allow` filter for the smallest
-practical surface. See [Per-connection approval](./overview#per-connection-approval) for the
-helpers and [Human-in-the-loop](../tools/human-in-the-loop#approvals) for policy behavior.
+practical surface. See [Per-connection approval](./overview.md#per-connection-approval) for the
+helpers and [Human-in-the-loop](../tools/human-in-the-loop.md#approvals) for policy behavior.
 
 ## What to read next
 
-- [Connections](./overview): shared auth, headers, approval, and per-caller patterns.
-- [MCP connections](./mcp): connect to remote MCP servers.
-- [Authentication](../guides/auth-and-route-protection): establish the caller identity required by user-scoped auth.
-- [Security model](../concepts/security-model): how connection credentials stay out of the model's reach.
+- [Connections](./overview.md): shared auth, headers, approval, and per-caller patterns.
+- [MCP connections](./mcp.md): connect to remote MCP servers.
+- [Authentication](../guides/auth-and-route-protection.md): establish the caller identity required by user-scoped auth.
+- [Security model](../concepts/security-model.md): how connection credentials stay out of the model's reach.

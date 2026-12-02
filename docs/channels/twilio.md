@@ -7,7 +7,7 @@ The Twilio channel puts your agent on a phone number, so people can text it or c
 SMS arrives as a webhook. Inbound calls are answered with TwiML `<Gather input="speech">`, and the
 resulting transcript feeds the same adam session that SMS uses, so a caller and a texter look
 identical downstream. Every request is checked against `X-Twilio-Signature` before anything else
-runs. The raw continuation token is `From:To`. See [Channels](./overview) for the contract this
+runs. The raw continuation token is `From:To`. See [Channels](./overview.md) for the contract this
 builds on.
 
 **Gap versus eve**: the adam port has no HITL / approval reply-keyword parsing — checked
@@ -18,7 +18,7 @@ handle `input.requested` yourself (see [Human-in-the-loop](#human-in-the-loop-hi
 ## Add the channel
 
 `agent/channels/twilio.rs` wraps `adam::channels::twilio::twilio_channel::twilio_channel` in
-`adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom)). Add
+`adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom.md)). Add
 `adam-channel-twilio` as a direct dependency alongside `adam`.
 
 ```rust
@@ -170,5 +170,5 @@ required carrier registration.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

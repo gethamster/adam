@@ -8,11 +8,11 @@ commands, message components, and modal submissions. Discord enforces a three-se
 so the channel acknowledges the command right away and runs the adam work in the background.
 adam has no Vercel Connect equivalent, so the application id, bot token, and public key are always
 supplied the portable way — read from the environment or passed explicitly. See
-[Channels](./overview) for the contract this builds on.
+[Channels](./overview.md) for the contract this builds on.
 
 ## Set up Discord
 
-There is no `channel!` macro yet (see [Custom channels](./custom)); `agent/channels/discord.rs`
+There is no `channel!` macro yet (see [Custom channels](./custom.md)); `agent/channels/discord.rs`
 wraps `adam::channels::discord::discord_channel` in `adam::export!`, exactly like
 `e2e/fixtures/hello/agent/channels/webhook.rs` wraps `define_channel`. Add `adam-channel-discord`
 as a direct dependency alongside `adam`.
@@ -160,5 +160,5 @@ Inbound file attachments are not supported on this channel today.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

@@ -11,9 +11,9 @@ implement `SessionContext` (`crates/adam-definitions/src/context.rs`).
 | Accessor | Provides | Full guide |
 | --- | --- | --- |
 | `ctx.session()` | Session identity, turn metadata, auth, and parent lineage | This page |
-| `ctx.get_sandbox()` | The current agent's live sandbox handle | [Sandbox](../sandbox) |
-| `ctx.get_skill(identifier)` | A handle for a skill visible to the current agent | [Skills](../skills#read-skill-files-at-runtime) |
-| `adam_context::context_key!` | Durable typed state shared by runtime code in one session | [State](../concepts/state) |
+| `ctx.get_sandbox()` | The current agent's live sandbox handle | [Sandbox](../sandbox.md) |
+| `ctx.get_skill(identifier)` | A handle for a skill visible to the current agent | [Skills](../skills.md#read-skill-files-at-runtime) |
+| `adam_context::context_key!` | Durable typed state shared by runtime code in one session | [State](../concepts/state.md) |
 
 These APIs work only during adam-managed runtime execution. Calling them outside a tool, hook, or
 other framework-managed callback returns an error rather than panicking (`ensure_context`/
@@ -71,7 +71,7 @@ Public fields on `SessionInfo` (`crates/adam-definitions/src/context.rs`) includ
 
 Unprotected agents expose `auth.current` and `auth.initiator` as `None`. Top-level schedule
 sessions use the framework app principal. See
-[Authentication](./auth-and-route-protection#what-reaches-ctxsessionauth) for how inbound identity
+[Authentication](./auth-and-route-protection.md#what-reaches-ctxsessionauth) for how inbound identity
 becomes session auth.
 
 ## `ctx.get_sandbox()`
@@ -88,7 +88,7 @@ let result = sandbox.run(adam::SandboxRunOptions::shell("cargo test")).await?;
 
 The accessor is asynchronous because adam may need to bind or restore the sandbox. A subagent sees
 its own sandbox, not its parent's. The returned handle also exposes `stop()` and `delete()`; see
-[Sandbox lifecycle](../sandbox#lifecycle) for their behavior.
+[Sandbox lifecycle](../sandbox.md#lifecycle) for their behavior.
 
 ## `ctx.get_skill(identifier)`
 
@@ -103,7 +103,7 @@ let notes = skill.file("references/checklist.md").text().await?;
 `read_skill_checklist`.)
 
 The accessor is synchronous; file content is read lazily from the active sandbox. Visibility
-follows the current agent. See [Skills](../skills#read-skill-files-at-runtime) for the complete
+follows the current agent. See [Skills](../skills.md#read-skill-files-at-runtime) for the complete
 handle behavior.
 
 ## Custom state with a context key
@@ -112,7 +112,7 @@ Use `adam_context::context_key!` for durable per-session values that tools, hook
 handlers share. Unlike the `ctx` accessors above, declare the key at module scope with
 `adam_context::context_key!`, then read and write it through `ensure_context`/`update_context`/
 `set_context` — those free functions still require active adam execution. See
-[State](../concepts/state) for the read, update, reset, and subagent-isolation model.
+[State](../concepts/state.md) for the read, update, reset, and subagent-isolation model.
 
 ## Where these APIs work
 
@@ -137,7 +137,7 @@ managing this lifecycle.
 
 ## What to read next
 
-- [State](../concepts/state): durable typed values scoped to one session.
-- [Sandbox](../sandbox): runtime filesystem and process access.
-- [Skills](../skills): load procedures and read packaged skill files.
-- [Sessions, runs, and streaming](../concepts/sessions-runs-and-streaming): the durable session and event contract.
+- [State](../concepts/state.md): durable typed values scoped to one session.
+- [Sandbox](../sandbox.md): runtime filesystem and process access.
+- [Skills](../skills.md): load procedures and read packaged skill files.
+- [Sessions, runs, and streaming](../concepts/sessions-runs-and-streaming.md): the durable session and event contract.

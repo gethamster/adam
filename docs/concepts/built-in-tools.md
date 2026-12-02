@@ -26,7 +26,7 @@ This turns off the optional defaults described below. Add back only the tools th
 
 ### `bash`
 
-`bash` runs shell commands in the agent's [sandbox](../sandbox).
+`bash` runs shell commands in the agent's [sandbox](../sandbox.md).
 
 ```rust title="agent/tools/bash.rs"
 adam::export!(adam::tools::bash());
@@ -196,7 +196,7 @@ adam::disable_tool!();
 
 ### `ask_question`
 
-`ask_question` asks the user for clarification or a choice, then parks the turn until they answer. It appears only when the session can request user input. See [Human-in-the-loop](/docs/human-in-the-loop).
+`ask_question` asks the user for clarification or a choice, then parks the turn until they answer. It appears only when the session can request user input. See [Human-in-the-loop](../tools/human-in-the-loop.md).
 
 ```rust title="agent/tools/ask_question.rs"
 adam::export!(adam::tools::ask_question());
@@ -212,7 +212,7 @@ adam::disable_tool!();
 
 ### `agent`
 
-`agent` delegates a subtask to a fresh copy of the root agent. It is root-only, always runs in the background, and returns a task receipt immediately. The child receives the root's instructions, tools, connections, and sandbox, but starts with fresh conversation history and [state](./state). See [Subagents](../subagents).
+`agent` delegates a subtask to a fresh copy of the root agent. It is root-only, always runs in the background, and returns a task receipt immediately. The child receives the root's instructions, tools, connections, and sandbox, but starts with fresh conversation history and [state](./state.md). See [Subagents](../subagents).
 
 ```rust title="agent/tools/agent.rs"
 adam::export!(adam::tools::agent());
@@ -240,7 +240,7 @@ adam::disable_tool!();
 
 ### `load_skill`
 
-`load_skill` pulls an on-demand [skill](../skills)'s instructions into the current turn. It appears only when the agent declares skills and adds no execution surface by itself.
+`load_skill` pulls an on-demand [skill](../skills.md)'s instructions into the current turn. It appears only when the agent declares skills and adds no execution surface by itself.
 
 ```rust title="agent/tools/load_skill.rs"
 adam::export!(adam::tools::load_skill());
@@ -343,6 +343,6 @@ Remove the file to remove the tool. `adam::disable_tool!()` is unnecessary becau
 ## What to read next
 
 - [Tools](../tools): define your own tools with `#[adam::tool]`, gate them on approval, and shape their output with `to_model_output`
-- [Dynamic capabilities](../guides/dynamic-capabilities): generate the tool set per session with `adam::dynamic!(tools |ctx| async move { .. })`
-- [Sandbox](../sandbox): configure the sandbox used by shell and file tools
+- [Dynamic capabilities](../guides/dynamic-capabilities.md): generate the tool set per session with `adam::dynamic!(tools |ctx| async move { .. })`
+- [Sandbox](../sandbox.md): configure the sandbox used by shell and file tools
 - [Subagents](../subagents): declare specialists that the model can call as background tasks

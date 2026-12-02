@@ -126,7 +126,7 @@ pub async fn run_sql(input: Input, _ctx: &dyn ToolContext) -> Result<Output, any
 
 Tools run in your app process with full access to the environment, not in the sandbox. The
 `Input` struct both validates the call and types the input you get inside `run_sql`. For output
-bounding, `to_model_output`, and authorization, see [Tools](../tools/overview).
+bounding, `to_model_output`, and authorization, see [Tools](../tools/overview.md).
 
 ## Watch the tool loop
 
@@ -136,15 +136,15 @@ Restart the server and ask:
 Which customer has spent the most, and how much?
 ```
 
-Watch the loop play out on the event stream (see [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming)).
+Watch the loop play out on the event stream (see [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming.md)).
 The model emits a `run_sql` call, adam runs your handler, and the rows come back as a tool result.
 The model reads them and answers with a real number. The result is Globex with 9,900 cents
 ($99.00). The amounts are stored in cents, so divide by 100 when reporting dollars. adam drove the
 whole loop; you supplied the tool.
 
 Keep `run_sql` and the sample database for the rest of the tutorial. When you have your own data
-service, [Connect a warehouse](./connect-a-warehouse) explains the optional integration.
+service, [Connect a warehouse](./connect-a-warehouse.md) explains the optional integration.
 
-→ Next: [Run analysis](./run-analysis)
+→ Next: [Run analysis](./run-analysis.md)
 
-Learn more: [Tools](../tools/overview)
+Learn more: [Tools](../tools/overview.md)

@@ -6,12 +6,12 @@ description: "Choose agent models automatically or evaluate typed questions in y
 Use `adam_model::auto::auto` to choose an agent model from an allowlist before inference begins.
 Use `adam_model::evaluate::evaluate` to ask typed questions in your own tools or application code.
 Both are adam's own implementation (`adam-model`, no external AI SDK dependency) of the same
-capability eve's Vercel AI SDK evaluation API provides. `t.judge` (see [Judge](../evals/judge)) is
+capability eve's Vercel AI SDK evaluation API provides. `t.judge` (see [Judge](../evals/judge.md)) is
 built on this same `evaluate` function, and the `auto()` tool-approval helper (see
-[Human-in-the-loop](../tools/human-in-the-loop#approvals)) is also built on it.
+[Human-in-the-loop](../tools/human-in-the-loop.md#approvals)) is also built on it.
 
 Testing an agent end-to-end (assertions, targets, judges) is a separate concern documented
-starting at [Evals overview](../evals/overview); this page is about the runtime primitives an
+starting at [Evals overview](../evals/overview.md); this page is about the runtime primitives an
 agent calls on itself while it answers a real request.
 
 ## Choose a model automatically
@@ -74,7 +74,7 @@ pub async fn classify_request(request: &str) -> Result<String, adam_model::error
 
 Each question appears under its authored key in `answers`. Results also include token usage. To
 use a choice like this to delegate while keeping specialist subagents out of the parent model's
-tools, see [Route to a hidden subagent](../tools/workflows#route-to-a-hidden-subagent).
+tools, see [Route to a hidden subagent](../tools/workflows.md#route-to-a-hidden-subagent).
 
 `EvaluateInput` accepts an `abort: Option<CancelToken>` to cancel the request — pass the tool
 context's cancellation signal when calling from inside a tool. Input and answer validation,
@@ -82,7 +82,7 @@ retries, and provider errors follow `adam-model`'s own semantics.
 
 ## Judge eval results
 
-Eval authors use `t.judge` (a field, not a callable — see [Judge](../evals/judge)) to turn
+Eval authors use `t.judge` (a field, not a callable — see [Judge](../evals/judge.md)) to turn
 evaluation answers into scored assertions, including batches of questions sharing one state. It
 uses this same `evaluate` implementation and default model.
 
@@ -126,7 +126,7 @@ pub async fn deploy(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyh
 
 The evaluation model reviews the tool name and input for dangerous effects. A caution, failed
 review, or incomplete input requires human approval. See
-[Human-in-the-loop approvals](../tools/human-in-the-loop#approvals) for classifier options and
+[Human-in-the-loop approvals](../tools/human-in-the-loop.md#approvals) for classifier options and
 data handling.
 
 ## Runtime behavior
@@ -144,6 +144,6 @@ retained.
 
 ## What to read next
 
-- [Judge](../evals/judge): scored assertions built on `evaluate`.
-- [Human-in-the-loop](../tools/human-in-the-loop#approvals): the `auto()` approval helper in full.
-- [Workflows as tools](../tools/workflows#route-to-a-hidden-subagent): routing to a hidden subagent with an evaluated choice.
+- [Judge](../evals/judge.md): scored assertions built on `evaluate`.
+- [Human-in-the-loop](../tools/human-in-the-loop.md#approvals): the `auto()` approval helper in full.
+- [Workflows as tools](../tools/workflows.md#route-to-a-hidden-subagent): routing to a hidden subagent with an evaluated choice.

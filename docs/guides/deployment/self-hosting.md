@@ -19,7 +19,7 @@ PORT=3000 ./target/release/<bin> serve --bind 0.0.0.0:3000
 (`crates/adam-cli/src/build.rs` prints the built binary's path; `crates/adam/src/serve.rs`
 implements the `serve` subcommand's real flags — confirm the exact `--bind`/`--port`/`PORT`
 precedence there, since `adam-cli`'s own `start`/`dev` wrap the same binary rather than
-reimplementing it, per [CLI reference](../../reference/cli).)
+reimplementing it, per [CLI reference](../../reference/cli.md).)
 
 Run this process under the same process manager or container platform you use for other Rust
 services. Configure TLS, scaling, restarts, and log collection in that platform.
@@ -28,12 +28,12 @@ services. Configure TLS, scaling, restarts, and log collection in that platform.
 
 Set the direct provider's API key environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 ...) to use a direct provider helper, or point `adam::models::gateway(base_url, model,
-api_key_env)` at any OpenAI-compatible gateway. See [Agents](../../agent-config#set-the-model) for
+api_key_env)` at any OpenAI-compatible gateway. See [Agents](../../agent-config.md#set-the-model) for
 both forms.
 
 Don't rely on `local_dev()`/`placeholder_auth()` as production authentication. Configure Basic
 auth, JWT verification, generic OpenID Connect, or a custom `AuthFn` that your host can validate.
-See [Auth & route protection](../auth-and-route-protection).
+See [Auth & route protection](../auth-and-route-protection.md).
 
 ## Persist workflow state
 
@@ -54,10 +54,10 @@ or "world" package to install.
 ## Select a sandbox backend
 
 adam's default backend chain is docker → microvm (not yet implemented — see
-[Sandbox](../../sandbox)) → shell (a pure-Rust bash interpreter, no container runtime needed). You
+[Sandbox](../../sandbox.md)) → shell (a pure-Rust bash interpreter, no container runtime needed). You
 can instead select a specific backend explicitly, or a `process` backend (host subprocess in a
 scratch directory) for development only (`ADAM_SANDBOX=process` or under `adam dev`). See
-[Sandbox](../../sandbox) for backend configuration and selection order.
+[Sandbox](../../sandbox.md) for backend configuration and selection order.
 
 ## Configure proxy routes
 
@@ -101,8 +101,8 @@ research.example.com {
 
 Apply the authentication, persistent storage, and sandbox configuration above to each member. If
 agents delegate to one another, configure an explicit remote or workspace subagent transport with
-the peer's URL and credentials — see [Subagents](../../subagents/index#remote-and-workspace-subagents)
-and [Remote agents](../remote-agents). Ensure callback URLs are reachable from the services that
+the peer's URL and credentials — see [Subagents](../../subagents/index.md#remote-and-workspace-subagents)
+and [Remote agents](../remote-agents.md). Ensure callback URLs are reachable from the services that
 call them.
 
 ### Add a peer frontend
@@ -110,7 +110,7 @@ call them.
 A frontend is another service managed by your host, not by the agent binary's `serve` subcommand.
 Build and start it using its own framework's commands, and either mount adam into it directly with
 [`adam-axum`](../frontend/overview) (same process) or point it at the agent's URL over the network
-and configure [CORS](../../channels/eve#cors) for that deployment.
+and configure [CORS](../../channels/eve.md#cors) for that deployment.
 
 ## Run schedules
 
@@ -126,11 +126,11 @@ Check the health route after your proxy and authentication configuration are act
 curl https://your-agent.example.com/eve/v1/health
 ```
 
-Then send a real turn with the [Client SDK](../client/overview) or `curl` against the deployed
+Then send a real turn with the [Client SDK](../client/overview.md) or `curl` against the deployed
 URL.
 
 ## Continue configuring production
 
-- [Auth & route protection](../auth-and-route-protection): configure the host's route policy.
-- [Instrumentation](../instrumentation/instrumentation): export traces and diagnose runtime failures.
-- [Sandbox](../../sandbox): select and secure a sandbox backend.
+- [Auth & route protection](../auth-and-route-protection.md): configure the host's route policy.
+- [Instrumentation](../instrumentation/instrumentation.md): export traces and diagnose runtime failures.
+- [Sandbox](../../sandbox.md): select and secure a sandbox backend.

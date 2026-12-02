@@ -85,8 +85,8 @@ pub async fn ordered_walk_example(request: &ChannelRequest) -> Outcome<SessionAu
 Put app-specific authenticators ahead of `local_dev()`, the final fallback that only ever matches
 inside an `adam dev`/`serve --dev` process. This same ordered list is what
 `EveChannelInput::new(auth)` (`adam-channel-eve`) and `McpChannelInput { auth, .. }`
-(`adam-channel-mcp`) both accept — see [the eve channel](../channels/eve#authentication) and
-[the MCP channel](../channels/mcp).
+(`adam-channel-mcp`) both accept — see [the eve channel](../channels/eve.md#authentication) and
+[the MCP channel](../channels/mcp.md).
 
 ## Workflow answer forwarding
 
@@ -128,7 +128,7 @@ with no recorded purpose keeps that state and cannot acquire callback authority 
 ### `local_dev()`
 
 Accepts requests during local development — see the note on `dev_server_auth()` in
-[the eve channel](../channels/eve#authentication) for how adam's framework default composes it
+[the eve channel](../channels/eve.md#authentication) for how adam's framework default composes it
 with a dev-server-flag check instead of eve's Vercel-OIDC-first chain.
 
 ### Custom verifiers
@@ -242,7 +242,7 @@ an ad hoc error.
 ## Declare OAuth protected-resource metadata
 
 Wrap an existing auth list with `oauth_resource(auth, options)` to advertise RFC 9728
-protected-resource metadata on top of it — see [the MCP channel](../channels/mcp#interactive-oauth)
+protected-resource metadata on top of it — see [the MCP channel](../channels/mcp.md#interactive-oauth)
 for the full worked example:
 
 ```rust
@@ -282,9 +282,9 @@ The scaffold's `placeholder_auth()` (`crates/adam-channel-auth/src/auth.rs`) kee
 half-configured app closed in production until you replace it with a real verifier. Deleting
 `agent/channels/eve.rs` entirely selects the framework default
 (`[local_dev(), dev_server_auth(), placeholder_auth()]` — see
-[the eve channel](../channels/eve#authentication)), which also rejects all non-dev-server
+[the eve channel](../channels/eve.md#authentication)), which also rejects all non-dev-server
 production traffic. Either way, verify an unauthenticated production request gets `401` before
-going live — see the [pre-production checklist](../concepts/security-model#pre-production-checklist).
+going live — see the [pre-production checklist](../concepts/security-model.md#pre-production-checklist).
 
 ## Accepting forwarded identity from another deployment
 
@@ -311,16 +311,16 @@ Configure this on `EveChannelInput::trusted_forwarders(..)`
 ## What reaches `ctx.session().auth`
 
 Once route auth resolves a `SessionAuthContext`, it becomes the session's `auth.current` (and, at
-session creation, `auth.initiator` too — see [Session context](./session-context)). Unprotected
-routes expose both as `None`. See [Session context](./session-context#ctxsession) for the full
-field list and [State](../concepts/state) for durable values scoped alongside it.
+session creation, `auth.initiator` too — see [Session context](./session-context.md)). Unprotected
+routes expose both as `None`. See [Session context](./session-context.md#ctxsession) for the full
+field list and [State](../concepts/state.md) for durable values scoped alongside it.
 
 ## Tool and connection auth
 
 Route auth establishes *who is calling the agent*. It is separate from **connection auth**, which
 establishes what credential a tool or connection uses to call an *external* service — see
-[Connections](../connections/overview#choose-app-vs-user-auth) for `CredentialOwner::App` vs.
-`CredentialOwner::User`, and [Human-in-the-loop](../tools/human-in-the-loop) for gating a tool
+[Connections](../connections/overview.md#choose-app-vs-user-auth) for `CredentialOwner::App` vs.
+`CredentialOwner::User`, and [Human-in-the-loop](../tools/human-in-the-loop.md) for gating a tool
 itself on human approval, which is a third, independent axis from both of these.
 
 A normal pending sign-in retains its original execution requester's full authenticated context
@@ -333,7 +333,7 @@ public authorization events.
 
 ## What to read next
 
-- [Connections](../connections/overview): app vs. user connection credentials, interactive OAuth.
-- [Security model](../concepts/security-model): the full trust-boundary and pre-production picture.
-- [Session context](./session-context): the `ctx.session()` accessor this page's identity flows into.
-- [The eve channel](../channels/eve#authentication): the framework default auth chain.
+- [Connections](../connections/overview.md): app vs. user connection credentials, interactive OAuth.
+- [Security model](../concepts/security-model.md): the full trust-boundary and pre-production picture.
+- [Session context](./session-context.md): the `ctx.session()` accessor this page's identity flows into.
+- [The eve channel](../channels/eve.md#authentication): the framework default auth chain.

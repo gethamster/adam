@@ -35,7 +35,7 @@ adam::export!(eve_channel(EveChannelInput::new(vec![local_dev(), placeholder_aut
 `EveChannelInput::fetch_file(..)` installs a native resolver for private attachment URLs. Pair it
 with `upload_policy(..)` to check the resolved byte count and supported image/PDF media types
 before sandbox staging. Final policy refusals become model-visible notes; inline HTTP preflight
-violations still return 413 or 415. See [custom channel attachments](./custom#file-uploads)
+violations still return 413 or 415. See [custom channel attachments](./custom.md#file-uploads)
 for resolver results and safe error handling.
 
 ## Conversation ownership
@@ -113,7 +113,7 @@ curl -X POST https://<deployment>/eve/v1/session
 # {"ok":true,"sessionId":"wrun_A","status":"accepted"}
 ```
 
-See [Start a session](../concepts/sessions-runs-and-streaming#start-a-session) for the
+See [Start a session](../concepts/sessions-runs-and-streaming.md#start-a-session) for the
 initialization boundary, first-turn identity, readiness response, and retry behavior.
 
 The create request still requires route auth. Session audience and the timeout are selected at
@@ -228,7 +228,7 @@ creates or follows a replacement session.
 ### Stream events
 
 Stream a session as newline-delimited JSON from `GET /eve/v1/session/:sessionId/stream`. The
-[session protocol](../concepts/sessions-runs-and-streaming#stream-a-session) defines the event
+[session protocol](../concepts/sessions-runs-and-streaming.md#stream-a-session) defines the event
 set, envelopes, cursors, and reconnection behavior.
 
 ### Delivery outcomes and stream 27
@@ -276,7 +276,7 @@ the observed `turnId` to keep a late request from cancelling a newer turn, and `
 also cancel every background task owned by the session. Cancellation is asynchronous; confirm the
 turn boundary on the stream as `turn.cancelled` followed by `session.waiting`.
 
-See [Cancel the in-flight turn](../concepts/sessions-runs-and-streaming#cancel-the-in-flight-turn)
+See [Cancel the in-flight turn](../concepts/sessions-runs-and-streaming.md#cancel-the-in-flight-turn)
 for response statuses, HTTP status codes, subagent cancellation, and race behavior.
 
 ### Clear, compact, and end
@@ -296,7 +296,7 @@ for response statuses, HTTP status codes, subagent cancellation, and race behavi
 stream output. The store's local `reset()` still clears its view; it does not end server work.
 Eval timeout cleanup ends each distinct owned session with its existing bounded deadline.
 
-See [Compact, clear, and reset](../concepts/sessions-runs-and-streaming#compact-clear-and-reset).
+See [Compact, clear, and reset](../concepts/sessions-runs-and-streaming.md#compact-clear-and-reset).
 
 ## Replace or disable the defaults
 
@@ -364,7 +364,7 @@ agent; adam's framework default drops that entry and adds a dev-server-flag chec
 trusts a synthetic `local-dev` principal without touching the environment. Neither admits browser
 users or external clients in production. For a public app, wire the channel to your own auth (an
 API-key verifier, your own OIDC/JWT verification, or any custom `AuthFn` — see
-[Auth & route protection](../guides/auth-and-route-protection)).
+[Auth & route protection](../guides/auth-and-route-protection.md)).
 
 `adam init` scaffolds an `agent/channels/eve.rs` with a production placeholder so you replace it
 before going live. Delete the file and adam selects its default channel source with
@@ -407,7 +407,7 @@ adam::export!(
 `audience` controls observability content capture; it does not change who may call the endpoint.
 `auth` still controls access. For a classification that depends on channel state or
 application-specific verified data, use `EveChannelInput::audience_classifier(..)`, or a
-[custom channel audience](./custom#conversation-audience).
+[custom channel audience](./custom.md#conversation-audience).
 
 ## Customization
 
@@ -452,16 +452,16 @@ message always dispatches and therefore always produces or continues a session.
 ## Clients
 
 A browser side of this API — eve's `useEveAgent` React hook equivalent — has no adam counterpart
-yet; see [Frontend](../guides/frontend/overview) for the current state (`adam-axum` exists for
+yet; see [Frontend](../guides/frontend/overview.md) for the current state (`adam-axum` exists for
 mounting the HTTP surface into an app; no client-side JS/WASM binding exists yet).
 
 For scripts, server-to-server calls, evals, tests, and custom clients, use the
-[Client SDK](../guides/client/overview) (`adam-client`). It wraps the ID-addressed session routes,
+[Client SDK](../guides/client/overview.md) (`adam-client`). It wraps the ID-addressed session routes,
 stream cursor, and reconnect loop.
 
 ## What to read next
 
-- [Frontend](../guides/frontend/overview): embedding the eve channel in a host application
-- [Client SDK](../guides/client/overview): call the eve channel from Rust
-- [Auth & route protection](../guides/auth-and-route-protection): the route auth policy
-- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming): the routes this channel exposes
+- [Frontend](../guides/frontend/overview.md): embedding the eve channel in a host application
+- [Client SDK](../guides/client/overview.md): call the eve channel from Rust
+- [Auth & route protection](../guides/auth-and-route-protection.md): the route auth policy
+- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming.md): the routes this channel exposes

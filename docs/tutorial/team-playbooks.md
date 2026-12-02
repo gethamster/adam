@@ -3,7 +3,7 @@ title: "Team Playbooks"
 description: "Part 6 of the Build an Agent tutorial. Load the caller's team playbook with a dynamic skill keyed on the principal."
 ---
 
-The glossary from [Step 5](./remember-definitions) is per-session. But your teams have standing
+The glossary from [Step 5](./remember-definitions.md) is per-session. But your teams have standing
 analysis conventions for the analytics assistant (Growth groups revenue by date, Finance
 reconciles customer totals), and those shouldn't bleed across tenants. Load the right team's
 playbook for whoever is asking.
@@ -68,7 +68,7 @@ adam::dynamic!(skills |ctx: DynamicResolveContext| async move {
 ```
 
 (Same `dynamic!(skills |ctx| async move { .. })` shape already compile-checked in
-[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-skills) — see
+[Dynamic capabilities](../guides/dynamic-capabilities.md#dynamic-skills) — see
 `docs/snippets/src/guides/dynamic_capabilities.rs`, module `dynamic_team_playbook`, for the
 verified version of this exact pattern.)
 
@@ -79,7 +79,7 @@ no skill, so a caller with no team gets no playbook.
 ## See it route
 
 The team comes from authenticated claims, which the auth layer stamps on in
-[Step 8](./ship-it). Until then the session's current auth has no `team` attribute, so the
+[Step 8](./ship-it.md). Until then the session's current auth has no `team` attribute, so the
 resolver returns `None` and no playbook loads. To verify routing now, stamp a team in local dev.
 Add a dev-only entry to `agent/channels/eve.rs` ahead of `local_dev()`, and remove it before Step 8
 wires real auth:
@@ -128,8 +128,8 @@ Because the team comes from authenticated claims, not from the message, one tena
 another's playbook through the message content.
 
 The same `dynamic!` macro drives dynamic tools and instructions too. For the full mechanism, see
-[Dynamic capabilities](../guides/dynamic-capabilities).
+[Dynamic capabilities](../guides/dynamic-capabilities.md).
 
-→ Next: [Guard the spend](./guard-the-spend)
+→ Next: [Guard the spend](./guard-the-spend.md)
 
-Learn more: [Skills](../skills) · [Dynamic capabilities](../guides/dynamic-capabilities)
+Learn more: [Skills](../skills.md) · [Dynamic capabilities](../guides/dynamic-capabilities.md)

@@ -3,7 +3,7 @@ title: "Assertions"
 description: "Scoped methods, value assertions, the matcher mini-language, and gate vs soft severity."
 ---
 
-Assertions are how an eval grades what its `async fn(t)` produced. Each one records a result and returns a chainable `AssertionHandle`. The runner reads every recorded result to compute the verdict, so a single run reports every failing assertion rather than dying on the first. There are two deterministic surfaces: scoped methods (the `EvalAssertions` trait) and `t.check` for grading a specific value. For model-graded assertions, see [Judge](./judge).
+Assertions are how an eval grades what its `async fn(t)` produced. Each one records a result and returns a chainable `AssertionHandle`. The runner reads every recorded result to compute the verdict, so a single run reports every failing assertion rather than dying on the first. There are two deterministic surfaces: scoped methods (the `EvalAssertions` trait) and `t.check` for grading a specific value. For model-graded assertions, see [Judge](./judge.md).
 
 ## Scoped assertions
 
@@ -73,7 +73,7 @@ t.check(
 | `similarity(expected)`  | normalized Levenshtein similarity, 1 = identical            | soft    |
 | `satisfies(fn, label)`  | custom boolean predicate (`try_satisfies` returns `Result` instead of folding a blank label into a failure) | gate |
 
-Pick the cheapest builder that captures what "correct" means. When exact match is too strict but a judge model is overkill, `similarity` is the middle ground. For nuanced grading, reach for the [judge](./judge).
+Pick the cheapest builder that captures what "correct" means. When exact match is too strict but a judge model is overkill, `similarity` is the middle ground. For nuanced grading, reach for the [judge](./judge.md).
 
 ## The matcher mini-language
 
@@ -195,6 +195,6 @@ t.check(turn.message.unwrap_or_default().into(), includes("error")).soft(None); 
 
 ## What to read next
 
-- [Judge](./judge): LLM-graded assertions with thresholds
-- [Cases](./cases): where assertions attach
-- [Running evals](./running): how verdicts map to exit codes
+- [Judge](./judge.md): LLM-graded assertions with thresholds
+- [Cases](./cases.md): where assertions attach
+- [Running evals](./running.md): how verdicts map to exit codes

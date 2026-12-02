@@ -65,7 +65,7 @@ recent one — the same rule `response.result::<T>()` uses internally.
 ## Send payloads with output schema
 
 `output_schema` sits on `SendTurnOptions` alongside `client_context` and `signal` (see
-[Messages](./messages)), so it composes with those the same way on any `send`/`respond`/`create`
+[Messages](./messages.md)), so it composes with those the same way on any `send`/`respond`/`create`
 call — including follow-up turns and HITL response turns.
 
 ## Per-turn scope
@@ -75,10 +75,10 @@ for the conversation: a follow-up turn that omits it gets an ordinary text resul
 absent, even if the previous turn requested a schema.
 
 For configured output that belongs to the agent or subagent definition itself, see
-[Agents](../../agent-config) and [Subagents](../../subagents/index).
+[Agents](../../agent-config.md) and [Subagents](../../subagents/index.md).
 
 ## What to read next
 
-- [Messages](./messages): send turns with `create()`/`send()`.
-- [Streaming](./streaming): handle `result.completed` live.
-- [Agents](../../agent-config): configured output for function-like invocations.
+- [Messages](./messages.md): send turns with `create()`/`send()`.
+- [Streaming](./streaming.md): handle `result.completed` live.
+- [Agents](../../agent-config.md): configured output for function-like invocations.

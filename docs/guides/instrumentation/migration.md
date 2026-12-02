@@ -11,7 +11,7 @@ adam is a fresh port targeting eve's *current* instrumentation API only — ther
 `agent/instrumentation.rs` single-file predecessor to migrate away from, and adam's `agent!` macro
 has no `experimental.instrumentation_providers`-equivalent field to remove. This page intentionally
 does not carry over eve's migration-specific content: if you're setting up instrumentation on adam
-for the first time, go straight to [Instrumentation](./instrumentation) and [OpenTelemetry](./otel)
+for the first time, go straight to [Instrumentation](./instrumentation.md) and [OpenTelemetry](./otel.md)
 — there's nothing to migrate from.
 
 ## Rust trace binding
@@ -51,5 +51,5 @@ is unknown, so adam does not invent historical abandoned models from those recei
 
 ## What to read next
 
-- [Instrumentation](./instrumentation): add lifecycle instrumentation under `agent/instrumentation/`.
-- [OpenTelemetry](./otel): configure OTel destinations and exporters.
+- [Instrumentation](./instrumentation.md): add lifecycle instrumentation under `agent/instrumentation/`.
+- [OpenTelemetry](./otel.md): configure OTel destinations and exporters.

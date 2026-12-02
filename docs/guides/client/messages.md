@@ -136,7 +136,7 @@ let responses = vec![InputResponse { request_id, option_id: Some("approve".to_st
 (Compiled version: `docs/snippets/src/guides/client/messages.rs`, test
 `respond_answers_a_pending_input_request`.)
 
-See [Human-in-the-loop](../../tools/human-in-the-loop) for the full pause/resume contract this
+See [Human-in-the-loop](../../tools/human-in-the-loop.md) for the full pause/resume contract this
 answers into.
 
 ## Legacy responses: aggregate or stream
@@ -184,6 +184,6 @@ options.signal = Some(signal); // a CancelSignal
 
 ## What to read next
 
-- [Streaming](./streaming): cancel a running turn, compact/clear, reconnects.
-- [Continuations](./continuations): persisting and restoring a session's cursor.
-- [Output schema](./output-schema): typed structured results.
+- [Streaming](./streaming.md): cancel a running turn, compact/clear, reconnects.
+- [Continuations](./continuations.md): persisting and restoring a session's cursor.
+- [Output schema](./output-schema.md): typed structured results.

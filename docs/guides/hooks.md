@@ -7,8 +7,8 @@ Hooks are adam's authored extension points for the runtime event stream. A hook 
 stream events and runs side effects after each event is durably recorded, such as audit logging,
 metrics and alerting, or persisting every session and message to your own database for analytics.
 Reach for one to observe what the agent does without writing a tool, a context key (a value made
-available across a step — see [Session context](./session-context)), or a channel event handler
-(see [Channels](../channels/overview)).
+available across a step — see [Session context](./session-context.md)), or a channel event handler
+(see [Channels](../channels/overview.md)).
 
 ## Define a hook
 
@@ -51,7 +51,7 @@ The slug is the path-relative basename. `agent/hooks/audit.rs` becomes `"audit"`
 
 A hook file declares stream-event subscribers, keyed by event type string, with `"*"` matching
 every event. Subscribe to any event in the runtime stream vocabulary documented in
-[Sessions, runs and streaming](../concepts/sessions-runs-and-streaming), including the lifecycle
+[Sessions, runs and streaming](../concepts/sessions-runs-and-streaming.md), including the lifecycle
 events `session.started`, `turn.completed`, `message.completed`, `action.partial`, and
 `action.result`. Handlers are observe-only. They cannot inject model context. To contribute
 runtime model messages, use `dynamic!(instructions |ctx| async move { .. })` in `agent/instructions/`.
@@ -61,7 +61,7 @@ runtime model messages, use `dynamic!(instructions |ctx| async move { .. })` in 
 A hook under `agent/hooks/` observes matching events from every channel on the root agent. The
 `hook!` macro has no channel filter. Use a channel's `events` (`ChannelDefinition::events(..)`)
 when a handler assumes a specific platform or should run only for sessions owned by that channel
-— see the platform channel pages (e.g. [GitHub](../channels/github)) for their `events` builder
+— see the platform channel pages (e.g. [GitHub](../channels/github.md)) for their `events` builder
 shape. A GitHub channel event handler cannot fire for a Slack-owned session, so platform-specific
 side effects do not depend on an early-return guard. On a built-in channel, an authored handler
 replaces that channel's default handler for the same event key. Check the channel page before
@@ -70,12 +70,12 @@ overriding events that deliver replies, progress, errors, or human-input prompts
 Use the channel kind inside a global hook only when the operation is otherwise agent-wide and
 conditional handling is intentional. For typed channel metadata in dynamic resolvers or
 instrumentation, use the channel-specific accessor documented on that channel's page; see
-[OpenTelemetry runtime context](../guides/instrumentation/otel#add-runtime-context).
+[OpenTelemetry runtime context](../guides/instrumentation/otel.md#add-runtime-context).
 
 ## Hook structure and context
 
 Every handler receives a `HookContext` (`adam_definitions::hook::HookContext`), a superset of the
-shared session helpers documented in [Session context](./session-context): it wraps a
+shared session helpers documented in [Session context](./session-context.md): it wraps a
 `SessionContext` plus the current agent's name/node id and the delivering channel's kind and
 continuation token.
 
@@ -173,7 +173,7 @@ Behind that split is an asymmetry worth knowing: durable history keeps only the 
 completed, while the event stream keeps every attempt, and no field marks which is which. Hooks
 are at-least-once, and no key collapses a retry.
 
-See [the event envelope](../concepts/sessions-runs-and-streaming#the-event-envelope) for the full
+See [the event envelope](../concepts/sessions-runs-and-streaming.md#the-event-envelope) for the full
 contract.
 
 ## Execution order
@@ -220,7 +220,7 @@ agent-level behavior that should fire across every channel. Both fire when both 
 
 ## What to read next
 
-- [Tools](../tools/overview)
-- [Context control](../concepts/context-control)
-- [Session context](./session-context)
-- [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming)
+- [Tools](../tools/overview.md)
+- [Context control](../concepts/context-control.md)
+- [Session context](./session-context.md)
+- [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming.md)

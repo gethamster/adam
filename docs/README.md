@@ -98,7 +98,7 @@ You author an agent as files on disk:
 
 adam then gives you:
 
-- a stable HTTP message route (`/eve/v1/*` — kept verbatim; see [Wire protocol](./reference/protocol.md))
+- a stable HTTP message route (`/eve/v1/*` — kept verbatim; see [Wire protocol](./concepts/sessions-runs-and-streaming.md))
 - optional channel webhook routes
 - a reconnectable session stream
 - durable session state across turns

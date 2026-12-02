@@ -68,7 +68,7 @@ let cleared = session.clear().await?;
 (Compiled version: `docs/snippets/src/guides/client/streaming.rs`, test
 `compact_and_clear_are_no_body_posts`.)
 
-See [Compact, clear, and reset](../../concepts/sessions-runs-and-streaming#compact-clear-and-reset)
+See [Compact, clear, and reset](../../concepts/sessions-runs-and-streaming.md#compact-clear-and-reset)
 for the semantics each preserves.
 
 ## Accumulate deltas, or render live
@@ -127,7 +127,7 @@ options.stream_reconnect_policy = Some(StreamReconnectPolicy::Disabled);
 
 With reconnection enabled (the default), `adam-client` follows eve's reconnect defaults —
 idle timeout, retry on specific transient HTTP statuses, bounded retry counts, exponential
-backoff — see [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming#start-a-session)
+backoff — see [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md#start-a-session)
 for the exact target values and the note that they need re-verifying against
 `crates/adam-client/src/open_stream.rs` directly.
 
@@ -187,6 +187,6 @@ assert_eq!(session.state().stream_index, 5);
 
 ## What to read next
 
-- [Messages](./messages): sending turns and answering pending input.
-- [Continuations](./continuations): persisting and restoring `ClientSessionState`.
-- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming): the wire contract this client wraps.
+- [Messages](./messages.md): sending turns and answering pending input.
+- [Continuations](./continuations.md): persisting and restoring `ClientSessionState`.
+- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md): the wire contract this client wraps.

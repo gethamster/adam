@@ -57,13 +57,13 @@ Each listed slot accepts the same authored forms as its agent counterpart. Stati
 Names come from paths, so call the tool `search`, not `crm_search`; the consumer's mount adds the `crm__` prefix. The same prefix applies to channel, schedule, and parent-visible subagent IDs, while channel route paths and schedule cron expressions stay unchanged. Keep shared code in ordinary Rust modules under `extension/`.
 
 The extension root cannot declare agent configuration, instrumentation,
-[memory](./memory.md), or a sandbox. Those agent-level concerns belong to the consuming
+[memory](./memory/overview.md), or a sandbox. Those agent-level concerns belong to the consuming
 application. An extension can mount another extension under its own `extensions/`
 directory. Names include the full mount ancestry: an inner `search` tool mounted as
 `crm` then `inner` becomes `crm__inner__search`. Discovery rejects cyclic mount
 ancestry and ancestry deeper than 64 levels. A subagent contributed under
 `extension/subagents/` owns its own agent configuration, memory, and sandbox
-like any other [declared subagent](./subagents.md).
+like any other [declared subagent](./subagents/index.md).
 
 ### Add configuration and contributions
 
@@ -253,12 +253,12 @@ Discovery checks this metadata before loading authored extension code. Epoch-bas
 
 ## What to read next
 
-- [Tools](./tools.md): static tools, approval, and tool output
+- [Tools](./tools/overview.md): static tools, approval, and tool output
 - [Dynamic capabilities](./guides/dynamic-capabilities.md): dynamic connections, tools, skills, and instructions
 - [Instructions](./instructions.md): static and Rust-authored instructions
 - [Skills](./skills.md): package procedures and supporting files
-- [Connections](./connections.md): integrate external services
+- [Connections](./connections/overview.md): integrate external services
 - [Channels](./channels/overview.md): receive messages and expose routes
 - [Schedules](./schedules.md): run the agent on a cron cadence
-- [Subagents](./subagents.md): delegate to declared specialists
+- [Subagents](./subagents/index.md): delegate to declared specialists
 - [Hooks](./guides/hooks.md): observe agent events

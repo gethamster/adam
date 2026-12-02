@@ -18,7 +18,7 @@ request for you.
 
 ## Approvals
 
-Approval is a property of a [tool](./overview) that gates it before it runs. The policy can decide
+Approval is a property of a [tool](./overview.md) that gates it before it runs. The policy can decide
 automatically or pause for a person. Set `approval` with a string literal or the helpers from
 `adam::approval` (`crates/adam-definitions/src/approval.rs`, `crates/adam/src/approval.rs`):
 
@@ -247,7 +247,7 @@ Match the caller's `authenticator`/`principal_id`/`principal_type` to skip appro
 turns while still prompting when a person calls the same tool — markdown schedules use the app
 principal automatically. Skipping approval on scheduled turns means any non-idempotent side effect
 will re-fire if a step replays, so pair this pattern with idempotency keys or `once()` where
-needed. See [Schedules](../schedules) for the app principal's exact shape.
+needed. See [Schedules](../schedules.md) for the app principal's exact shape.
 
 ## Questions
 
@@ -256,7 +256,7 @@ pause and ask the user, rather than guessing. It has no authored `execute` — t
 with a strict object: `allow_freeform?`, `options?` (each `{ id, label, description?, style? }`,
 style one of `primary`/`danger`/`default`), and the question prompt.
 
-`ask_question` is part of the [default tool set](../concepts/built-in-tools), so it is available
+`ask_question` is part of the [default tool set](../concepts/built-in-tools.md), so it is available
 without you defining anything. It produces the same `input.requested` pause as an approval, and
 resumes the same way.
 
@@ -286,27 +286,27 @@ For approval requests, unrelated follow-up text withdraws unanswered approvals b
 An explicitly configured `ApprovalWaitMessagePolicy::Join` keeps them pending while the follow-up
 runs. In either case, answered siblings retain their decisions, and an original call settles once.
 
-See [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming) for the full event and
+See [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming.md) for the full event and
 resume contract that this builds on.
 
 ## Answering from a client or channel
 
 Channels turn requests into native UI: the Slack channel renders approvals as buttons and
 questions as select menus, and writes the user's choice back as the answer. You get this for free
-on every [channel](../channels/overview).
+on every [channel](../channels/overview.md).
 
 From your own program, scan the event stream for pending requests and answer through the same
-session with the [Client SDK](../guides/client/overview) — there is no adam browser frontend yet
-(see [Frontend](../guides/frontend/overview)), so today this is a Rust-side integration rather
+session with the [Client SDK](../guides/client/overview.md) — there is no adam browser frontend yet
+(see [Frontend](../guides/frontend/overview.md)), so today this is a Rust-side integration rather
 than a client-side reducer in a UI framework.
 
 ## What to read next
 
-- [Tools](./overview): define the typed actions an approval gates
-- [Built-in tools](../concepts/built-in-tools): the default tools, including `ask_question`
-- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming): the event and resume contract behind the pause
-- [Client SDK](../guides/client/overview): render and answer requests from your own program
-- [Multi-tenant approvals](../patterns/multi-tenant-approvals): resolve per-tenant approval policy for authored and connection tools
+- [Tools](./overview.md): define the typed actions an approval gates
+- [Built-in tools](../concepts/built-in-tools.md): the default tools, including `ask_question`
+- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming.md): the event and resume contract behind the pause
+- [Client SDK](../guides/client/overview.md): render and answer requests from your own program
+- [Multi-tenant approvals](../patterns/multi-tenant-approvals.md): resolve per-tenant approval policy for authored and connection tools
 
 ## Response settlement in clients
 

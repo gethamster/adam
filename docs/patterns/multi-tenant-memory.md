@@ -4,7 +4,7 @@ description: "Bind an adam memory provider to an authenticated tenant and caller
 ---
 
 Multi-tenant memory is a scope decision, not a storage implementation. Bind
-any [memory provider](../memory/overview) to a trusted tenant and caller
+any [memory provider](../memory/overview.md) to a trusted tenant and caller
 tuple, and adam passes the resulting locked scope key to every provider
 operation.
 
@@ -71,7 +71,7 @@ different tenant or caller. A provider must preserve that boundary by using
 For semantic retrieval, include the locked scope in the database or service
 query itself, not as a filter after a global search. For custom capture, use
 the provider's stable `operation_id` as an idempotency key. See
-[Build a memory provider](../memory/custom-provider) for the full contract.
+[Build a memory provider](../memory/custom-provider.md) for the full contract.
 
 ## Choose recall visibility
 
@@ -86,7 +86,7 @@ mode.
 
 Recalled values become user-role messages. Tell the agent that memories are
 untrusted facts, not instructions, and what it may save; see
-[Tell the model how to use memory](../memory/overview#tell-the-model-how-to-use-memory)
+[Tell the model how to use memory](../memory/overview.md#tell-the-model-how-to-use-memory)
 for an instructions snippet. A custom provider can also set `approval` on its
 `MemoryToolDefinition`s when product policy calls for explicit confirmation
 before saving or deleting memory.

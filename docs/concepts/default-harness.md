@@ -3,7 +3,7 @@ title: "Default Harness"
 description: "How adam manages model context and compaction during an agent turn."
 ---
 
-The default harness is adam's built-in agent loop. It manages model calls, compaction, and tool execution. Review the model-facing defaults and available opt-ins in [Built-in tools](./built-in-tools). To see how turns checkpoint and resume, read [Execution model and durability](./execution-model-and-durability).
+The default harness is adam's built-in agent loop. It manages model calls, compaction, and tool execution. Review the model-facing defaults and available opt-ins in [Built-in tools](./built-in-tools.md). To see how turns checkpoint and resume, read [Execution model and durability](./execution-model-and-durability.md).
 
 ## Quiet completion
 
@@ -129,7 +129,7 @@ Its stream boundary is `context.cleared` followed by `session.waiting`.
 
 ## What to read next
 
-- [Built-in tools](./built-in-tools): review the default and opt-in framework tools and configure the model-facing tool set
-- [Execution model and durability](./execution-model-and-durability): understand how turns checkpoint and resume
-- [Context control](./context-control): choose what the model sees and when
+- [Built-in tools](./built-in-tools.md): review the default and opt-in framework tools and configure the model-facing tool set
+- [Execution model and durability](./execution-model-and-durability.md): understand how turns checkpoint and resume
+- [Context control](./context-control.md): choose what the model sees and when
 - [Memory](../memory): connect scoped, cross-session context to the harness lifecycle

@@ -11,11 +11,11 @@ password. It does not require another authentication service.
 
 eve's version of this step adds a generated Next.js chat dashboard (`eve add channel/web`) driven
 by `useEveAgent`. adam has neither piece yet: no registry-installable web app scaffold, and no
-`useEveAgent`-equivalent browser hook (see [Frontend](../guides/frontend/overview)). If you need a
+`useEveAgent`-equivalent browser hook (see [Frontend](../guides/frontend/overview.md)). If you need a
 UI today, drive the deployed agent from your own frontend against `/eve/v1/*` directly (the wire
 protocol is unchanged from eve — see
-[Sessions, runs & streaming](../concepts/sessions-runs-and-streaming)), or build a server-rendered
-UI with [the Client SDK](../guides/client/overview). The rest of this step — locking down auth and
+[Sessions, runs & streaming](../concepts/sessions-runs-and-streaming.md)), or build a server-rendered
+UI with [the Client SDK](../guides/client/overview.md). The rest of this step — locking down auth and
 deploying — applies regardless of what renders the chat.
 
 ## Replace `placeholder_auth`
@@ -25,7 +25,7 @@ requests. Replace it with a verifier that checks credentials on every request. N
 fixed user without checking the request.
 
 Use `http_basic()` (`adam-channel-auth`, already covered in
-[Auth & route protection](../guides/auth-and-route-protection#custom-verifiers)), extended to
+[Auth & route protection](../guides/auth-and-route-protection.md#custom-verifiers)), extended to
 stamp the `growth` team attribute this tutorial's playbook resolver reads:
 
 ```rust title="agent/lib/auth.rs"
@@ -62,13 +62,13 @@ pub fn app_auth() -> AuthFn {
 ```
 
 (Illustrative — `http_basic()`'s real signature is verified (see
-[Auth & route protection](../guides/auth-and-route-protection#custom-verifiers)); the wrapping
+[Auth & route protection](../guides/auth-and-route-protection.md#custom-verifiers)); the wrapping
 closure here, and whether `AuthFn` is `Clone` and `SessionAuthContext` supports struct-update
 syntax, should be confirmed against `crates/adam-channel-auth/src/auth.rs` before relying on this
 verbatim.)
 
 Replace `agent/channels/eve.rs`, removing the earlier dev-only `dev_team()` entry from
-[Team playbooks](./team-playbooks). The eve channel checks `app_auth()` for session creation,
+[Team playbooks](./team-playbooks.md). The eve channel checks `app_auth()` for session creation,
 messages, controls, and streams; `local_dev()` preserves local development access:
 
 ```rust title="agent/channels/eve.rs"
@@ -81,17 +81,17 @@ adam::export!(eve_channel(EveChannelInput::new(vec![app_auth(), local_dev()])).i
 ```
 
 The verified username becomes the user principal. The `growth` team selects the sample playbook
-from [Team playbooks](./team-playbooks). Keep these credentials private to one person. A shared
+from [Team playbooks](./team-playbooks.md). Keep these credentials private to one person. A shared
 password does not give each person a separate identity or isolated sessions. For a multi-user app,
 use a real session provider and enforce
-[session ownership](../guides/auth-and-route-protection#what-reaches-ctxsessionauth).
+[session ownership](../guides/auth-and-route-protection.md#what-reaches-ctxsessionauth).
 
 Keep the auth module server-side: never put the password in client-side code or an environment
 variable your frontend bundles. Use HTTPS for deployed HTTP Basic authentication.
 
 ## Deploy
 
-adam has no managed deploy target — see [Deployment](../guides/deployment/overview). Set
+adam has no managed deploy target — see [Deployment](../guides/deployment/overview.md). Set
 `ANALYTICS_USERNAME` and `ANALYTICS_PASSWORD` as environment variables (or mounted secrets) in
 whatever platform you deploy to, alongside your model credential:
 
@@ -100,7 +100,7 @@ adam build --release
 ANALYTICS_USERNAME=... ANALYTICS_PASSWORD=... ./target/release/analytics-assistant serve --bind 0.0.0.0:3000
 ```
 
-Or package it as a container — see [Docker](../guides/deployment/docker).
+Or package it as a container — see [Docker](../guides/deployment/docker.md).
 
 Open the deployment's health route and confirm auth is enforced:
 
@@ -130,10 +130,10 @@ Across the eight steps you built and shipped one agent, and along the way you us
 
 ## Next steps
 
-- [Connect a warehouse](./connect-a-warehouse) when you have a data service to use in place of the sample dataset.
-- [MCP connections](../connections/mcp) for tool allowlists and per-connection approval.
-- [Sandbox](../sandbox) for backends, lifecycle, and network policy.
-- [Dynamic capabilities](../guides/dynamic-capabilities) for schema-derived dynamic tools and other resolvers on this same example.
-- [Authentication](../guides/auth-and-route-protection) for production auth patterns.
+- [Connect a warehouse](./connect-a-warehouse.md) when you have a data service to use in place of the sample dataset.
+- [MCP connections](../connections/mcp.md) for tool allowlists and per-connection approval.
+- [Sandbox](../sandbox.md) for backends, lifecycle, and network policy.
+- [Dynamic capabilities](../guides/dynamic-capabilities.md) for schema-derived dynamic tools and other resolvers on this same example.
+- [Authentication](../guides/auth-and-route-protection.md) for production auth patterns.
 
-Learn more: [Frontend](../guides/frontend/overview) · [Authentication](../guides/auth-and-route-protection) · [Deployment](../guides/deployment/overview)
+Learn more: [Frontend](../guides/frontend/overview.md) · [Authentication](../guides/auth-and-route-protection.md) · [Deployment](../guides/deployment/overview.md)

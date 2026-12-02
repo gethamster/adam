@@ -5,9 +5,9 @@ description: "Define typed actions the agent can call, and gate sensitive ones o
 
 A tool is a typed action the agent can call, such as hitting an API, running a query, or writing
 a file. Define a tool when you implement the action in code you control. To give the model tools
-published by an external MCP or OpenAPI service, use a [connection](../connections/overview)
+published by an external MCP or OpenAPI service, use a [connection](../connections/overview.md)
 instead. Authored tools run in your app process with full access to the environment, not in the
-[sandbox](../sandbox).
+[sandbox](../sandbox.md).
 
 ## Define a tool
 
@@ -122,7 +122,7 @@ activity renderers and other authorized stream consumers can use it without inte
 data. If the function panics or returns an empty label, activity falls back to the tool name.
 
 Also accepts a literal template string form, `label = "Verb {field}"` (see the shared macro
-reference in [Reference: Rust API](../reference/rust-api)) — check
+reference in [Reference: Rust API](../reference/rust-api.md)) — check
 `crates/adam-macros/src/tool.rs` for which forms are currently accepted, since this is one of the
 newer macro options.
 
@@ -160,7 +160,7 @@ A background workflow tool's result is the receipt `{ status: "working", taskId 
 output belongs to the task. Use this mode when the conversation should continue while the body
 waits for a person, webhook, or timer. Background tools are a normal execution mode and need no
 root-agent flag. Built-in, declared local, and remote subagents use this task lifecycle
-automatically. See [Workflows as tools](./workflows) for `ctx.agent`/`ctx.ask` and the full
+automatically. See [Workflows as tools](./workflows.md) for `ctx.agent`/`ctx.ask` and the full
 authoring rules.
 
 ### The `ctx` parameter
@@ -170,12 +170,12 @@ carrying the runtime accessors (`crates/adam-context/src/lib.rs`, `crates/adam-d
 context.rs`):
 
 - session metadata, turn, auth, parent lineage.
-- the id of the current tool call, carried by the call's [stream events](../concepts/sessions-runs-and-streaming) and approval context.
+- the id of the current tool call, carried by the call's [stream events](../concepts/sessions-runs-and-streaming.md) and approval context.
 - the final runtime name the model called, including any namespace qualification.
 - a cancellation signal that fires when the active turn is cancelled — sandbox sessions from the
   sandbox accessor are already bound to it.
-- a live [sandbox](../sandbox) handle.
-- a packaged [skill](../skills)'s metadata and files, by id.
+- a live [sandbox](../sandbox.md) handle.
+- a packaged [skill](../skills.md)'s metadata and files, by id.
 
 Running in the app process is what lets a tool import shared code, read the environment, and take
 part in adam's durable pause/resume model.
@@ -205,9 +205,9 @@ Protect non-idempotent operations with the strongest mechanism the service suppo
 3. Use human approval when a person must authorize each execution, not as a substitute for
    deduplication after an ambiguous network result.
 
-See [Execution model and durability](../concepts/execution-model-and-durability#resuming-after-a-crash)
+See [Execution model and durability](../concepts/execution-model-and-durability.md#resuming-after-a-crash)
 for step replay semantics. For one-way provider notifications, see
-[Durable cross-channel notifications](../patterns/durable-cross-channel-notifications).
+[Durable cross-channel notifications](../patterns/durable-cross-channel-notifications.md).
 
 ## Hand work to another channel
 
@@ -227,7 +227,7 @@ acknowledgement does not prove the destination did not accept the message.
 
 This capability is unavailable in delegated sessions, including local subagents, root copies,
 and remote agent calls. Return the result to the root caller and let a root tool send it.
-Workflow tools send from `step_with_context`, described in [Workflow tools](./workflows).
+Workflow tools send from `step_with_context`, described in [Workflow tools](./workflows.md).
 
 ## When the model sends invalid input
 
@@ -314,7 +314,7 @@ pub async fn refund_charge(input: Input, _ctx: &dyn ToolContext) -> Result<Outpu
 
 (Compiled version: `docs/snippets/src/tools/overview.rs`, module `refund_charge`.)
 
-Approval is one half of adam's [human-in-the-loop](./human-in-the-loop) model — that page covers
+Approval is one half of adam's [human-in-the-loop](./human-in-the-loop.md) model — that page covers
 the `auto`/`always`/`once`/`never` helpers, input-dependent policies, and how a gated call pauses
 and resumes durably.
 
@@ -363,15 +363,15 @@ vision support fails with that provider's error, the same as image parts in user
 When older turns are compacted, file payloads are dropped from the summary and replaced with a
 text stub naming the file and media type — the model cannot re-see a compacted image. Content
 parts are for "look at this now"; if the agent may need an artifact again later, write it to the
-[sandbox](../sandbox) and return its path.
+[sandbox](../sandbox.md) and return its path.
 
 Do not return secrets, credentials, unnecessary personal data, or unbounded sensitive content from
 tools. Filter, minimize, and redact tool outputs before returning them.
 
 ## What to read next
 
-- [Human-in-the-loop](./human-in-the-loop): gate a tool on approval, or have the agent ask a question
-- [Skills](../skills): on-demand procedures the model loads when relevant
-- [Built-in tools](../concepts/built-in-tools): the default and opt-in framework tools and how to override or disable them
-- [Dynamic capabilities](../guides/dynamic-capabilities): tools whose set is resolved per session with `dynamic!`
-- [Authentication](../guides/auth-and-route-protection): authenticate a tool to an external service
+- [Human-in-the-loop](./human-in-the-loop.md): gate a tool on approval, or have the agent ask a question
+- [Skills](../skills.md): on-demand procedures the model loads when relevant
+- [Built-in tools](../concepts/built-in-tools.md): the default and opt-in framework tools and how to override or disable them
+- [Dynamic capabilities](../guides/dynamic-capabilities.md): tools whose set is resolved per session with `dynamic!`
+- [Authentication](../guides/auth-and-route-protection.md): authenticate a tool to an external service
