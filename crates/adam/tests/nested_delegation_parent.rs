@@ -464,6 +464,8 @@ async fn remote_parent_waits_for_a_second_native_runtime_and_deduplicates_its_re
                 "--test-threads=1",
             ])
             .env_clear()
+            // The child runs the same unoptimised futures and needs the same thread stack.
+            .envs(std::env::var_os("RUST_MIN_STACK").map(|value| ("RUST_MIN_STACK", value)))
             .env("ADAM_NESTED_PARENT_CHILD", "1")
             .env("ADAM_DEV", "1")
             .env("TMPDIR", directory.path())

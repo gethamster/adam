@@ -42,6 +42,8 @@ async fn isolated(mode: &str) {
                 "--test-threads=1",
             ])
             .env_clear()
+            // The child runs the same unoptimised futures and needs the same thread stack.
+            .envs(std::env::var_os("RUST_MIN_STACK").map(|value| ("RUST_MIN_STACK", value)))
             .env(CHILD_MODE, mode)
             .env("ADAM_DEV", "1")
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
