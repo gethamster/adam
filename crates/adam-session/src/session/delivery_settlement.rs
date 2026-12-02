@@ -1083,6 +1083,11 @@ pub(crate) async fn publish_relay_admission(
             let admission:crate::child_session_runtime::NativeRelayAdmission = serde_json::from_value(source.output.get("relayAdmission").cloned().ok_or_else(invalid)?)?;
             if admission.session_id != step.run_id {return Err(invalid());}
             let Some(state)=DeliveryState::load(step.engine.store(),&step.run_id).await? else{return Err(invalid());};
+            // A re-run of this step after its own publication committed must not rebuild the
+            // change from a state that already holds it: the earlier publication is the result.
+            if state.records.iter().any(|record| matches!(record, adam_workflow::store::SessionJournalRecord::Publication(publication) if publication.key.step_id == step.step_id)) {
+                return Ok(JsonValue::Null);
+            }
             let owner=super::delivery_state::relay_owner_turn(&state,&admission.parent_turn_id)?;
             if !admission.parent_turn_id.is_empty() && owner.is_none(){return Err(invalid());}
             let mut delta=SessionTerminalDelta::default();

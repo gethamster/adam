@@ -104,6 +104,11 @@ impl ChaosStore {
         });
     }
 
+    /// Like [`Self::arm_step_completion_failure`], for the first matching step of any run.
+    pub fn arm_any_step_completion_failure(&self, step_name: &str, failures: usize) {
+        self.arm_step_completion_failure("", step_name, failures);
+    }
+
     fn event_should_fail(
         &self,
         run_id: Option<&str>,
@@ -114,7 +119,8 @@ impl ChaosStore {
         let Some(target) = target.as_mut() else {
             return false;
         };
-        if run_id.or(params.run_id.as_deref()) != Some(target.run_id.as_str())
+        if (!target.run_id.is_empty()
+            && run_id.or(params.run_id.as_deref()) != Some(target.run_id.as_str()))
             || target.remaining == 0
         {
             return false;
