@@ -321,6 +321,12 @@ impl SessionInbox {
         Ok(self.state.lock().queue.drain(..).collect())
     }
 
+    /// Whether a consumed hook is still being classified. A read dropped now loses that payload
+    /// and latches the inbox as interrupted, so a caller racing a read must finish it.
+    pub fn is_classifying(&self) -> bool {
+        self.state.lock().classifying
+    }
+
     /// Whether an accepted payload is waiting; a latched reader failure surfaces here too.
     pub fn has_pending(&self) -> SessionResult<bool> {
         self.check_failure()?;
