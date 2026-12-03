@@ -15,7 +15,7 @@ durable across restarts, and runs on your own machine or server.
 ## Why Adam
 
 - **Durable by default.** Sessions, tool runs and subagents run on Adam's own
-  replay-based workflow engine, stored in SQLite or Postgres. A restart picks up
+  replay-based workflow engine, stored in SQLite. A restart picks up
   where it left off.
 - **Batteries included.** Tools, approvals and questions mid-turn, subagents,
   skills, memory, schedules and evals are built in.
@@ -103,7 +103,7 @@ hooks are files next to them.
 flowchart TD
     src["agent/ folder<br/>instructions, tools, skills, subagents, channels"] -- "adam build" --> bin["One binary"]
     bin --> host["HTTP host<br/>/eve/v1 API and channel routes"]
-    host --> session["Durable sessions<br/>workflow engine on SQLite or Postgres"]
+    host --> session["Durable sessions<br/>workflow engine on SQLite"]
     session --> model["Model calls"]
     session --> tools["Tools and subagents"]
     tools --> sandbox["Sandboxes<br/>Docker, microVM, OpenShell, process"]
@@ -198,6 +198,6 @@ versions remain in effect.
 [releases]: https://github.com/gethamster/adam/releases/latest
 [discussions]: https://github.com/gethamster/adam/discussions
 [issues]: https://github.com/gethamster/adam/issues
-[hamster-oss]: https://github.com/gethamster/oss-system
+[hamster-oss]: https://github.com/gethamster/hamster
 [openshell]: https://github.com/gethamster/oss-openshell
 [microvm]: https://github.com/gethamster/oss-openshell-kata
