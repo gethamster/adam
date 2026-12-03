@@ -596,27 +596,38 @@ fn response_defaults<'a>(
             )
             .await;
         let request = requests(&pending);
-        let steps = host
-            .database
-            .list_steps(anonymous.session_id())
-            .await
-            .unwrap();
-        let batch = steps
-            .into_iter()
-            .filter_map(|step| step.output)
-            .filter_map(|output| {
-                serde_json::from_value::<adam_session::session::turn_step_types::DurableStepResult>(
-                    output,
-                )
-                .ok()
-            })
-            .flat_map(|result| {
-                adam_harness::pending_input_batches::get_pending_input_batches(
-                    result.fields.session_state.session().state.as_ref(),
-                )
-            })
-            .find(|batch| batch.request_ids().any(|id| id == request))
-            .expect("actual checkpoint contains anonymous pending batch");
+        // The step publishes the request, which resolves the turn, before it commits the
+        // checkpoint that holds the batch, so the checkpoint can trail the turn result briefly.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let batch = loop {
+            let steps = host
+                .database
+                .list_steps(anonymous.session_id())
+                .await
+                .unwrap();
+            let found = steps
+                .into_iter()
+                .filter_map(|step| step.output)
+                .filter_map(|output| {
+                    serde_json::from_value::<
+                        adam_session::session::turn_step_types::DurableStepResult,
+                    >(output)
+                    .ok()
+                })
+                .flat_map(|result| {
+                    adam_harness::pending_input_batches::get_pending_input_batches(
+                        result.fields.session_state.session().state.as_ref(),
+                    )
+                })
+                .find(|batch| batch.request_ids().any(|id| id == request));
+            match found {
+                Some(batch) => break batch,
+                None if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                None => panic!("actual checkpoint contains anonymous pending batch"),
+            }
+        };
         assert!(batch.requester.is_none());
         assert!(
             batch.requires_response_auth(&request),
