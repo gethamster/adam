@@ -241,9 +241,29 @@ fn matches_exact_ids_and_directory_prefixes_only_at_segment_boundaries() {
 
 #[test]
 fn returns_sha_and_branch_for_the_current_repo() {
-    // The test itself runs from within the adam checkout.
-    let metadata = resolve_local_git_metadata(Path::new(env!("CARGO_MANIFEST_DIR")));
-    assert!(metadata.sha.is_some_and(|sha| !sha.is_empty()));
+    // A repository of its own: the build's source copy is not a git checkout.
+    let temp = TempDir::new("git-repo");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=eval",
+                "-c",
+                "user.email=eval@example.invalid",
+            ])
+            .args(args)
+            .current_dir(temp.path())
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "--quiet", "--initial-branch=eval-branch"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let metadata = resolve_local_git_metadata(temp.path());
+    assert_eq!(metadata.sha, Some(head));
+    assert_eq!(metadata.branch.as_deref(), Some("eval-branch"));
 }
 
 #[test]
