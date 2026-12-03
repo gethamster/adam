@@ -6,8 +6,8 @@ adam native_client_approval_retry_reload_3762 780  # 442 to 524 s
 adam-session task_model_retry_eve_ports 380         # 251 s
 adam native_schedule_collections 340                # 224 s
 adam-session authored_dynamic_cold_replay 210       # 139 s
-adam-subagents child_session_steps 195              # 130 s
+adam-subagents child_session_steps 195              # 45 to 57 s, three test processes at a time (was 130 s)
 adam-session approval_resource_process_cold 175     # 115 s
 adam cancellable_relay_hooks 175                    # 114 s
 adam dynamic_remote_restart 160                     # 107 s
-adam native_remote_protocol_outbound 190            # 91 to 124 s
+adam native_remote_protocol_outbound 190            # 48 to 52 s, two cases at a time (was 91 to 124 s)
