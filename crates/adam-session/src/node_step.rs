@@ -100,6 +100,9 @@ pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLo
         tools,
         create_runtime_model_resolver(input.model_resolver, input.model_resolution_scope),
     );
+    if let Some(clock) = default_harness_clock() {
+        config.clock = clock;
+    }
     config.agent_approval = input.node.approval.clone();
     config.input_text_policy = input.input_text_policy;
     config.approval_wait_message_policy = input.approval_wait_message_policy;
@@ -399,6 +402,24 @@ pub fn install_default_model_catalog(catalog: Arc<dyn adam_model::catalog::Runti
 /// The installed process-wide model catalog, if any.
 pub fn default_model_catalog() -> Option<Arc<dyn adam_model::catalog::RuntimeModelCatalog>> {
     DEFAULT_MODEL_CATALOG
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+static DEFAULT_HARNESS_CLOCK: std::sync::RwLock<Option<Arc<dyn adam_harness::HarnessClock>>> =
+    std::sync::RwLock::new(None);
+
+/// Installs the process-wide clock every session step's harness waits on (its pauses between
+/// reissues of a failed model call, approval deadlines). Without one, steps use the system clock.
+pub fn install_default_harness_clock(clock: Arc<dyn adam_harness::HarnessClock>) {
+    *DEFAULT_HARNESS_CLOCK
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(clock);
+}
+
+fn default_harness_clock() -> Option<Arc<dyn adam_harness::HarnessClock>> {
+    DEFAULT_HARNESS_CLOCK
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone()

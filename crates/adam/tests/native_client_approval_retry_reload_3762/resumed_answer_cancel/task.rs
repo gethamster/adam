@@ -123,7 +123,7 @@ async fn task_case(cold_attach: bool) {
                         && result.is_park()
                     { break 'found result; }
                 }
-                tokio::task::yield_now().await;
+                crate::poll_pause().await;
             }
         }).await;
         assert_eq!(opening.fields.serialized_context["eve.mode"], "task");
@@ -189,7 +189,7 @@ async fn task_case(cold_attach: bool) {
             seen.push(serde_json::to_value(event.unwrap()).unwrap());
         }
         bounded(async {
-            while gate.retired.load(Ordering::SeqCst) != 1 { tokio::task::yield_now().await; }
+            while gate.retired.load(Ordering::SeqCst) != 1 { crate::poll_pause().await; }
         }).await;
         // All retirement assertions precede Fixture::close; shutdown cannot satisfy this proof.
         assert_eq!(gate.active.load(Ordering::SeqCst), 0);

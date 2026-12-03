@@ -365,7 +365,7 @@ async fn store_end_retains_its_original_view_and_terminal_stream() {
     released(&fixture, &id, &tokens).await;
     bounded(async {
         while matching(&events(&page), "session.completed").is_empty() {
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -763,7 +763,7 @@ mod delivery_alias {
                         return;
                     }
                 }
-                tokio::task::yield_now().await;
+                crate::poll_pause().await;
             }
         }).await;
     }

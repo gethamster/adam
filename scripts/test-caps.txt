@@ -2,8 +2,7 @@
 # its own cap, about 1.5 times its measured run, and still runs in the parallel lanes.
 # One `package target seconds` per line. Measured uncapped in debug, two binaries at a time.
 
-adam native_client_approval_retry_reload_3762 780  # 442 to 524 s
-adam-session task_model_retry_eve_ports 380         # 251 s
+adam native_client_approval_retry_reload_3762 400  # 188 to 199 s (was 442 to 524 s)
 adam native_schedule_collections 340                # 157 to 159 s with a 1 s lease renewal (was 219 to 263 s)
 adam-session authored_dynamic_cold_replay 210       # 139 s
 adam-subagents child_session_steps 195              # 45 to 57 s, three test processes at a time (was 130 s)

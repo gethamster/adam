@@ -410,6 +410,16 @@ impl Drop for Fixture {
     }
 }
 
+/// The pause between two looks of a test that waits for a state. Yielding instead re-read the
+/// whole event history and step list thousands of times a second, which kept the binary busy
+/// and starved the runs being waited for.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's wait between two looks, outside durable workflow bodies"
+)]
+async fn poll_pause() {
+    tokio::time::sleep(Duration::from_millis(5)).await;
+}
 #[expect(
     clippy::disallowed_methods,
     reason = "native HTTP test host bounds an external operation outside durable workflow bodies"

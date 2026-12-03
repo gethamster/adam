@@ -39,7 +39,7 @@ async fn response_only_acceptance_tags_rejected_candidate_and_waiting_with_its_d
                     && delta.last().is_some_and(|event| event["type"] == "session.waiting") {
                     break all;
                 }
-                tokio::task::yield_now().await;
+                crate::poll_pause().await;
             }
         }).await;
         assert_eq!(&all[..prefix.len()], prefix.as_slice(), "answer processing preserves the original durable stream prefix");
