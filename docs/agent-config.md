@@ -30,7 +30,7 @@ adam::agent! {
 }
 ```
 
-`adam::models::anthropic(id)` takes an optional native provider model ID (`adam::models::anthropic::default()` uses `claude-sonnet-5`) and uses `ANTHROPIC_API_KEY`. `adam::models::openai(id)` defaults to `gpt-5.6-luna-fast` on the Responses API and uses `OPENAI_API_KEY`. `adam::models::chatgpt(id)` bills to a local ChatGPT login instead of an API key (dev-only; cannot run in a deployment). `adam::models::gateway(base_url, model, api_key_env)` targets any OpenAI-compatible gateway by URL. `adam::models::ollama(model)` targets a local Ollama daemon. `adam::models::mock(name)` resolves a model from the process-local mock registry (for example a JSON-scripted catalog; see `e2e/fixtures/hello` for a worked example), and `adam::models::mock_fn(name, respond)` registers a programmatic responder and returns the model that resolves to it — the deterministic seams used in tests (see [Deterministic fixture models](./evals/overview#deterministic-fixture-models)). Because a mock instance has no gateway catalog entry, pair it with an explicit `model_context_window_tokens`:
+`adam::models::anthropic(id)` takes an optional native provider model ID (`adam::models::anthropic::default()` uses `claude-sonnet-5`) and uses `ANTHROPIC_API_KEY`. `adam::models::openai(id)` defaults to `gpt-5.6-luna-fast` on the Responses API and uses `OPENAI_API_KEY`. `adam::models::chatgpt(id)` bills to a local ChatGPT login instead of an API key (dev-only; cannot run in a deployment). `adam::models::gateway(base_url, model, api_key_env)` targets any OpenAI-compatible gateway by URL. `adam::models::ollama(model)` targets a local Ollama daemon. `adam::models::mock(name)` resolves a model from the process-local mock registry (for example a JSON-scripted catalog; see `e2e/fixtures/hello` for a worked example), and `adam::models::mock_fn(name, respond)` registers a programmatic responder and returns the model that resolves to it — the deterministic seams used in tests (see [Deterministic fixture models](./evals/overview.md#deterministic-fixture-models)). Because a mock instance has no gateway catalog entry, pair it with an explicit `model_context_window_tokens`:
 
 ```rust title="agent/agent.rs — e2e/fixtures/hello"
 adam::agent! {
@@ -271,7 +271,7 @@ This option is experimental and may change or disappear in any release.
 
 ### Where eve's Workflow world selection goes
 
-eve's `experimental.workflow.world` selects an npm `@workflow/world-*` package (Postgres, etc.) to swap out Vercel's durable backend. adam has no npm packages to swap: `experimental.workflow.world` here is a durable-backend *selector string* (`"sqlite"`, `"postgres"`, or a custom name registered by your own code), resolved entirely within the compiled binary — there is nothing to `pnpm add` or pin a version of.
+eve's `experimental.workflow.world` selects an npm `@workflow/world-*` package (Postgres, etc.) to swap out Vercel's durable backend. adam has no npm packages to swap: `experimental.workflow.world` is accepted on the root agent for compatibility and copied into the compiled manifest, but no store is chosen from it. The server keeps its journal in SQLite, or in memory under `ADAM_STORE=memory`; see [Persist workflow state](./guides/deployment/self-hosting.md#persist-workflow-state).
 
 ## Run data retention
 
@@ -294,7 +294,7 @@ adam::agent! {
 This applies to every run that owns the session, including successor owners
 started after a deployment handoff, and to the run that collects session
 activity. Runs adam starts for other purposes keep the durable backend's default: session
-timeouts, background tasks, and [workflow tools](./tools/workflows).
+timeouts, background tasks, and [workflow tools](./tools/workflows.md).
 
 The value applies per agent. A [subagent](./subagents) that runs its own session
 uses its own value, unlike `experimental.workflow.world`, which is root-only.
@@ -311,7 +311,7 @@ The `agent!` macro takes a few more fields, all optional. For the exact struct, 
 | `reasoning`        | reasoning effort string                   | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                             |
 | `model_options`    | `{ provider_options?, prompt_cache_ttl? }` | none              | Provider option overrides forwarded to the model call, and the Anthropic prompt-cache lifetime (`"5m"` or `"1h"`, see [Prompt cache lifetime](#prompt-cache-lifetime)).                                                                                 |
 | `limits`           | `{ session_timeout_ms, session_usage }` | field-specific   | Framework-owned idle timeout and usage policy. The default usage window allows 40M input tokens excluding cache reads. Set `session_usage` to `false` to disable that guard.                                                                               |
-| `experimental`     | `{ workflow? }`                           | unset             | Unstable opt-ins. `workflow.world` selects the durable backend on the root agent; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data. |
+| `experimental`     | `{ workflow? }`                           | unset             | Unstable opt-ins. `workflow.world` is eve compatibility metadata on the root agent and selects no store; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data. |
 | `output_schema`    | a JSON Schema object                      | none              | Structured return type for function-like invocations such as a subagent turn, schedule, or remote job. Ordinary interactive turns ignore it unless the client supplies a per-message schema.                                                              |
 | `build`            | `{ external_dependencies?: [String] }`    | none              | Kept for manifest shape parity with eve's hosted-build packaging controls; adam links everything statically, so this has no build-time effect today.                                                                                                     |
 | `tool`             | `bool`                                    | `true`            | Exposes this agent to its parent model as a tool. On the root agent, controls the built-in `agent` tool. A subagent with `tool: false` remains callable from authored workflow tools through `ctx.agent()`.                                              |
@@ -323,12 +323,12 @@ The `agent!` macro takes a few more fields, all optional. For the exact struct, 
 | ------------------------------ | ---------------------------------------------------------------------------------- |
 | Instructions prompt            | `agent/instructions.md`, [Instructions](./instructions.md)                        |
 | Per-tool approval (HITL)       | `agent/tools/*.rs`, [Tools](./tools)                                              |
-| Inbound auth & network policy  | the channel layer, [Auth & route protection](./guides/auth-and-route-protection)  |
+| Inbound auth & network policy  | the channel layer, [Auth & route protection](./guides/auth-and-route-protection.md)  |
 | Sandbox / workspace            | `agent/sandbox.rs`, [Sandbox](./sandbox.md)                                       |
-| Telemetry & debugging          | `agent/instrumentation/`, [Instrumentation](./observability/instrumentation)      |
+| Telemetry & debugging          | `agent/instrumentation/`, [Instrumentation](./guides/instrumentation/instrumentation.md)      |
 
 ## What to read next
 
-- [Default harness](./concepts/default-harness) for compaction and model context, and [Built-in tools](./concepts/built-in-tools) for the framework-provided tool set
+- [Default harness](./concepts/default-harness.md) for compaction and model context, and [Built-in tools](./concepts/built-in-tools.md) for the framework-provided tool set
 - [Rust API Reference](./reference/rust-api.md) for every `agent!` field and type
 - [Subagents](./subagents) for the `description` requirement and child-agent config

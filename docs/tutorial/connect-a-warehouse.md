@@ -3,12 +3,12 @@ title: "Connect a Warehouse (Optional)"
 description: "Optional follow-up to the Build an Agent tutorial. Let each user connect their own warehouse over an OAuth MCP server."
 ---
 
-Complete [the tutorial with sample data](./first-agent) first. When you have a warehouse with an
+Complete [the tutorial with sample data](./first-agent.md) first. When you have a warehouse with an
 MCP server, you can connect it to the analytics assistant and let each user sign in through their
 browser. That's what a connection is for. It's an MCP server the model reaches through tools, with
 auth that adam drives for you.
 
-You can complete the tutorial with the [sample dataset](./query-sample-data); interactive OAuth is
+You can complete the tutorial with the [sample dataset](./query-sample-data.md); interactive OAuth is
 only needed for the integration shown on this page.
 
 ## Before you start
@@ -21,10 +21,10 @@ This integration needs:
 - Permission to authorize that server, with read-only access to the data you want the agent to
   query.
 - An authenticated user on the adam session. Complete the route-auth setup in
-  [Ship it](./ship-it#replace-placeholder_auth) before trying per-user OAuth from a web app.
+  [Ship it](./ship-it.md#replace-placeholder_auth) before trying per-user OAuth from a web app.
 
 If you are working through the tutorial for the first time, keep `run_sql` and
-[continue to Run analysis](./run-analysis). You can add this integration later.
+[continue to Run analysis](./run-analysis.md). You can add this integration later.
 
 ## Implement interactive authorization
 
@@ -32,7 +32,7 @@ adam has no `connect()` one-line shorthand the way eve's Vercel Connect integrat
 no managed OAuth service to register a connector with. Instead, implement `Authorization` +
 `InteractiveAuthorization` for the connection yourself, against `adam-oauth`'s broker primitives
 (`OAuthBroker`, `PendingStore`, discovery/PKCE/DCR) — see
-[Interactive OAuth](../connections/overview#interactive-oauth) for the trait shapes and the
+[Interactive OAuth](../connections/overview.md#interactive-oauth) for the trait shapes and the
 self-hosted callback mechanics (adam mints the callback URL, parks the turn durably, and resumes
 once the token comes back — conceptually identical to eve's flow, just self-hosted instead of
 routed through a managed connector).
@@ -73,13 +73,13 @@ adam resolves that user's token before a tool call. The eve channel's route auth
 signed-in app user to a `User` principal. `local_dev()`, a runtime token, or `placeholder_auth()`
 cannot supply that identity; those sessions fail with a `principal_required` reason before OAuth
 starts. For a shared app credential, see
-[app vs. user auth](../connections/overview#choose-app-vs-user-auth).
+[app vs. user auth](../connections/overview.md#choose-app-vs-user-auth).
 
 ## Deploy and try it
 
 Deploy the updated app so the authenticated web app includes the new connection — see
-[Deployment](../guides/deployment/overview). Then open the deployment, sign in with the
-credentials configured in [Ship it](./ship-it#replace-placeholder_auth), and create a new session.
+[Deployment](../guides/deployment/overview.md). Then open the deployment, sign in with the
+credentials configured in [Ship it](./ship-it.md#replace-placeholder_auth), and create a new session.
 Your local dev server bypasses browser login and uses `local_dev()`; restarting the server alone
 does not provide the user identity this connection requires.
 
@@ -90,7 +90,7 @@ tutorial's `orders` and `customers` tables.
 If the user has not authorized the connector, the turn parks and the channel shows a sign-in link.
 Complete authorization in the browser; after the callback succeeds, the turn resumes and retries
 the tool call. Later calls use the existing grant while it remains valid. See
-[MCP connection troubleshooting](../connections/mcp#troubleshooting) if registration succeeds but
+[MCP connection troubleshooting](../connections/mcp.md#troubleshooting) if registration succeeds but
 the tool cannot connect.
 
 ## The token never reaches the model
@@ -100,8 +100,8 @@ Right before each request to the MCP server, adam resolves the bearer and sends 
 credential stays in the app process.
 
 Gate the connection behind approval (`approval: Some(adam::approval::once())`) or narrow which
-tools the model sees (a `ToolFilter`) when needed. See [MCP connections](../connections/mcp).
+tools the model sees (a `ToolFilter`) when needed. See [MCP connections](../connections/mcp.md).
 
-→ Return to the tutorial: [Run analysis](./run-analysis)
+→ Return to the tutorial: [Run analysis](./run-analysis.md)
 
-Learn more: [MCP connections](../connections/mcp) · [Authentication](../guides/auth-and-route-protection)
+Learn more: [MCP connections](../connections/mcp.md) · [Authentication](../guides/auth-and-route-protection.md)

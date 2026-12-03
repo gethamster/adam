@@ -16,7 +16,7 @@ Work nests in three levels:
 Every session runs as one durable workflow, built on adam's own Rust-native durable workflow engine, `adam-workflow` (adam's replacement for eve's `@workflow/*` World, keeping the same durable model — see its crate doc comment for the full design). The session workflow executes each turn and checkpoints progress at step boundaries. Your code runs inside a managed step, so tools, the sandbox, and subagents feel synchronous even though the session underneath them is durable.
 
 The experimental
-[`experimental.workflow.model_calls_per_step`](../agent-config#workflow-checkpoint-batching)
+[`experimental.workflow.model_calls_per_step`](../agent-config.md#experimental-workflow-durability)
 agent setting can group several sequential model-and-tool cycles into one
 durable step. This reduces checkpoint overhead but makes the entire group one
 replay unit.
@@ -52,15 +52,15 @@ An adam agent spans two execution environments with different responsibilities:
 
 App-side code reaches the sandbox through `ctx.get_sandbox()`. The default `bash`, `read_file`, and `write_file` tools use it, as do opt-in framework tools such as `glob` and `grep`. Authored tools can use it when they need isolated filesystem or process access.
 
-The [sandbox](../sandbox) owns the per-session filesystem and processes. Authored skills are materialized under `$HOME/.agents/skills`, and `agent/sandbox/workspace/**` seeds `/workspace`. The loop and sandbox have decoupled lifetimes: the durable workflow can park or restart independently, while the app runtime opens or reuses sandbox compute only when code needs it.
+The [sandbox](../sandbox.md) owns the per-session filesystem and processes. Authored skills are materialized under `$HOME/.agents/skills`, and `agent/sandbox/workspace/**` seeds `/workspace`. The loop and sandbox have decoupled lifetimes: the durable workflow can park or restart independently, while the app runtime opens or reuses sandbox compute only when code needs it.
 
 This split gives the agent a real filesystem and process environment without putting credentials or trusted integration code in model-controlled compute. The workflow can park without holding sandbox compute, while sandbox capacity and backends can change independently of durable orchestration. Because access flows through app-side tools, sandbox work gets the same approval and instrumentation path as any other tool call.
 
-Provider keys, tool secrets, and MCP, OpenAPI, and connection credentials stay in the app runtime. When a sandbox process needs authenticated network access, [credential brokering](./security-model#credential-brokering) is designed to handle the request without exposing the credential to the process; see [Sandbox](../sandbox) for exactly how far that wiring has landed in this workspace today.
+Provider keys, tool secrets, and MCP, OpenAPI, and connection credentials stay in the app runtime. When a sandbox process needs authenticated network access, [credential brokering](./security-model.md#credential-brokering) is designed to handle the request without exposing the credential to the process; see [Sandbox](../sandbox.md) for exactly how far that wiring has landed in this workspace today.
 
 ## Resuming after a crash
 
-Crash the process, hit a timeout, or restart mid-turn, and the run picks up from the last completed step rather than replaying the whole turn. Completed steps never re-run; adam replays the recorded result. A step interrupted mid-execution re-runs, so make non-idempotent side effects like charges or emails idempotent, or gate them with approval. Whatever that step already wrote to the session stream stays there, and the re-run emits its events again under new ids, so a stream consumer sees both attempts — see [the event envelope](./sessions-runs-and-streaming#the-event-envelope).
+Crash the process, hit a timeout, or restart mid-turn, and the run picks up from the last completed step rather than replaying the whole turn. Completed steps never re-run; adam replays the recorded result. A step interrupted mid-execution re-runs, so make non-idempotent side effects like charges or emails idempotent, or gate them with approval. Whatever that step already wrote to the session stream stays there, and the re-run emits its events again under new ids, so a stream consumer sees both attempts — see [the event envelope](./sessions-runs-and-streaming.md#the-event-envelope).
 
 A step that sends something outside the system that the destination cannot recognise as a repeat (post a comment, push, raise a change, send a message) can instead be marked once-only, with `ctx.step_once(...)` or `StepOptions::once_only()`. Its attempt is on the journal before its body runs, and it gets exactly one attempt. If a resume finds it started with no recorded result, adam does not run it again: the step fails with the code `STEP_INTERRUPTED` and a message saying it may or may not have happened, and `WorkflowError::is_interrupted()` lets the workflow (or the tool that ran it) tell a person or the model to check before trying again. When the destination honours an idempotency key, prefer the key and keep the step repeatable. eve has no equivalent; the rule follows AgentRun's recovery journal and its receipts model, whose invariants `crates/adam-workflow/tests/once_only_steps.rs` checks as property tests.
 
@@ -102,7 +102,7 @@ Durability itself needs no configuration. adam owns the workflow lifecycle, and
 sessions are durable by default; checkpoint batching is an explicit
 experimental opt-in.
 
-For ordinary tools, adam manages the workflow around your executor. Use [`#[adam::workflow_tool]`](../tools/workflows) when your own tool body needs durable waits, such as a timer, webhook, or human answer. Two surfaces give your own code session data: tools read the current session's metadata (id, turn, auth, parent lineage) via `ctx.session()`, and [`adam_context::context_key!`](./state) reads or writes session-scoped durable state. See [State](./state) for the read/write model.
+For ordinary tools, adam manages the workflow around your executor. Use [`#[adam::workflow_tool]`](../tools/workflows.md) when your own tool body needs durable waits, such as a timer, webhook, or human answer. Two surfaces give your own code session data: tools read the current session's metadata (id, turn, auth, parent lineage) via `ctx.session()`, and [`adam_context::context_key!`](./state.md) reads or writes session-scoped durable state. See [State](./state.md) for the read/write model.
 
 ## Parked work
 
@@ -114,8 +114,8 @@ suspend independently. A default workflow tool can suspend too, with its origina
 still pending. Declare background work with `#[adam::workflow_tool(background)]`; `#[adam::tool]` always executes
 inside its initiating step.
 
-An awaited workflow operation provides the durable wait. See [background execution](../tools#background-execution) and
-[workflow suspension](../tools/workflows#how-suspension-works) for the execution and result rules.
+An awaited workflow operation provides the durable wait. See [background execution](../tools/overview.md#background-execution) and
+[workflow suspension](../tools/workflows.md#how-suspension-works) for the execution and result rules.
 
 ## Message delivery and steering
 
@@ -174,6 +174,6 @@ Conversation history within a session is append-only. Static user-role instructi
 
 ## What to read next
 
-- [Sessions and streaming](./sessions-runs-and-streaming): the handles you hold and the event stream you watch.
-- [Security model](./security-model): the trust boundaries the runtime enforces.
-- [State](./state): durable per-session memory that persists across step boundaries.
+- [Sessions and streaming](./sessions-runs-and-streaming.md): the handles you hold and the event stream you watch.
+- [Security model](./security-model.md): the trust boundaries the runtime enforces.
+- [State](./state.md): durable per-session memory that persists across step boundaries.

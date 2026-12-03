@@ -5,7 +5,7 @@ description: "Define durable workflow tools that wait for people, webhooks, or t
 
 A workflow tool is a tool defined with `#[adam::workflow_tool]` instead of `#[adam::tool]`. Each
 call starts a durable run on adam's own workflow engine (`adam-workflow`, replacing eve's
-Workflow SDK — see [Execution model and durability](../concepts/execution-model-and-durability)).
+Workflow SDK — see [Execution model and durability](../concepts/execution-model-and-durability.md)).
 Use one when a tool must wait for a person, webhook, or timer, delegate work to subagents, or
 coordinate retryable steps over a long period.
 
@@ -16,7 +16,7 @@ workflow can suspend in either execution mode; running in the background does no
 suspension.
 
 The body receives a `WorkflowToolContext` (`crates/adam-definitions/src/tool.rs`). On top of the
-ordinary [`ToolContext`](./overview#the-ctx-parameter) it provides:
+ordinary [`ToolContext`](./overview.md#the-ctx-parameter) it provides:
 
 | Method | eve equivalent | What it does |
 | --- | --- | --- |
@@ -128,8 +128,8 @@ function fail with eve's messages (`A step can only be called inside a workflow 
 
 Workflow executors require `#[adam::workflow_tool]`. `#[adam::tool(background)]` is a compile
 error — background tools must use `#[adam::workflow_tool(background)]`. To start a session from a
-channel or schedule, use the [channel operations](../channels/custom#channel-operations-and-session-handles)
-or [schedule handler](../schedules) APIs instead.
+channel or schedule, use the [channel operations](../channels/custom.md#channel-operations-and-session-handles)
+or [schedule handler](../schedules.md) APIs instead.
 
 ### Send from a durable step
 
@@ -187,7 +187,7 @@ agent should receive a tool result:
 Use default execution when the model needs the answer to continue. Use background execution when
 the conversation should continue while the task is pending. Background tools need no root-agent
 flag. `#[adam::tool]` does not accept background execution. See the
-[tool execution comparison](./overview#background-execution).
+[tool execution comparison](./overview.md#background-execution).
 
 ### How suspension works
 
@@ -213,7 +213,7 @@ It is separate from the workflow's requester: answering does not change
 `ctx.session().auth.current` or the initiator. Older answer-only routes may return no responder.
 Remote attribution requires an authenticated forwarder explicitly authorized by the receiving
 channel; a task-input capability alone grants answer delivery, not identity assertion. See
-[workflow answer forwarding](../guides/auth-and-route-protection#workflow-answer-forwarding).
+[workflow answer forwarding](../guides/auth-and-route-protection.md#workflow-answer-forwarding).
 
 - The request belongs to the run, not the turn. It stays answerable until it is answered or the
   run ends. In a background tool that means long after the turn that started it.
@@ -223,7 +223,7 @@ channel; a task-input capability alone grants answer delivery, not identity asse
 - A response never steers. A new human message while a request is pending follows the session's
   normal turn policy.
 
-Compare the [`approval`](../tools/human-in-the-loop) policy, which gates the call before `execute`
+Compare the [`approval`](../tools/human-in-the-loop.md) policy, which gates the call before `execute`
 runs and can only show the model's input. Both compose: `approval` before the run, `ctx.ask`
 inside it.
 
@@ -347,7 +347,7 @@ Set `tool: false` on each specialist subagent so the parent model sees only a ro
 route with `adam::agent_router()` (the adam port of eve's `agentRouter()`,
 `crates/adam-tools/src/tools/agent_router.rs`) or your own workflow tool that evaluates and calls
 `ctx.agent()`. The specialists remain available through `ctx.agents()` and callable through
-`ctx.agent()`. See [Reference: Rust API](../reference/rust-api) and [Evaluate](../guides/evaluate)
+`ctx.agent()`. See [Reference: Rust API](../reference/rust-api.md) and [Evaluate](../guides/evaluate.md)
 for the evaluation model a router uses.
 
 ## Report progress: streaming bodies
@@ -356,7 +356,7 @@ eve's `defineWorkflowTool` executor can be an async generator that yields progre
 before its final value. adam's form is `#[adam::workflow_tool(streaming)]`: the body returns an
 `impl Stream<Item = Result<JsonValue, E>>` (built with `async-stream`'s `stream!` or any other
 stream), with the same snapshot semantics as a
-[streaming `#[adam::tool]`](./overview#stream-preliminary-tool-results): earlier items are
+[streaming `#[adam::tool]`](./overview.md#stream-preliminary-tool-results): earlier items are
 `action.partial` events and the final item is the tool's output. Durable waits
 such as `ctx.ask` work inside the stream the same way. See
 `e2e/fixtures/agent-workflow-tools/agent/tools/confirm_deploy.rs` for a worked example that
@@ -490,7 +490,7 @@ workflow.
 
 ## What to read next
 
-- [Tools](./overview): the `#[adam::tool]`/`#[adam::workflow_tool]` split and background execution.
-- [Human-in-the-loop](./human-in-the-loop): approvals vs. `ctx.ask`.
-- [Execution model and durability](../concepts/execution-model-and-durability): the `adam-workflow` engine this page builds on.
-- [Subagents](../subagents/index): the delegation model `ctx.agent`/`ctx.agents` exposes.
+- [Tools](./overview.md): the `#[adam::tool]`/`#[adam::workflow_tool]` split and background execution.
+- [Human-in-the-loop](./human-in-the-loop.md): approvals vs. `ctx.ask`.
+- [Execution model and durability](../concepts/execution-model-and-durability.md): the `adam-workflow` engine this page builds on.
+- [Subagents](../subagents/index.md): the delegation model `ctx.agent`/`ctx.agents` exposes.

@@ -3,7 +3,7 @@ title: "Default Harness"
 description: "How adam manages model context and compaction during an agent turn."
 ---
 
-The default harness is adam's built-in agent loop. It manages model calls, compaction, and tool execution. Review the model-facing defaults and available opt-ins in [Built-in tools](./built-in-tools). To see how turns checkpoint and resume, read [Execution model and durability](./execution-model-and-durability).
+The default harness is adam's built-in agent loop. It manages model calls, compaction, and tool execution. Review the model-facing defaults and available opt-ins in [Built-in tools](./built-in-tools.md). To see how turns checkpoint and resume, read [Execution model and durability](./execution-model-and-durability.md).
 
 ## Quiet completion
 
@@ -81,7 +81,7 @@ outcome.
 
 ## Compaction
 
-The harness keeps a long session from overflowing the model's context window. Before comparing the conversation with `threshold_percent` (`0.9` by default), it adds the estimated fixed envelope of the checkpoint prompt used for compaction. It then summarizes the older turns and keeps going. The prompt asks the compaction model to distinguish completed progress and decisions from remaining work and to retain the constraints, preferences, data, and references needed to continue. When adam compacts again, it passes the previous checkpoint separately and without the transcript's per-message truncation, then replaces it with the updated checkpoint. The summary uses the active turn model unless you override it. Tune when and how it kicks in under [`compaction`](../agent-config#compaction) in `agent.rs`:
+The harness keeps a long session from overflowing the model's context window. Before comparing the conversation with `threshold_percent` (`0.9` by default), it adds the estimated fixed envelope of the checkpoint prompt used for compaction. It then summarizes the older turns and keeps going. The prompt asks the compaction model to distinguish completed progress and decisions from remaining work and to retain the constraints, preferences, data, and references needed to continue. When adam compacts again, it passes the previous checkpoint separately and without the transcript's per-message truncation, then replaces it with the updated checkpoint. The summary uses the active turn model unless you override it. Tune when and how it kicks in under [`compaction`](../agent-config.md#compaction) in `agent.rs`:
 
 ```rust title="agent/agent.rs"
 adam::agent! {
@@ -129,7 +129,7 @@ Its stream boundary is `context.cleared` followed by `session.waiting`.
 
 ## What to read next
 
-- [Built-in tools](./built-in-tools): review the default and opt-in framework tools and configure the model-facing tool set
-- [Execution model and durability](./execution-model-and-durability): understand how turns checkpoint and resume
-- [Context control](./context-control): choose what the model sees and when
+- [Built-in tools](./built-in-tools.md): review the default and opt-in framework tools and configure the model-facing tool set
+- [Execution model and durability](./execution-model-and-durability.md): understand how turns checkpoint and resume
+- [Context control](./context-control.md): choose what the model sees and when
 - [Memory](../memory): connect scoped, cross-session context to the harness lifecycle

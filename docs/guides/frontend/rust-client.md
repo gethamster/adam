@@ -15,11 +15,11 @@ supported `/eve/v1/*` routes and NDJSON protocol directly.
 ## What the reducer gives you
 
 `adam-client`'s message reducer takes the same event stream documented in
-[Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming) and folds it into a
+[Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md) and folds it into a
 message tree, exactly like eve's client-side reducer: accumulated assistant text and reasoning
 from delta events, tool-call blocks that transition from `input-streaming` to `input-available` to
 a settled result, and pending human-input requests surfaced separately from ordinary messages. See
-[Streaming](../client/streaming#accumulate-deltas-or-render-live) for the accumulation pattern in
+[Streaming](../client/streaming.md#accumulate-deltas-or-render-live) for the accumulation pattern in
 isolation, and `crates/adam-client/src/eve_agent_store.rs`'s `AgentStore` for the stateful wrapper
 that keeps a session's tree up to date as new events arrive.
 
@@ -59,12 +59,12 @@ apply the server's events.
 - A Rust server or another Rust UI can hold `adam_client::eve_agent_store::AgentStore` and consume its snapshots.
 - A JavaScript/TypeScript frontend can call `/eve/v1/*` with its own NDJSON parsing and reducer.
 
-These surfaces share the [session protocol](../../concepts/sessions-runs-and-streaming). They do
+These surfaces share the [session protocol](../../concepts/sessions-runs-and-streaming.md). They do
 not add a separate session lifecycle for a framework. Worker restart or admitted compatible
 lease takeover keeps the native run and its persistent stream identity.
 
 ## What to read next
 
-- [Client SDK overview](../client/overview): the full `adam-client` API.
-- [Streaming](../client/streaming): live event handling and reconnects.
-- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming): the wire protocol, if you build your own reducer.
+- [Client SDK overview](../client/overview.md): the full `adam-client` API.
+- [Streaming](../client/streaming.md): live event handling and reconnects.
+- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md): the wire protocol, if you build your own reducer.

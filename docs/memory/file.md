@@ -7,7 +7,7 @@ description: "Configure the built-in file_memory() provider: a bounded, model-ma
 adam. It keeps one small document per resolved scope, recalls that document
 before each turn and after compaction, and gives the model two tools to
 maintain it. Use it when a short list of durable facts and preferences is
-enough; use [your own provider](./overview#choose-a-provider) when you need
+enough; use [your own provider](./overview.md#choose-a-provider) when you need
 semantic retrieval or automatic capture.
 
 `agent/memory/file.rs` declares the slot:
@@ -182,4 +182,4 @@ means the document must not exist yet.
 
 A backend changes only where the document is stored. It does not change file
 memory's recall format or tools. When you need different retrieval, capture, or
-tools, [build a memory provider](./custom-provider) instead.
+tools, [build a memory provider](./custom-provider.md) instead.

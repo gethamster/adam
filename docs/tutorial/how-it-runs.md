@@ -29,6 +29,6 @@ You author capabilities, including tools, instructions, channels, and skills. ad
 model-to-tool loop and decides when a turn continues, waits, or ends. You never write that loop
 yourself.
 
-→ Next: [Step 3: Query sample data](./query-sample-data)
+→ Next: [Step 3: Query sample data](./query-sample-data.md)
 
-Depth: [Execution model & durability](../concepts/execution-model-and-durability)
+Depth: [Execution model & durability](../concepts/execution-model-and-durability.md)

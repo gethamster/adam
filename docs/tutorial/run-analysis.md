@@ -5,7 +5,7 @@ description: "Part 4 of the Build an Agent tutorial. Seed the sample database sc
 
 SQL tells the analytics assistant the numbers, but a cohort curve, a forecast, or a chart needs
 real computation. That's what the sandbox is for. It's an isolated bash environment with a
-`/workspace` filesystem, and every agent gets exactly one — see [Sandbox](../sandbox).
+`/workspace` filesystem, and every agent gets exactly one — see [Sandbox](../sandbox.md).
 
 This takes two pieces. First seed reference files the model can read, then compute against them.
 
@@ -38,7 +38,7 @@ one next to install the chart dependencies.
 Python needs a sandbox that runs real binaries. For local development, start a Docker-compatible
 daemon and run `docker info` to verify it is reachable before restarting your server. adam's
 sandbox chain also includes a microvm backend on compatible hosts (in progress — see
-[Sandbox](../sandbox)); the pure-Rust `shell` fallback cannot run Python or install packages.
+[Sandbox](../sandbox.md)); the pure-Rust `shell` fallback cannot run Python or install packages.
 Installing Python on your laptop does not add it to the sandbox. You can continue to the next
 chapter if you do not want to set up a local container or VM yet.
 
@@ -88,7 +88,7 @@ must permit these downloads during bootstrap.
 
 Restart the server after adding the definition. Before asking for a chart, verify with a message
 that runs a shell command in the sandbox (the built-in `bash` tool proxies into it — see
-[Built-in tools](../concepts/built-in-tools)):
+[Built-in tools](../concepts/built-in-tools.md)):
 
 ```text
 Run /workspace/.venv/bin/python -c "import matplotlib; print(matplotlib.__version__)" in the sandbox.
@@ -171,7 +171,7 @@ fn chart_series_summary(output: &Output) -> adam::ToolModelOutput {
 (Illustrative — the exact method names on the sandbox handle (`write_text_file`, `read_binary_file`,
 `resolve_path`) and `SandboxRunOptions::shell`/`SandboxCommandResult`'s field names should be
 confirmed against `crates/adam-definitions/src/sandbox.rs`/`RuntimeSandboxSession` before relying on
-this verbatim; `SandboxRunOptions::shell` itself is verified — see [Session context](../guides/session-context#ctxget_sandbox).
+this verbatim; `SandboxRunOptions::shell` itself is verified — see [Session context](../guides/session-context.md#ctxget_sandbox).
 Also needs a `uuid` crate dependency and a base64-encoding helper, neither shown here.)
 
 The tool uses the Python environment installed in bootstrap. `matplotlib.use('Agg')` selects a
@@ -199,18 +199,18 @@ generated PNG out of the sandbox into the tool result, where your client can use
 `to_model_output` sends the model only a short description, so the image's base64 data does not
 fill its context.
 
-Use [the Client SDK](../guides/client/overview) to fetch a chart and save it locally — the
+Use [the Client SDK](../guides/client/overview.md) to fetch a chart and save it locally — the
 Rust equivalent of eve's Node script, using `client.sessions.create`, `response.result()`, and
 scanning `action.result` events for the `chart_series` tool's output (see
-[Messages](../guides/client/messages#answer-a-pending-input-request) for reading events off a
-result, and [Output schema](../guides/client/output-schema) for typed results generally).
+[Messages](../guides/client/messages.md#answer-a-pending-input-request) for reading events off a
+result, and [Output schema](../guides/client/output-schema.md) for typed results generally).
 
 This step does not require approvals. If you return after adding the approval gate in
-[Guard the spend](./guard-the-spend), your client script should report any pending request with
+[Guard the spend](./guard-the-spend.md), your client script should report any pending request with
 its session ID before collecting that session's chart result.
 
 The same client can save a chart from a hosted agent: point it at the deployment URL and configure
-[client authentication](../guides/client/overview#auth-and-headers) for that deployment.
+[client authentication](../guides/client/overview.md#auth-and-headers) for that deployment.
 
 This example caps charts at 1 MiB because tool outputs are persisted with session events. For
 larger files, copy the bytes to your application's file storage and return an authorized download
@@ -222,8 +222,8 @@ The sandbox has no access to your app's secrets. The `run_sql` tool and sample d
 your app. You pass only the query results to the chart tool; the sandbox does not need database
 credentials.
 
-Lifecycle, backends, and network policy are in [Sandbox](../sandbox).
+Lifecycle, backends, and network policy are in [Sandbox](../sandbox.md).
 
-→ Next: [Remember definitions](./remember-definitions)
+→ Next: [Remember definitions](./remember-definitions.md)
 
-Learn more: [Sandbox](../sandbox)
+Learn more: [Sandbox](../sandbox.md)

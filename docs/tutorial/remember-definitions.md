@@ -9,7 +9,7 @@ every turn is a waste. State gives the agent a place to keep them.
 
 `adam_context::context_key!` creates a typed, named slot that survives across step and turn
 boundaries within a session. You read it with `ensure_context`/`update_context` and change it with
-`update_context`/`set_context` — see [State](../concepts/state) for the full model.
+`update_context`/`set_context` — see [State](../concepts/state.md) for the full model.
 
 ## Define the glossary slot
 
@@ -68,7 +68,7 @@ pub async fn recall_metrics(_input: Input, _ctx: &dyn ToolContext) -> Result<Glo
 ```
 
 (Same `context_key!`/`ensure_context`/`update_context` pattern already compile-checked in
-[State](../concepts/state) — see `docs/snippets/src/concepts/state.rs` for the verified version of
+[State](../concepts/state.md) — see `docs/snippets/src/concepts/state.rs` for the verified version of
 this exact API.)
 
 ## See it persist
@@ -85,12 +85,12 @@ this exact API.)
 The sample data has two high-value customers: Acme ($57) and Globex ($99). This definition works
 with the same fixed dataset whenever you run the tutorial. The second turn is a separate turn in
 the same session, yet the definition is still there. State checkpoints at step boundaries, so it's
-the same durability from [Step 2](./how-it-runs), now applied to your own data.
+the same durability from [Step 2](./how-it-runs.md), now applied to your own data.
 
 State is scoped to a session and isolated per agent, so a subagent starts with fresh state and
 never sees the parent's. Need to reset something each turn? Call `set_context` in a lifecycle
-hook. More in [State](../concepts/state).
+hook. More in [State](../concepts/state.md).
 
-→ Next: [Team playbooks](./team-playbooks)
+→ Next: [Team playbooks](./team-playbooks.md)
 
-Learn more: [State](../concepts/state)
+Learn more: [State](../concepts/state.md)

@@ -6,8 +6,8 @@
 //! below): its `trustedForwarders` predicate reads `assertion.principal` (not just the transport
 //! forwarder) to limit the router to Slack-authenticated identities, which is what
 //! [`ForwardedAssertion`] exists for. The scenario's real two-hop HTTP round trip (`startEveDev`
-//! driving a live receiver dev server) has no adam harness, per `HANDOFF.md`'s "Known gaps" #5, so
-//! this drives the same gate through [`EveChannelInput`]/`resolve_forwarded_principal` the route
+//! driving a live receiver dev server) has no adam harness, so this drives the same gate through
+//! [`EveChannelInput`]/`resolve_forwarded_principal` the route
 //! handler uses instead.
 
 use std::sync::Arc;

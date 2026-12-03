@@ -17,7 +17,7 @@ The description is a routing hint, not a label. Write it as the task that should
 Use when the user needs a release checklist or changelog workflow.
 ```
 
-Loading a skill adds instructions, never a new execution surface. Tools stay visible whether a skill is loaded or not. If you need typed runtime behavior, reach for a [tool](./tools.md) instead.
+Loading a skill adds instructions, never a new execution surface. Tools stay visible whether a skill is loaded or not. If you need typed runtime behavior, reach for a [tool](./tools/overview.md) instead.
 
 ## Markdown vs the `skill!` macro
 
@@ -71,7 +71,7 @@ Search [skills.sh](https://skills.sh) with `adam registry search <query>` (it is
 
 ## Skills are scoped per agent
 
-Skills are scoped to the agent that declares them. A [subagent](./subagents.md)'s `skills/` are invisible to the root agent, and the reverse holds too. To share one skill definition across agents, package it in a [workspace extension](./extensions.md#use-an-extension-in-a-workspace) and mount that extension in each agent. Put shared executable helpers in ordinary Rust modules alongside your agent.
+Skills are scoped to the agent that declares them. A [subagent](./subagents/index.md)'s `skills/` are invisible to the root agent, and the reverse holds too. To share one skill definition across agents, package it in a [workspace extension](./extensions.md#use-an-extension-in-a-workspace) and mount that extension in each agent. Put shared executable helpers in ordinary Rust modules alongside your agent.
 
 ## Read skill files at runtime
 
@@ -90,6 +90,6 @@ To serve a different skill per principal, tenant, or channel (the caller's own t
 
 ## What to read next
 
-- [Connections](./connections.md): add tools from external MCP and OpenAPI servers
+- [Connections](./connections/overview.md): add tools from external MCP and OpenAPI servers
 - [Dynamic capabilities](./guides/dynamic-capabilities.md): resolve skills per caller with `dynamic!`
 - [Context control](./concepts/context-control.md): how skills fit the full context model

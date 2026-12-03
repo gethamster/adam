@@ -381,5 +381,5 @@ A network policy's per-domain `transform` injects credentials at the proxy, so a
 ## What to read next
 
 - [Subagents](./subagents): each subagent gets its own sandbox, independent of its parent, unless it explicitly inherits one.
-- [Tools](./tools.md): authored tools run in the app runtime (full process environment); only sandbox tools run in the sandbox.
+- [Tools](./tools/overview.md): authored tools run in the app runtime (full process environment); only sandbox tools run in the sandbox.
 - [Security model](./concepts/security-model.md): the app-runtime/sandbox trust boundary in full.

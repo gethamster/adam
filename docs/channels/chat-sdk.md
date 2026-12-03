@@ -7,17 +7,17 @@ The Chat SDK channel connects your agent to any `adam_chat_adapter::ChatAdapter`
 You register handlers for the messages you care about and call `bridge.send` to hand each turn to
 adam. Use it to reach a surface adam does not ship a first-class channel for, or when you want to
 manage credentials and state with the chat-adapter crate's own primitives rather than a
-platform-specific channel crate. See [Channels](./overview) for the contract this builds on.
+platform-specific channel crate. See [Channels](./overview.md) for the contract this builds on.
 
 You supply an adapter and a state store: the adapter owns provider auth, webhook verification, and
 delivery, while adam owns session dispatch, streaming, typing, and human-in-the-loop. First-class
-channels such as [Slack](./slack) use their own channel crates and manage credentials directly.
+channels such as [Slack](./slack.md) use their own channel crates and manage credentials directly.
 
 eve's version of this page assumes an npm ecosystem of published Chat SDK adapters
 (`@chat-adapter/slack`, `@resend/chat-sdk-adapter`, and similar). adam has no npm ecosystem to
 draw on: `adam-chat-adapter` defines the `ChatAdapter` trait and a generic in-memory state
 adapter, and two concrete platform adapters ship today — `adam-chat-adapter-linq` and
-`adam-chat-adapter-imessage` (used by [Linq](./linq) and [Photon](./photon)). For any other
+`adam-chat-adapter-imessage` (used by [Linq](./linq.md) and [Photon](./photon.md)). For any other
 surface, implement `ChatAdapter` yourself (`crates/adam-chat-adapter/src/adapter.rs`) — the trait
 is the reconstructed surface eve's `chat-sdk` channel actually touches: message post/edit/delete,
 threads, typing, cards, reactions, file attachments, thread/channel lookup, webhook handling, and
@@ -60,13 +60,13 @@ adam::export!(bridge.channel.into_export());
 development, but use a durable adapter in production (backed by `adam-memory`'s storage backends,
 or your own) so thread subscriptions and inbound deduplication survive restarts. `send` accepts
 anything convertible into `UserContent` (a plain string, or a `Vec` of text/file parts — see
-[File uploads](./custom#file-uploads)) and must be called from inside a registered handler for
+[File uploads](./custom.md#file-uploads)) and must be called from inside a registered handler for
 this bridge — it dispatches the turn on the webhook that is currently running
 (`crates/adam-channel-chat/src/channel.rs` keeps the active `from` operations in a
 `tokio::task_local!` for exactly this reason).
 
 Deploy once the channel file is in place with `adam deploy` (see
-[Deployment](../guides/deployment/overview)), or build and run the binary yourself:
+[Deployment](../guides/deployment/overview.md)), or build and run the binary yourself:
 
 ```bash
 adam build --release
@@ -99,7 +99,7 @@ without changing the provider's settings.
 Workspace-visible threads are `public`. DMs and private or external threads are `private`; threads
 without a known visibility are `unknown`. The audience controls observability content capture, not
 access to the thread (`crates/adam-channel-chat/src/audience.rs`'s `chat_sdk_classify_audience`).
-See [Audience](./overview#audience) for the shared channel model.
+See [Audience](./overview.md#audience) for the shared channel model.
 
 ## How the channel handles messages
 
@@ -200,7 +200,7 @@ have.
 `send` takes plain text or a `UserContent` built from parts. To forward a message's attachments,
 convert it with `adam::channels::chat_sdk::message_to_user_content(&message)`, which returns the plain
 text when there are no attachments and a multi-part `UserContent` (text plus one file part per
-attachment URL) when there are. See [File uploads](./custom#file-uploads) for how adam stages
+attachment URL) when there are. See [File uploads](./custom.md#file-uploads) for how adam stages
 remote file URLs before the model call.
 
 ## Configuration reference
@@ -221,6 +221,6 @@ remote file URLs before the model call.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Custom channels](./custom): build a channel for any surface with `define_channel`
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Custom channels](./custom.md): build a channel for any surface with `define_channel`
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

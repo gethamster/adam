@@ -9,7 +9,7 @@ Evals exercise the same HTTP surface your users hit. The runner boots (or target
 
 ## `#[adam::eval]`
 
-adam discovers evals in `.eval.rs` files inside the app-root `evals/` package: a small crate whose own `evals/` source directory holds the eval files next to `evals.config.rs`. Each file is one or more evals by default: one `async fn` annotated `#[adam::eval]` per graded case (see [Cases](./cases) for how a dataset fans out over several functions). The file path (relative to that inner `evals/` directory) is the eval's identity, so you don't author an `id` or `name` — a file with one eval takes the file's path-derived id, and a file with several takes `<file-id>/<function name>`.
+adam discovers evals in `.eval.rs` files inside the app-root `evals/` package: a small crate whose own `evals/` source directory holds the eval files next to `evals.config.rs`. Each file is one or more evals by default: one `async fn` annotated `#[adam::eval]` per graded case (see [Cases](./cases.md) for how a dataset fans out over several functions). The file path (relative to that inner `evals/` directory) is the eval's identity, so you don't author an `id` or `name` — a file with one eval takes the file's path-derived id, and a file with several takes `<file-id>/<function name>`.
 
 ```text
 my-agent/
@@ -58,7 +58,7 @@ adam::eval_config! {
 }
 ```
 
-Everything is optional. `judge` sets the default model for [LLM-as-judge](./judge) assertions (`t.judge.criteria(...)`); omit it to use the default evaluator, `typesafe-ai/jev`. Deterministic evals make no judge requests. `reporters`, `max_concurrency`, and `timeout_ms` round out the defaults. Config `reporters` observe every eval in the run, so set one `Braintrust(...)` here instead of adding it to each eval. CLI/runner flags (`--max-concurrency`, `--timeout`) and per-eval values take precedence over the config defaults.
+Everything is optional. `judge` sets the default model for [LLM-as-judge](./judge.md) assertions (`t.judge.criteria(...)`); omit it to use the default evaluator, `typesafe-ai/jev`. Deterministic evals make no judge requests. `reporters`, `max_concurrency`, and `timeout_ms` round out the defaults. Config `reporters` observe every eval in the run, so set one `Braintrust(...)` here instead of adding it to each eval. CLI/runner flags (`--max-concurrency`, `--timeout`) and per-eval values take precedence over the config defaults.
 
 ## Deterministic fixture models
 
@@ -124,22 +124,22 @@ Related seams:
 
 - `adam::models::mock("name")` resolves a model registered elsewhere, such as a JSON-scripted catalog loaded from `ADAM_MOCK_SCRIPT`. A catalog entry with the same name as a `mock_fn` responder replaces it, so a fixture should use one or the other.
 - `adam_evals::mock_model(Some(text))` and `adam_evals::mock_model::mock_model_with(respond)` build an unregistered `MockModel` for code that drives a language model directly, such as a unit test or an `EvaluationModel::Model(..)`, rather than an agent's `model:` field.
-- For a deterministic judge, see [`mock_evaluation_model`](./judge#deterministic-judges-for-fixtures).
+- For a deterministic judge, see [`mock_evaluation_model`](./judge.md#deterministic-judges-for-fixtures).
 
 ## The `t` context
 
 `t: EvalContext` is both the driver and the assertion surface. There are no separate `input`, `run`, `checks`, or `scores` fields. You write ordinary control flow, sending turns and asserting inline.
 
-- **Drive** the agent: `t.session(options)` creates an empty session; `t.send(message, options)` / `t.send_text(text)` create a session with its first message and return a turn. Continue through `turn.session.send_text(...)`. Session handles also expose `start`, `cancel`, `respond`, `respond_all`, `send_file`, and `require_input_request`. Read output from `turn.message`, and conversation state from `turn.session`. See [Cases](./cases).
+- **Drive** the agent: `t.session(options)` creates an empty session; `t.send(message, options)` / `t.send_text(text)` create a session with its first message and return a turn. Continue through `turn.session.send_text(...)`. Session handles also expose `start`, `cancel`, `respond`, `respond_all`, `send_file`, and `require_input_request`. Read output from `turn.message`, and conversation state from `turn.session`. See [Cases](./cases.md).
 - **Assert** with three surfaces, covered next.
 
 ## Three assertion surfaces
 
 Each surface matches a genuinely different kind of judgment:
 
-- **Scoped methods** (the `EvalAssertions` trait) read the final whole run on `t`, snapshot one independent session when invoked there, or inspect one immutable `EvalTurn`. See [Assertions](./assertions).
-- **`t.check(value, assertion)`** grades an explicit value with a deterministic builder from `adam_evals::expect`, such as `t.check(turn.message.clone().unwrap_or_default().into(), includes("sunny"))`. Grade `turn.message`, an intermediate draft, parsed JSON, or anything else. See [Assertions](./assertions).
-- **`t.judge`** is the LLM-as-judge surface (`JudgeContext`), like `t.judge.criteria("cites a source")`. It grades the most recently settled turn's assistant message by default; pass `JudgeOpts { on: Some(turn.session.transcript().into()), .. }` to grade a multi-turn conversation. The judge uses the configured judge model, never the agent under test. See [Judge](./judge).
+- **Scoped methods** (the `EvalAssertions` trait) read the final whole run on `t`, snapshot one independent session when invoked there, or inspect one immutable `EvalTurn`. See [Assertions](./assertions.md).
+- **`t.check(value, assertion)`** grades an explicit value with a deterministic builder from `adam_evals::expect`, such as `t.check(turn.message.clone().unwrap_or_default().into(), includes("sunny"))`. Grade `turn.message`, an intermediate draft, parsed JSON, or anything else. See [Assertions](./assertions.md).
+- **`t.judge`** is the LLM-as-judge surface (`JudgeContext`), like `t.judge.criteria("cites a source")`. It grades the most recently settled turn's assistant message by default; pass `JudgeOpts { on: Some(turn.session.transcript().into()), .. }` to grade a multi-turn conversation. The judge uses the configured judge model, never the agent under test. See [Judge](./judge.md).
 
 Note the one Rust-shaped difference from eve throughout: eve's `t.judge(...)` and `t.target` are a callable and a property; adam's are a field (`t.judge`) holding a small API (`.criteria(...)`, `.question(...)`, `.batch(...)`) and a method (`t.target()`), since Rust has no callable-object or dynamic-property sugar.
 
@@ -174,7 +174,7 @@ adam eval weather          # one eval, or everything under evals/weather/
 adam eval --url https://<app>
 ```
 
-`adam eval` builds the `evals/` package (its `build.rs` calls `adam_build::evals()`) and runs it; the runner underneath is the `adam_evals` library. See [Running evals](./running) for flags, exit codes, and CI.
+`adam eval` builds the `evals/` package (its `build.rs` calls `adam_build::evals()`) and runs it; the runner underneath is the `adam_evals` library. See [Running evals](./running.md) for flags, exit codes, and CI.
 
 ## A good baseline
 
@@ -184,9 +184,9 @@ Most apps do fine with a few small smoke evals. Assert behavior with `t.succeede
 
 The rest of this section covers each piece:
 
-- [Cases](./cases): single-turn evals, scripted multi-turn evals, and dataset fan-out
-- [Assertions](./assertions): run-level methods and `t.check` value assertions, with matchers and severity
-- [Judge](./judge): LLM-as-judge grading and the judge model
-- [Targets](./targets): local vs remote targets for the same eval files
-- [Reporters](./reporters): Braintrust, Datadog, and JUnit XML
-- [Running evals](./running): the `adam_evals` runner, exit codes, and what's missing from `adam-cli`
+- [Cases](./cases.md): single-turn evals, scripted multi-turn evals, and dataset fan-out
+- [Assertions](./assertions.md): run-level methods and `t.check` value assertions, with matchers and severity
+- [Judge](./judge.md): LLM-as-judge grading and the judge model
+- [Targets](./targets.md): local vs remote targets for the same eval files
+- [Reporters](./reporters.md): Braintrust, Datadog, and JUnit XML
+- [Running evals](./running.md): the `adam_evals` runner, exit codes, and what's missing from `adam-cli`

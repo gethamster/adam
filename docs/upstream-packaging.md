@@ -1,6 +1,6 @@
 # Upstream npm packaging source evidence
 
-> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository.
 
 This bounded review uses the existing frozen ledgers: AI `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`, Eve `8aba0f6a6ee3c719bd4465e5849b9a53011c126a`, interval September 20 through October 20, 2026 at `22:37:13Z`. It does not move collection cutoffs, implement behavior or certify a release. Explicit source-disposition corrections are recorded below.
 
@@ -10,7 +10,7 @@ Metadata selection found 96 AI and 40 Eve rows titled `Version Packages`. That i
 
 Each immutable merge delta was read in full, including tests, workflow permissions, package metadata and removed changesets. Reproduction uses `git diff --no-ext-diff --binary --full-index SOURCE^1 SOURCE`; the table binds its exact bytes with SHA-256 and line count. Actual Git file paths were compared with the complete ledger file list. There were no omitted binary patches or truncated review inputs. For the metadata-only version rows, parsed package JSON before/after objects differ exclusively in `version`; changelog dependency notices do not themselves change dependency ranges.
 
-The exclusion is npm/Vercel release infrastructure or version bookkeeping, never a missing Rust provider/adapter. Adam already owns native tag/version checks in `xtask/src/release.rs` and native CLI publication in `.github/workflows/release.yml`; these receipts do not relax that workflow, repository protections, SLSA verification, System shipping gates or immutable artifact identity. No upstream JavaScript was executed. No build, model call, credential read or live operation was performed.
+The exclusion is npm/Vercel release infrastructure or version bookkeeping, never a missing Rust provider/adapter. Adam already owns native tag/version checks in `xtask/src/release.rs` and native CLI builds through the `release.json` manifest and the [Dagger recipe](../.dagger/README.md); these receipts do not relax that pipeline, repository protections, SLSA verification, System shipping gates or immutable artifact identity. No upstream JavaScript was executed. No build, model call, credential read or live operation was performed.
 
 ## Reviewed source deltas
 

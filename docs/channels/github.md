@@ -10,12 +10,12 @@ convention: GitHub may not autocomplete it or render it as a linked mention. The
 GitHub App webhooks at `/eve/v1/github`, checks the signature, derives auth from whoever triggered
 the event, and replies on the native surface. adam has no Vercel Connect equivalent, so the App
 id, private key, and webhook secret are always supplied the portable way. See
-[Channels](./overview) for the contract this builds on.
+[Channels](./overview.md) for the contract this builds on.
 
 ## Set up the GitHub App
 
 `agent/channels/github.rs` wraps `adam::channels::github::github_channel` in `adam::export!` (there
-is no `channel!` macro yet — see [Custom channels](./custom)). Add `adam-channel-github` as a
+is no `channel!` macro yet — see [Custom channels](./custom.md)). Add `adam-channel-github` as a
 direct dependency alongside `adam`.
 
 1. Create a GitHub App with a private key and webhook secret.
@@ -153,7 +153,7 @@ Start a session without an inbound comment invocation from a schedule or another
 `pull_request_number`. This sends turn input to the agent; it is not a direct GitHub comment.
 
 For application-managed retries and deduplication across providers, see
-[Durable cross-channel notifications](../patterns/durable-cross-channel-notifications).
+[Durable cross-channel notifications](../patterns/durable-cross-channel-notifications.md).
 
 ### Attachments
 
@@ -170,7 +170,7 @@ more paths to the skip list with `pull_request_context`'s excluded-files configu
 
 Before the first model call, the built-in handler checks the relevant ref into `/workspace` on a supported Docker source. It fetches through isolated private Git metadata with placeholder credentials; the real installation token stays in the proxy. Credentials are revoked before the provider fences workspace writers and materializes the tree.
 
-An existing checkout at the supplied immutable SHA needs no credential. Changed targets require an empty workspace or a previously channel-owned clean checkout. Unrelated untracked files are preserved; dirty or conflicting changes refuse checkout. Interrupted writes are repaired before the source resumes. Unknown restoration authority, unsupported isolation, or uncertain cleanup blocks model admission. See [GitHub credential boundaries](../guides/github) for image requirements and recovery limits.
+An existing checkout at the supplied immutable SHA needs no credential. Changed targets require an empty workspace or a previously channel-owned clean checkout. Unrelated untracked files are preserved; dirty or conflicting changes refuse checkout. Interrupted writes are repaired before the source resumes. Unknown restoration authority, unsupported isolation, or uncertain cleanup blocks model admission. See [GitHub credential boundaries](../guides/github.md) for image requirements and recovery limits.
 
 ### Arbitrary API calls
 
@@ -179,5 +179,5 @@ context. It carries installation-token auth.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

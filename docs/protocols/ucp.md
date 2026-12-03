@@ -10,7 +10,7 @@ capabilities, its payment handlers, and the public keys agents use to verify sig
 
 UCP is a plain HTTP/JSON standard with no adam-specific runtime support beyond "serve some JSON at
 a well-known path with the right headers" — the whole feature is an ordinary custom channel, the
-same mechanism [Custom channels](../channels/custom) documents generally. With adam, you support
+same mechanism [Custom channels](../channels/custom.md) documents generally. With adam, you support
 UCP in three steps:
 
 1. [Author the profile](#author-the-profile)
@@ -67,7 +67,7 @@ field.)
 ## Serve it from a channel
 
 Serve the profile from `/.well-known/ucp`. adam has no `channel!` macro yet (see
-[Reference: Rust API](../reference/rust-api)), so — like every custom channel today — this is the
+[Reference: Rust API](../reference/rust-api.md)), so — like every custom channel today — this is the
 generic `adam::export!` escape hatch wrapping `adam::channel::define_channel::define_channel`,
 exactly as `e2e/fixtures/hello/agent/channels/webhook.rs` does:
 
@@ -96,7 +96,7 @@ pub fn ucp_channel_export() -> adam::Export {
   `private`, `no-store`, and `no-cache`. See
   [Profile Requirements](https://ucp.dev/2026-04-08/specification/overview#hosting).
 - **CORS**: `ChannelCors::Enabled(true)` suits public discovery metadata. Pass
-  `ChannelCors::Options(..)` to narrow origins — see [Custom channels](../channels/custom#cors).
+  `ChannelCors::Options(..)` to narrow origins — see [Custom channels](../channels/custom.md#cors).
 - **HTTPS, no redirects**: the spec requires HTTPS and forbids 3xx responses on the profile
   endpoint.
 
@@ -169,5 +169,5 @@ payment-handler execution; and request signing and verification.
 
 ## Read next
 
-- [Channels overview](../channels/overview): the channel contract this builds on.
-- [Custom channels](../channels/custom): the route helpers, CORS, and metadata this page uses.
+- [Channels overview](../channels/overview.md): the channel contract this builds on.
+- [Custom channels](../channels/custom.md): the route helpers, CORS, and metadata this page uses.

@@ -8,7 +8,7 @@ tools and schemas, and adam exposes matching tools to the model through `connect
 
 Use MCP when the service already has an MCP server, when the server owns tool schemas
 dynamically, or when one connection should expose a family of related remote tools. Use an
-[OpenAPI connection](./openapi) instead when the service publishes an HTTP API contract and you
+[OpenAPI connection](./openapi.md) instead when the service publishes an HTTP API contract and you
 want adam to generate one tool per operation.
 
 ## Define an MCP connection
@@ -69,7 +69,7 @@ version or header rejections, network failures, and authorization failures propa
 ## Use interactive OAuth
 
 For OAuth-backed MCP servers, follow adam's self-hosted interactive-OAuth path
-(`adam-oauth`) described in [Interactive OAuth](./overview#interactive-oauth) — implement
+(`adam-oauth`) described in [Interactive OAuth](./overview.md#interactive-oauth) — implement
 `Authorization`/`InteractiveAuthorization` for the connection's `auth`. eve's shared `connect()`
 Vercel Connect helper has no adam equivalent.
 
@@ -78,8 +78,8 @@ Vercel Connect helper has no adam equivalent.
 MCP connections accept the shared connection `auth` and `headers` options. Use a `get_token`
 implementation for a bearer token, `headers` for another scheme, and `ConnectionAuthDefinition::
 Resolver`/`HeadersDefinition::Resolver` when credentials or routing depend on the caller. See
-[Static-token auth](./overview#static-token-auth), [Headers](./overview#headers), and
-[Per-caller auth and headers](./overview#per-caller-auth-and-headers) for the canonical examples
+[Static-token auth](./overview.md#static-token-auth), [Headers](./overview.md#headers), and
+[Per-caller auth and headers](./overview.md#per-caller-auth-and-headers) for the canonical examples
 and token-lifecycle behavior.
 
 ## Application-provided tool arguments
@@ -115,7 +115,7 @@ adam::export!(
 ```
 
 (Compiled version: `docs/snippets/src/connections/mcp.rs`, function
-`storefront_with_provided_argument` — see [Universal Commerce Protocol](../protocols/ucp) for the
+`storefront_with_provided_argument` — see [Universal Commerce Protocol](../protocols/ucp.md) for the
 profile side of this pattern.)
 
 Values may be JSON values or resolver callbacks (`ProvidedArgumentValue::Static`/`::Resolver`).
@@ -130,7 +130,7 @@ continue to receive only the model-authored input.
 ## No auth
 
 Omit `auth` and `headers` only for an intentionally public or loopback MCP server. See
-[No auth](./overview#no-auth) for the shared connection behavior and security boundary.
+[No auth](./overview.md#no-auth) for the shared connection behavior and security boundary.
 
 ## Tool filters
 
@@ -149,15 +149,15 @@ Prefer `Allow` for the smallest safe surface, especially when the server exposes
 ## Approval gates
 
 Use the shared `approval` option to gate every tool served by an MCP connection. The
-[connections overview](./overview#per-connection-approval) defines the `never()`, `once()`,
-`always()`, and `auto()` helpers; [Human-in-the-loop](../tools/human-in-the-loop#approvals) defines
+[connections overview](./overview.md#per-connection-approval) defines the `never()`, `once()`,
+`always()`, and `auto()` helpers; [Human-in-the-loop](../tools/human-in-the-loop.md#approvals) defines
 the pause-and-resume contract.
 
 ### Gate specific tools by name or input
 
 A remote MCP server usually mixes read tools with destructive or publishing ones, so a blanket
 `always()` would prompt on every harmless call. Pass a custom `ApprovalPolicy` instead — the same
-[`Approval`](../tools/human-in-the-loop#approvals) shape authored tools use — to gate only the
+[`Approval`](../tools/human-in-the-loop.md#approvals) shape authored tools use — to gate only the
 calls that matter. The policy receives an `ApprovalContext { session, tool_name, tool_input,
 approved_tools, call_id, abort }` and returns an `ApprovalStatus`, synchronously or as a future.
 
@@ -175,14 +175,14 @@ Two details are specific to connection tools:
 Return `ApprovalStatus::UserApproval` to pause for a person and `ApprovalStatus::NotApplicable` to
 run without a prompt; return `Approved`/`Denied` to decide automatically without involving anyone.
 
-[Human-in-the-loop](../tools/human-in-the-loop#approvals) covers the full set of statuses, how
+[Human-in-the-loop](../tools/human-in-the-loop.md#approvals) covers the full set of statuses, how
 `approved_tools` and session auth factor in, and how a gated call pauses and resumes durably.
 
 ## Control result size
 
 adam sends an MCP tool's returned content to the model as the tool result. MCP connections do not
 expose a per-result transform equivalent to an authored tool's
-[`to_model_output`](../tools/overview#shape-what-the-model-sees-with-to_model_output).
+[`to_model_output`](../tools/overview.md#shape-what-the-model-sees-with-to_model_output).
 
 When a remote tool returns more data than the model needs, narrow the result at the MCP server.
 Prefer a purpose-built search or summary tool, or return a stable handle that another call can use
@@ -202,10 +202,10 @@ operation through [tool filters](#tool-filters) so the model does not see duplic
 
 ## What to read next
 
-- [Connections](./overview): shared auth, headers, approval, and per-caller patterns.
-- [OpenAPI connections](./openapi): generate tools from OpenAPI operations.
-- [Authentication](../guides/auth-and-route-protection): establish the caller identity required by user-scoped auth.
-- [Security model](../concepts/security-model): how connection credentials stay out of the model's reach.
+- [Connections](./overview.md): shared auth, headers, approval, and per-caller patterns.
+- [OpenAPI connections](./openapi.md): generate tools from OpenAPI operations.
+- [Authentication](../guides/auth-and-route-protection.md): establish the caller identity required by user-scoped auth.
+- [Security model](../concepts/security-model.md): how connection credentials stay out of the model's reach.
 
 ## Forward the caller to a trusting receiver
 

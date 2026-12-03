@@ -3,8 +3,8 @@
 //!
 //! One deliberate simplification: eve's `renameWithTransientBusyRetry` retries a rename that
 //! transiently fails with Windows' `EBUSY`/`EPERM`/`EACCES` (another process briefly holding the
-//! file open, e.g. an antivirus scanner or an editor). adam ships no Windows target (see
-//! `release.yml`'s macOS/Linux matrix), so this port calls [`Fs::rename`] directly with no retry;
+//! file open, e.g. an antivirus scanner or an editor). adam ships no Windows target, so this port
+//! calls [`Fs::rename`] directly with no retry;
 //! no case in `output-publication.integration.test.ts` exercises the Windows-only retry path, so
 //! this does not affect test parity.
 //!

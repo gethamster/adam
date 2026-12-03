@@ -13,7 +13,7 @@ signing secret resolve lazily (per outbound call and per inbound request), so
 `agent/channels/linq.rs` can export it directly with `.into_export()`.
 
 adam also has no trusted-forwarder verifier equivalent to eve's `vercelOidc()` (see
-[Auth & route protection](../guides/auth-and-route-protection)): when `linq_channel` is configured
+[Auth & route protection](../guides/auth-and-route-protection.md)): when `linq_channel` is configured
 without a `signing_secret` or an explicit `webhook_verifier`, it logs a loud warning and falls back
 to trusting every request. Pass one of the two explicitly for production use.
 
@@ -60,7 +60,7 @@ After deploying the agent:
 A new accepted message steers the active turn by default. Before answer output or local tool
 execution begins, steering can interrupt pending model generation. Executing tools finish first;
 after answer output starts, steering waits for the next committed workflow boundary. See
-[Overlapping messages](./overview#overlapping-messages). Set `turn_policy: Some(TurnPolicy::Queue)`
+[Overlapping messages](./overview.md#overlapping-messages). Set `turn_policy: Some(TurnPolicy::Queue)`
 when every response should finish before Linq starts the next message.
 
 ## Custom dispatch
@@ -109,5 +109,5 @@ over `signing_secret`.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

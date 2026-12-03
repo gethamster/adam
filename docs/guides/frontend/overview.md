@@ -58,11 +58,11 @@ only composition.
 
 For the browser-facing half of what eve's `useEveAgent()` gives a React/Vue/Svelte component —
 sending messages, reading the streamed message tree, answering HITL prompts — use
-[the Client SDK](../client/overview) (`adam-client`) from your own Rust server code today. There is
+[the Client SDK](../client/overview.md) (`adam-client`) from your own Rust server code today. There is
 no adam-side JS/WASM client, so a genuinely browser-native chat UI currently means either:
 
 - driving `/eve/v1/*` directly from your frontend's own HTTP/fetch code (the wire protocol is
-  documented in full at [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming)),
+  documented in full at [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md)),
   or
 - keeping the UI logic server-side (a Rust web app using `adam-client` to talk to the mounted
   agent, rendering HTML/state to the browser conventionally).
@@ -77,6 +77,6 @@ an unresolved request when the store returns to `Ready`. A refused approval rema
 
 ## What to read next
 
-- [Client SDK](../client/overview): the full `adam-client` API this page's "drive" half builds on.
-- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming): the wire protocol if you drive `/eve/v1/*` directly.
-- [The eve channel](../../channels/eve#cors): CORS configuration for a browser-originated client.
+- [Client SDK](../client/overview.md): the full `adam-client` API this page's "drive" half builds on.
+- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md): the wire protocol if you drive `/eve/v1/*` directly.
+- [The eve channel](../../channels/eve.md#cors): CORS configuration for a browser-originated client.

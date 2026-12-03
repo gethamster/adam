@@ -287,6 +287,6 @@ provider:
 
 ## What to read next
 
-- [Memory overview](./overview): slots, scope, namespace, and visibility.
-- [File memory](./file): the built-in provider as a reference implementation.
-- [Multi-tenant memory](../patterns/multi-tenant-memory): scope any provider by authenticated tenant and caller.
+- [Memory overview](./overview.md): slots, scope, namespace, and visibility.
+- [File memory](./file.md): the built-in provider as a reference implementation.
+- [Multi-tenant memory](../patterns/multi-tenant-memory.md): scope any provider by authenticated tenant and caller.

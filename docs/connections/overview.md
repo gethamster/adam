@@ -7,7 +7,7 @@ A connection wires an agent into an external server you don't author, either an 
 (Linear, GitHub, a warehouse) or any HTTP API with an OpenAPI document. adam handles the parts
 you'd otherwise hand-roll, discovering the remote tools, surfacing them to the model, and
 brokering auth. To instead let adam communicate with users through an external service, use a
-[channel](../channels/overview).
+[channel](../channels/overview.md).
 
 Connections live under `agent/connections/`. A static connection's runtime name comes from the
 filename, so `agent/connections/linear.rs` registers as `"linear"`. A dynamic connection resolver
@@ -21,7 +21,7 @@ never sees a connection's URL or credentials. It discovers tools through the bui
 Use an MCP connection when the external service already exposes an MCP server. The server
 publishes its tools and schemas, and adam makes the matched tools callable by the model.
 
-Read [MCP connections](./mcp) for `define_mcp_client_connection`, transport requirements, and MCP
+Read [MCP connections](./mcp.md) for `define_mcp_client_connection`, transport requirements, and MCP
 tool filters.
 
 ## OpenAPI connections
@@ -29,7 +29,7 @@ tool filters.
 Use an OpenAPI connection when the service exposes an OpenAPI 3.x document. adam turns operations
 in the document into connection tools, one per operation.
 
-Read [OpenAPI connections](./openapi) for `define_openapi_connection`, `base_url`, and operation
+Read [OpenAPI connections](./openapi.md) for `define_openapi_connection`, `base_url`, and operation
 filters.
 
 ## Dynamic connections
@@ -67,13 +67,13 @@ adam::dynamic!(connections |ctx| async move {
 
 (Illustrative — `adam::DynamicConnectionResult`'s exact variants and the session-context accessor
 names are in `adam_definitions`/`adam-context`; the `dynamic!` macro shape itself is verified, see
-[Reference: Rust API](../reference/rust-api).)
+[Reference: Rust API](../reference/rust-api.md).)
 
 For a single returned definition, the filename supplies the connection name. For a map, each bare
 map key becomes a connection name. Every entry must use `define_mcp_client_connection` or
 `define_openapi_connection`. Authenticated entries must also set `instance_key` to a stable,
 non-secret account or tenant identifier. See
-[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-connections) for evaluation, scoped memo,
+[Dynamic capabilities](../guides/dynamic-capabilities.md#dynamic-connections) for evaluation, scoped memo,
 naming, conflicts, and durable recovery behavior.
 
 ## Static-token auth
@@ -206,7 +206,7 @@ approval: Some(adam::approval::once()),
 `never()` lets every call through, `once()` asks for approval the first time in a session,
 `always()` asks every time, and `auto()` uses an evaluation model to allow routine calls and ask
 about dangerous or unclear effects. The pause and resume is the same human-in-the-loop flow
-covered in [Tools](../tools/overview).
+covered in [Tools](../tools/overview.md).
 
 For connection tools that can create, modify, delete, transmit, purchase, message, or access
 sensitive data, use approval, allow-lists, or other safeguards appropriate to the action.
@@ -336,7 +336,7 @@ that approval.
 
 ## What to read next
 
-- [MCP connections](./mcp): connect to remote MCP servers.
-- [OpenAPI connections](./openapi): generate tools from OpenAPI operations.
-- [Tools](../tools/overview): authored tools live alongside connection-provided tools; the same approval helpers apply.
-- [Security model](../concepts/security-model): how connection credentials stay out of the model's reach.
+- [MCP connections](./mcp.md): connect to remote MCP servers.
+- [OpenAPI connections](./openapi.md): generate tools from OpenAPI operations.
+- [Tools](../tools/overview.md): authored tools live alongside connection-provided tools; the same approval helpers apply.
+- [Security model](../concepts/security-model.md): how connection credentials stay out of the model's reach.

@@ -7,14 +7,14 @@ When adam doesn't ship a channel for your surface, you build one. Custom channel
 WebSocket endpoints, parse incoming requests, start or resume sessions, observe runtime events,
 and own delivery back to your platform.
 
-adam has no `channel!` macro yet (see [Reference: Rust API](../reference/rust-api)); every example
+adam has no `channel!` macro yet (see [Reference: Rust API](../reference/rust-api.md)); every example
 below is exported with the generic `adam::export!` escape hatch wrapping
 `adam::channel::define_channel::define_channel(...)`, exactly like
 `e2e/fixtures/hello/agent/channels/webhook.rs`.
 
 ## File location and identity
 
-Custom channels live in `agent/channels/` at the root agent or in an [extension](../extensions)
+Custom channels live in `agent/channels/` at the root agent or in an [extension](../extensions.md)
 mounted there. Local subagents do not declare channels today.
 
 The channel file stem becomes the channel id, so `agent/channels/internal-webhook.rs` is addressed
@@ -311,7 +311,7 @@ thread in Slack.
 
 To post a provider notification without starting an agent turn, call the destination provider's
 API instead. If that notification must survive process failures, use an application-owned outbox;
-see [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications).
+see [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications.md).
 
 Semantics:
 
@@ -358,7 +358,7 @@ adam::export!(
 
 The projection is re-evaluated whenever adapter state changes after channel event handlers run.
 Dynamic tool resolvers read it through the resolver context's channel metadata. See
-[Dynamic capabilities](../guides/dynamic-capabilities) for the full consumption pattern.
+[Dynamic capabilities](../guides/dynamic-capabilities.md) for the full consumption pattern.
 
 ### Conversation audience
 
@@ -462,13 +462,12 @@ supported image/PDF signatures against the media type. A refusal becomes a model
 and other attachments continue. Omitting the policy preserves the channel's existing behavior.
 
 The framework handles staging bytes to the sandbox and hydrating files
-for the model call. See [Inbound attachments](../sandbox#inbound-attachments) for the shared
-storage, size, and provider-input behavior.
+for the model call.
 
 ## What to read next
 
-- [Channels overview](./overview)
-- [Dynamic capabilities](../guides/dynamic-capabilities)
-- [Auth & route protection](../guides/auth-and-route-protection)
-- [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications): deliver a provider message without starting an agent turn
-- [Universal Commerce Protocol (UCP)](../protocols/ucp): serve a UCP profile from a custom channel
+- [Channels overview](./overview.md)
+- [Dynamic capabilities](../guides/dynamic-capabilities.md)
+- [Auth & route protection](../guides/auth-and-route-protection.md)
+- [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications.md): deliver a provider message without starting an agent turn
+- [Universal Commerce Protocol (UCP)](../protocols/ucp.md): serve a UCP profile from a custom channel

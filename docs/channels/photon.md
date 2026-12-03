@@ -8,12 +8,12 @@ Photon project. It is a thin wrapper around the generic chat-adapter channel bri
 (`adam::channels::chat_sdk::chat_channel`), configured with the `adam_chat_adapter_imessage` adapter —
 see `adam-channel-photon`'s module doc for the eve-file-to-adam-module mapping.
 
-Unlike [Linq](./linq), `photon_imessage_channel` is a plain synchronous
+Unlike [Linq](./linq.md), `photon_imessage_channel` is a plain synchronous
 `fn(PhotonIMessageChannelConfig) -> Channel`, so it drops straight into `adam::export!` with no
 blocking shim needed.
 
 adam has no trusted-forwarder verifier equivalent to eve's `vercelOidc()` (see
-[Auth & route protection](../guides/auth-and-route-protection)): when the channel is configured
+[Auth & route protection](../guides/auth-and-route-protection.md)): when the channel is configured
 without a `webhook_secret` or an explicit `webhook_verifier`, it logs a loud warning and falls
 back to trusting every request. Pass one of the two explicitly for production use.
 
@@ -77,7 +77,7 @@ the channel reads on every inbound request, so a rotated secret applies without 
 A new accepted message steers the active turn by default. Steering can interrupt pending model
 generation before answer output or local tool execution begins. Executing tools finish first;
 after answer output starts, steering waits for the next committed workflow boundary. See
-[Overlapping messages](./overview#overlapping-messages). Set `turn_policy: Some(TurnPolicy::Queue)`
+[Overlapping messages](./overview.md#overlapping-messages). Set `turn_policy: Some(TurnPolicy::Queue)`
 when every response should finish before Photon starts the next message.
 
 ## Custom dispatch
@@ -125,5 +125,5 @@ over `webhook_secret`.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

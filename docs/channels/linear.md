@@ -8,14 +8,14 @@ delegate work to the agent from Linear, adam receives `AgentSessionEvent` webhoo
 `/eve/v1/linear`, and the channel replies with native Agent Activities, including `thought`,
 `action`, `elicitation`, `response`, and `error`. adam has no Vercel Connect equivalent, so the
 access token and webhook secret are always supplied the portable way. See
-[Channels](./overview) for the contract this builds on.
+[Channels](./overview.md) for the contract this builds on.
 
 ## Set up the Linear app
 
 `agent/channels/linear.rs` wraps `adam::channels::linear::linear_channel::linear_channel` in
-`adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom)). Add
+`adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom.md)). Add
 `adam-channel-linear` as a direct dependency alongside `adam`. To let the agent search and update
-Linear through MCP, install the separate [Linear connection](../connections/linear).
+Linear through MCP, install the separate Linear connection with `adam add connection/linear`.
 
 1. Create the Linear OAuth app and enable Agent Session events.
 2. Configure the OAuth authorize URL with `actor=app` and grant the app scopes that let it appear
@@ -164,6 +164,6 @@ continuation token.
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [MCP connections](../connections/mcp): use the Linear MCP connection when the agent needs to
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [MCP connections](../connections/mcp.md): use the Linear MCP connection when the agent needs to
   inspect or edit Linear data from another channel

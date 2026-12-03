@@ -7,7 +7,7 @@ The MCP channel lets clients such as Claude Code delegate durable work to an ada
 four tools by default: `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`.
 It can also publish eligible compiled authored tools as individual MCP capabilities.
 
-Use an [MCP connection](../connections/mcp) instead when your adam agent needs to call someone
+Use an [MCP connection](../connections/mcp.md) instead when your adam agent needs to call someone
 else's MCP server.
 
 ## Configure the channel
@@ -164,7 +164,7 @@ that lacks the necessary scopes, the auth strategy returns a forbidden result wi
 the protected-resource metadata URL.
 
 For the complete strategy and auth-walk model, see
-[Authentication](../guides/auth-and-route-protection).
+[Authentication](../guides/auth-and-route-protection.md).
 
 ### Public access
 
@@ -367,7 +367,7 @@ an anonymous router, or a rejected assertion receives `403`; malformed, padded, 
 oversized headers receive `400` after the trust-presence and router checks. A throwing trust
 predicate returns a sanitized `500`. A rejected assertion never falls back to router authority.
 
-An outbound [MCP connection](../connections/mcp) must explicitly enable principal forwarding.
+An outbound [MCP connection](../connections/mcp.md) must explicitly enable principal forwarding.
 Transport authentication still identifies the router; forwarding does not send its credentials
 or native approval capabilities as part of the user assertion.
 
@@ -383,6 +383,6 @@ expires. Responses include `expiresAt` when the workflow backend reports a reten
 
 ## What to read next
 
-- [Authentication](../guides/auth-and-route-protection): configure inbound route authentication
-- [MCP connections](../connections/mcp): let an adam agent call another MCP server
-- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming): understand the durable sessions behind invocations
+- [Authentication](../guides/auth-and-route-protection.md): configure inbound route authentication
+- [MCP connections](../connections/mcp.md): let an adam agent call another MCP server
+- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming.md): understand the durable sessions behind invocations

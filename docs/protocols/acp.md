@@ -10,7 +10,7 @@ same public `adam-client` session API a Rust program or the eve wire protocol wo
 > **Not yet wired into `adam-cli`.** eve exposes this as `eve acp [url]`. As of this workspace
 > snapshot, `adam-cli` has no `acp` subcommand — check `crates/adam-cli/src/main.rs` yourself, this
 > may have changed. Today, an ACP client launches `adam_acp::run_acp`/`run_acp_on_streams`
-> directly (see [`crates/adam-acp/src/server.rs`](../reference/rust-api) for the entry points), or
+> directly (see [`crates/adam-acp/src/server.rs`](../reference/rust-api.md) for the entry points), or
 > a small wrapper binary that calls them. The rest of this page describes the protocol surface
 > `adam-acp` implements; the invocation command itself is provisional until the CLI subcommand
 > lands.
@@ -21,7 +21,7 @@ Without a URL, an ACP-launched process is expected to supervise a local adam ser
 it. With a URL, it bridges ACP to an existing, already-running adam server's `/eve/v1/*` HTTP API —
 remote access uses that server's existing HTTP authentication, exactly as adam's wire protocol
 does everywhere else (there is no separate ACP-specific auth layer; see
-[`adam-acp`'s crate docs](../reference/rust-api) — `ACP mode does not give the agent access to the
+[`adam-acp`'s crate docs](../reference/rust-api.md) — `ACP mode does not give the agent access to the
 editor's host filesystem or terminal`, mirrored from eve's same design).
 
 ## Supported behavior
@@ -89,5 +89,5 @@ stderr so they never corrupt the protocol stream.
 
 ## Read next
 
-- [Reference: Rust API](../reference/rust-api): where `adam_acp::run_acp` and the ACP types live.
-- [Client guide](../guides/client/overview): the `adam-client` session API the adapter bridges to.
+- [Reference: Rust API](../reference/rust-api.md): where `adam_acp::run_acp` and the ACP types live.
+- [Client guide](../guides/client/overview.md): the `adam-client` session API the adapter bridges to.

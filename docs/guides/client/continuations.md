@@ -83,7 +83,7 @@ assert_ne!(fresh.session.session_id(), session.session_id());
 
 `stream()` starts from the handle's saved cursor and advances it as events are read. Use `send()`
 for new input; use `stream()` for explicit cursors, tail-relative reads, and bounded catch-up (see
-[Streaming](./streaming)):
+[Streaming](./streaming.md)):
 
 `stream()` is the raw event stream — like eve's `openStream()`, it never stops itself on a
 turn/session boundary event. A caller that wants to stop there (rather than reconnect past it)
@@ -107,6 +107,6 @@ assert_eq!(session.state().stream_index, 11);
 
 ## What to read next
 
-- [Overview](./overview): creating a `Client` and its `sessions` entry point.
-- [Streaming](./streaming): cursor semantics for tail-relative and bounded reads.
-- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming#reconnect-and-rewind): the server-side reconnect contract.
+- [Overview](./overview.md): creating a `Client` and its `sessions` entry point.
+- [Streaming](./streaming.md): cursor semantics for tail-relative and bounded reads.
+- [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md#reconnect-and-rewind): the server-side reconnect contract.

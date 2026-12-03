@@ -6,12 +6,12 @@ description: "Reach your agent from Telegram bot webhooks, with inline-keyboard 
 The Telegram channel puts your agent behind a Telegram bot. It takes Bot API webhooks, checks the
 `X-Telegram-Bot-Api-Secret-Token` header before trusting anything, and routes the messages it
 cares about (private chats plus group messages that address the bot) to a reply over
-`sendMessage`. See [Channels](./overview) for the contract this builds on.
+`sendMessage`. See [Channels](./overview.md) for the contract this builds on.
 
 ## Add the channel
 
 `agent/channels/telegram.rs` wraps `adam::channels::telegram::telegram_channel` in `adam::export!`
-(there is no `channel!` macro yet — see [Custom channels](./custom)). Add `adam-channel-telegram`
+(there is no `channel!` macro yet — see [Custom channels](./custom.md)). Add `adam-channel-telegram`
 as a direct dependency alongside `adam`.
 
 ```rust
@@ -150,5 +150,5 @@ pub fn telegram_channel_with_upload_policy() -> Channel {
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

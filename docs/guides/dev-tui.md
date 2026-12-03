@@ -22,12 +22,6 @@ questions stream into the transcript as they happen. Typing while a turn runs st
 the message; Esc or `/cancel` cancels the turn cooperatively. When a source change rebuilds the
 agent, the URL stays the same, so the session carries on against the new build.
 
-> **Known gaps.** Subagent child-session sections, connection-authorization panels, and
-> server-initiated turns while the prompt is idle (for example background-task completions) are
-> not yet streamed into the UI; use [`adam traces`](../reference/cli#adam-traces) or the
-> [eve channel](../channels/eve) stream routes to inspect those. `/traces` inside the UI lists the
-> local `.adam/traces` store and summarizes a trace, but does not open the full-screen viewer.
-
 ## Commands
 
 | Command | Description |
@@ -222,10 +216,10 @@ By default, the UI shows `stderr` logs. Use `/loglevel <all|stderr|sandbox|none>
 display; bare `/loglevel` reports the current setting. `Ctrl+L` cycles the same modes.
 
 Every `adam dev` process writes diagnostic logs to `.adam/logs/`, regardless of the display mode.
-Read them with [`adam logs`](../reference/cli#adam-logs).
+Read them with [`adam logs`](../reference/cli.md#adam-logs).
 
 Use `/traces` to inspect traces recorded during local development under `.adam/traces/`. See
-[OpenTelemetry](./instrumentation/otel) for trace capture and retention settings.
+[OpenTelemetry](./instrumentation/otel.md) for trace capture and retention settings.
 
 ## Display options
 
@@ -239,7 +233,7 @@ adam dev --tools full --reasoning collapsed --logs all
 Use `--host` and `--port` to bind the local server, or `--no-ui` to run without the terminal UI.
 Set `ADAM_TUI_RENDER_MARKDOWN=0` (or eve's `EVE_TUI_RENDER_MARKDOWN=0`) to show assistant and
 subagent responses without Markdown parsing or styling; `1` (the default) enables Markdown
-rendering. See the [`adam dev` CLI reference](../reference/cli#adam-dev) for the complete option
+rendering. See the [`adam dev` CLI reference](../reference/cli.md#adam-dev) for the complete option
 list, accepted values, and defaults.
 
 ## Connect to a deployment
@@ -264,6 +258,6 @@ Trusted Sources rule) have no adam counterpart, since adam deploys to self-hoste
 
 ## What to read next
 
-- [Instrumentation](./instrumentation/instrumentation): traces, OpenTelemetry, and diagnostics.
-- [CLI](../reference/cli): commands and flags.
-- [Agent Client Protocol (ACP)](../protocols/acp): drive the same agent from ACP clients such as Zed instead of the TUI.
+- [Instrumentation](./instrumentation/instrumentation.md): traces, OpenTelemetry, and diagnostics.
+- [CLI](../reference/cli.md): commands and flags.
+- [Agent Client Protocol (ACP)](../protocols/acp.md): drive the same agent from ACP clients such as Zed instead of the TUI.

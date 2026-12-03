@@ -5,10 +5,10 @@ description: "adam-client: a typed Rust client for scripts, server-to-server cal
 
 `adam-client` (ported from eve's `client/client.ts`/`sessions.ts`, the `eve/client` entrypoint)
 wraps the `/eve/v1/*` HTTP surface described in
-[Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming) in a typed Rust client, so
+[Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming.md) in a typed Rust client, so
 you don't hand-roll the POST-and-NDJSON-stream loop. Use it for scripts, server-to-server calls,
 evals, tests, and custom UIs — adam has no browser-side hook yet (see
-[Frontend](../frontend/overview)), so this is the primary way to drive an agent from your own
+[Frontend](../frontend/overview.md)), so this is the primary way to drive an agent from your own
 code today.
 
 ## Create a client
@@ -122,7 +122,7 @@ let (alice, bob) = tokio::join!(
 
 ## What to read next
 
-- [Messages](./messages): sending turns, attachments, and answering pending input.
-- [Streaming](./streaming): cancel/compact/clear, live events vs. aggregation, reconnects.
-- [Continuations](./continuations): the `ClientSession` cursor and resuming a saved session.
-- [Output schema](./output-schema): typed structured results with `result::<T>()`.
+- [Messages](./messages.md): sending turns, attachments, and answering pending input.
+- [Streaming](./streaming.md): cancel/compact/clear, live events vs. aggregation, reconnects.
+- [Continuations](./continuations.md): the `ClientSession` cursor and resuming a saved session.
+- [Output schema](./output-schema.md): typed structured results with `result::<T>()`.

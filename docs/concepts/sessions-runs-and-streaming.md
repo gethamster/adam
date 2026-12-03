@@ -3,7 +3,7 @@ title: "Sessions, Runs & Streaming"
 description: "The ID-addressed session contract: messages, controls, the NDJSON event stream, and reconnecting."
 ---
 
-Every adam app speaks the same stable HTTP API to a [durable session](./execution-model-and-durability).
+Every adam app speaks the same stable HTTP API to a [durable session](./execution-model-and-durability.md).
 This page is the contract you hold: the handles you get back, the events you stream, and how to
 reconnect. Wire names stay `eve` throughout (routes `/eve/v1/*`, headers `x-eve-*`) by design, so
 eve clients, fixtures, and goldens work against adam unchanged — see the project plan.
@@ -23,7 +23,7 @@ addressed streams.
 Authored channels also have channel-local continuation tokens. A token addresses whichever session
 currently owns a platform conversation, such as a Slack thread. That identity stays behind the
 channel boundary and is never accepted or returned by the eve HTTP session API. See
-[Custom channels](../channels/custom#channel-operations-and-session-handles).
+[Custom channels](../channels/custom.md#channel-operations-and-session-handles).
 
 Sessions complete after 30 idle days by default; configure `limits.session_timeout_ms` in
 `agent.rs`, or set it to `false` to disable expiration. Settled turns restart the idle window;
@@ -31,9 +31,9 @@ process restarts recover that activity and its stored idle deadline through dura
 Active turns and
 pending human input can finish before expiration. At expiration, adam emits `session.completed`
 and releases the session's continuation addresses so the next qualifying channel message starts
-fresh. Stored session data is not deleted. See [Agents](../agent-config#runtime-limits).
+fresh. Stored session data is not deleted. See [Agents](../agent-config.md#runtime-limits).
 
-Drive these routes with [the Client SDK](../guides/client/overview) (`adam-client`), the Leptos
+Drive these routes with [the Client SDK](../guides/client/overview.md) (`adam-client`), the Leptos
 `adam_web::use_agent::use_agent` binding, or direct HTTP calls. The store and Leptos helpers expose
 `clear()`, `compact()`, and `end()` while a session is being created: they wait for that creation
 attempt and target its accepted ID. A failed or abandoned attempt cannot redirect the control to
@@ -41,7 +41,7 @@ a later session. `cancel()` keeps the submitted turn's exact cancellation guard.
 
 Store/helper `reset()` clears local state and transport. Their `end()` terminally retires the
 remote session through the existing fixed-session reset operation and retains its terminal
-stream output. See [Rust frontend client](../guides/frontend/rust-client).
+stream output. See [Rust frontend client](../guides/frontend/rust-client.md).
 
 ## Start a session
 
@@ -92,7 +92,7 @@ The stream is newline-delimited JSON (NDJSON), one event per line:
 | `actions.requested` | The model requested one or more actions, including tool calls; calls stream before execution. |
 | `action.partial` | A locally executed tool generator yielded a preliminary output snapshot. |
 | `action.result` | A tool call returned. |
-| `input.requested` | The run paused for human input ([HITL](../tools/human-in-the-loop) approval or `ask_question`); carries `requests`. |
+| `input.requested` | The run paused for human input ([HITL](../tools/human-in-the-loop.md) approval or `ask_question`); carries `requests`. |
 | `input.resolved` | The server accepted terminal human-input outcomes; carries `resolutions` with responses when provided. |
 | `subagent.called` | A subagent was delegated; carries `childSessionId` to attach to. |
 | `subagent.completed` | The parent recorded a successful subagent invocation result; carries the actual output. |
@@ -360,7 +360,7 @@ Three more things to know:
   its own stream, the parent's copy is a separate event with its own id. Correlate the two streams
   through `subagent.called.data.childSessionId`.
 
-Authored [hooks](../guides/hooks) receive the same envelope, but observe each event as it is
+Authored [hooks](../guides/hooks.md) receive the same envelope, but observe each event as it is
 emitted rather than as it is read — so a hook sees a retry as new events, and `meta.id` is a key
 for a stored row rather than a retry guard. Two things a hook does not have to defend against: a
 turn that parks for human input resumes without re-emitting anything it already sent, and a
@@ -417,7 +417,7 @@ durable order and carries later answers forward until each batch can resume.
 
 Multiple steering messages retain their durable arrival order and may be folded into one input at
 the next boundary. A message accepted after turn settlement starts the next turn. See
-[message delivery and steering](./execution-model-and-durability#message-delivery-and-steering).
+[message delivery and steering](./execution-model-and-durability.md#message-delivery-and-steering).
 
 ## Cancel the in-flight turn
 
@@ -448,14 +448,14 @@ with the cancelled step. Each cancelled child reports its own boundary on its ch
 stream. A live but already-parked session returns `"accepted"`; plain cancellation is a no-op
 there, while `tasks: true` still cancels indexed tasks. `"no_active_turn"` means the session or
 channel address is unknown or terminal. Both statuses are success, so clients can fire and forget.
-See the [eve channel](../channels/eve) for the full route contract.
+See the [eve channel](../channels/eve.md) for the full route contract.
 
 The HTTP route returns `202` for `"accepted"` and `200` for `"no_active_turn"`. Only the accepted
 result includes `sessionId`.
 
 Custom channel routes request the same cancellation through `from(address).cancel()` or
 `attach_session(session_id).cancel()`. See
-[custom channels](../channels/custom#channel-operations-and-session-handles).
+[custom channels](../channels/custom.md#channel-operations-and-session-handles).
 
 ## Compact, clear, and reset
 
@@ -471,7 +471,7 @@ curl -X POST http://127.0.0.1:3000/eve/v1/session/<sessionId>/reset \
 
 Compaction summarizes context without adding a user message. User-role instructions are ordinary
 history and may be represented by the summary; system-role instructions remain outside it.
-Attributed [memory](../memory/overview) records are excluded from the summary, canonicalized, and
+Attributed [memory](../memory/overview.md) records are excluded from the summary, canonicalized, and
 recalled again after the checkpoint. If a turn is active, adam queues the request until that turn
 settles. A successful compaction emits `compaction.requested` and `compaction.completed`, followed
 by `session.waiting`; if summarization fails before a checkpoint, the session returns to waiting
@@ -553,7 +553,7 @@ schema stays in effect across continuations of that turn, including a later dura
 For scripts, server-to-server calls, tests, evals, and custom UIs, `adam-client` wraps these
 routes in a typed client so you don't hand-roll the POST and NDJSON stream loop.
 
-Start with the [Client SDK](../guides/client/overview) guide. It covers basic usage, sending
+Start with the [Client SDK](../guides/client/overview.md) guide. It covers basic usage, sending
 messages, session state, streaming, and per-turn `outputSchema` results.
 
 ## Inspect the agent over HTTP
@@ -570,7 +570,7 @@ array whose entries expose `content` and `role`.
 The info route belongs to the selected `channels/eve.rs` source and uses its resolved auth policy.
 Without an authored replacement, adam selects the default channel source with local development
 access and the production placeholder (`[local_dev(), dev_server_auth(), placeholder_auth()]` —
-see [the eve channel](../channels/eve#authentication); adam has no Vercel OIDC entry, since it has
+see [the eve channel](../channels/eve.md#authentication); adam has no Vercel OIDC entry, since it has
 no Vercel dependency). Replacing or disabling that source replaces or removes the info route too;
 no native fallback serves it.
 
@@ -580,7 +580,7 @@ curl http://127.0.0.1:3000/eve/v1/info
 
 With the default auth chain, a dev-server flag takes precedence for a process started with
 `serve --dev`, and everything else is rejected until you configure real production auth. See
-[Auth & route protection](../guides/auth-and-route-protection).
+[Auth & route protection](../guides/auth-and-route-protection.md).
 
 ## Dispatch order
 
@@ -589,8 +589,8 @@ Every stream event runs four steps, in this order:
 1. **Channel handler**: the channel's event handler runs and can mutate adapter state.
 2. **Metadata projection**: the framework re-evaluates the channel's `metadata` projection and
    stores the result.
-3. **Hooks**: authored [hooks](../guides/hooks) subscribed to the event fire.
-4. **Dynamic resolvers**: [dynamic](../guides/dynamic-capabilities) tool, skill, and instruction
+3. **Hooks**: authored [hooks](../guides/hooks.md) subscribed to the event fire.
+4. **Dynamic resolvers**: [dynamic](../guides/dynamic-capabilities.md) tool, skill, and instruction
    resolvers fire, with the freshly projected channel metadata from step 2 already available.
 
 The order is structural, not incidental. By the time a resolver or hook reads channel metadata,
@@ -598,7 +598,7 @@ the channel has already updated its state and the projection is current.
 
 ## What to read next
 
-- [Execution model & durability](./execution-model-and-durability): what makes a session durable and how parked work resumes.
-- [Channels](../channels/overview): how platform addresses map to durable sessions.
-- [Client SDK](../guides/client/overview): call these routes from Rust.
-- [Frontend](../guides/frontend/overview): embedding adam in a host application (no browser hook yet).
+- [Execution model & durability](./execution-model-and-durability.md): what makes a session durable and how parked work resumes.
+- [Channels](../channels/overview.md): how platform addresses map to durable sessions.
+- [Client SDK](../guides/client/overview.md): call these routes from Rust.
+- [Frontend](../guides/frontend/overview.md): embedding adam in a host application (no browser hook yet).

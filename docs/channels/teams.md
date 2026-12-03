@@ -7,13 +7,13 @@ The Teams channel runs your agent inside Microsoft Teams as a bot. It takes Bot 
 POSTs, checks the Bot Connector bearer JWT on each one, and routes message activities to your
 agent. Human-in-the-loop (HITL) prompts come back as Adaptive Cards, and replies go out over the
 Bot Framework Connector REST API. adam has no Vercel Connect equivalent, so the bot registration
-and credentials are always supplied the portable way. See [Channels](./overview) for the contract
+and credentials are always supplied the portable way. See [Channels](./overview.md) for the contract
 this builds on.
 
 ## Add the channel
 
 `agent/channels/teams.rs` wraps `adam::channels::teams::teams_channel::teams_channel` in
-`adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom)). Add
+`adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom.md)). Add
 `adam-channel-teams` as a direct dependency alongside `adam`.
 
 ```rust
@@ -155,5 +155,5 @@ with your bot credentials. Downloads from other allowlisted hosts remain unauthe
 
 ## What to read next
 
-- [Channels overview](./overview): the channel contract and every built-in channel
-- [Auth & route protection](../guides/auth-and-route-protection): authenticating inbound traffic
+- [Channels overview](./overview.md): the channel contract and every built-in channel
+- [Auth & route protection](../guides/auth-and-route-protection.md): authenticating inbound traffic

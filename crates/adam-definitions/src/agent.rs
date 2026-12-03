@@ -375,7 +375,7 @@ pub struct WorkflowConfig {
     pub model_calls_per_step: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<WorkflowRetention>,
-    /// Durable backend selector (`sqlite`, `postgres`, or a custom name).
+    /// eve's workflow world package name. Kept for compatibility; no store is chosen from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world: Option<String>,
 }

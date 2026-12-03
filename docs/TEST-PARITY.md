@@ -1,6 +1,6 @@
 # Test parity: eve unit/integration tests vs adam
 
-> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository and are not published.
+> Records marked "upstream ledger" are the maintainers' source-review evidence. They are kept outside this repository.
 
 Every `*.test.ts` in the eve checkout (`packages/eve/src`, `packages/eve/test`, `packages/eve-buzz-acp-adapter/src`,
 `packages/eve-catalog/src`; 1056 files, 9523 non-skipped `it`/`test` cases) mapped to the adam test that ports it.

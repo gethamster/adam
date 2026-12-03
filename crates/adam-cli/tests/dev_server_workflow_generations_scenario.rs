@@ -172,7 +172,7 @@ async fn makes_a_newly_added_tool_available_to_the_next_turn_in_a_continued_sess
 
     // Shares this checkout's own `target/` so the standalone scaffolded project's build reuses
     // already-compiled dependency artifacts instead of recompiling the whole adam crate graph
-    // from scratch (see HANDOFF.md's "Build economy").
+    // from scratch.
     // SAFETY: nothing else on this process's runtime reads or writes the environment before the
     // dev supervisor's build below is the first thing to read it.
     unsafe { std::env::set_var("CARGO_TARGET_DIR", target_dir()) };

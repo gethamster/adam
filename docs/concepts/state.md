@@ -98,7 +98,7 @@ versions, unknown framework keys, and mounted keys without a current owner fail 
 ## Reset state between turns
 
 State is durable by default and does not reset between turns. If you want a clean slate every
-turn, overwrite it from a lifecycle [hook](../guides/hooks) on `turn.started`:
+turn, overwrite it from a lifecycle [hook](../guides/hooks.md) on `turn.started`:
 
 ```rust title="agent/hooks/reset_budget.rs"
 use adam_context::set_context;
@@ -119,7 +119,7 @@ same slot.
 
 ## State is never shared with subagents
 
-Every [subagent](../subagents/index) starts with its own fresh state, whether it's a built-in
+Every [subagent](../subagents/index.md) starts with its own fresh state, whether it's a built-in
 `agent` copy or a declared specialist. Context-key values never cross the parent/child boundary,
 even when the child is a copy of the same agent.
 
@@ -128,15 +128,15 @@ even when the child is a copy of the same agent.
 A context key holds conversation-scoped working memory that lives and dies with the session,
 including counters, the current plan, and what the user has told you this conversation. It is the
 agent's short-term memory, persisted durably for the life of the session. For context that must
-outlive a session, configure a first-class [memory provider](../memory/overview). Use the built-in
+outlive a session, configure a first-class [memory provider](../memory/overview.md). Use the built-in
 file provider, or a custom provider for application-specific storage and retrieval. Use a general
-[connection](../connections/overview) instead when the data should be queried only through
+[connection](../connections/overview.md) instead when the data should be queried only through
 explicit model tool calls rather than recalled automatically.
 
 ## What to read next
 
-- Read state inside dynamic resolvers → [Dynamic capabilities](../guides/dynamic-capabilities)
-- How step durability works → [Execution model & durability](./execution-model-and-durability)
-- The `ctx` accessors available alongside state → [Reference: Rust API](../reference/rust-api)
-- Tenant-scoped long-term memory with any provider → [Multi-tenant memory](../patterns/multi-tenant-memory)
-- First-class recall, capture, and provider tools → [Memory](../memory/overview)
+- Read state inside dynamic resolvers → [Dynamic capabilities](../guides/dynamic-capabilities.md)
+- How step durability works → [Execution model & durability](./execution-model-and-durability.md)
+- The `ctx` accessors available alongside state → [Reference: Rust API](../reference/rust-api.md)
+- Tenant-scoped long-term memory with any provider → [Multi-tenant memory](../patterns/multi-tenant-memory.md)
+- First-class recall, capture, and provider tools → [Memory](../memory/overview.md)

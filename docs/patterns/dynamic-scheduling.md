@@ -430,7 +430,7 @@ Delivery is at least once. A crash after `send` succeeds but before
 `complete` can dispatch again, so side-effecting tasks need
 application-level idempotency. When the destination should receive a
 provider message without another agent turn, use the outbox pattern in
-[Durable cross-channel notifications](./durable-cross-channel-notifications)
+[Durable cross-channel notifications](./durable-cross-channel-notifications.md)
 instead of `args.to(...).send(...)`.
 
 ## Scheduling instructions

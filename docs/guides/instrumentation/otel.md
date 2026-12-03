@@ -80,13 +80,13 @@ than a separate lifecycle-event file.
 ## Local trace store
 
 adam records local traces under `.adam/traces/v1/` (mirroring eve's `.eve/traces/`) regardless of
-whether an OTel destination is configured — see [Terminal UI](../dev-tui#logs-and-traces) for
-viewing them (once wired into `adam dev`) and [CLI reference](../../reference/cli) for the
+whether an OTel destination is configured — see [Terminal UI](../dev-tui.md#logs-and-traces) for
+viewing them (once wired into `adam dev`) and [CLI reference](../../reference/cli.md) for the
 retention environment variables' adam equivalents, which should be confirmed against
 `adam-tracing`'s local store module before relying on eve's exact `EVE_TRACES*` variable names.
 
 ## What to read next
 
-- [Instrumentation](./instrumentation): lifecycle event handlers and the trace-policy content model.
-- [Migrate instrumentation](./migration): why there's nothing to migrate from on adam.
-- [Security model](../../concepts/security-model): the trust-boundary context this content policy protects.
+- [Instrumentation](./instrumentation.md): lifecycle event handlers and the trace-policy content model.
+- [Migrate instrumentation](./migration.md): why there's nothing to migrate from on adam.
+- [Security model](../../concepts/security-model.md): the trust-boundary context this content policy protects.

@@ -7,7 +7,7 @@ Add lifecycle instrumentation as files under `agent/instrumentation/`. Each file
 runtime events independently (`adam-instrumentation`, `crates/adam-instrumentation/src/lifecycle.rs`'s
 `InstrumentationEvent`/`InstrumentationEventKind` — a real, substantial port of eve's event union).
 Configure trace exporters and shared span settings with the
-[built-in OpenTelemetry APIs](./otel).
+[built-in OpenTelemetry APIs](./otel.md).
 
 ## Add instrumentation
 
@@ -84,7 +84,7 @@ details. Content the policy excludes is unavailable to the handler — this is e
 convention your handler has to honor itself.
 
 The channel assigns the audience once when it creates the session. It controls content capture,
-not access. See [Audience](../../channels/overview#audience) for how the channel derives
+not access. See [Audience](../../channels/overview.md#audience) for how the channel derives
 `public`, `private`, and `unknown`.
 
 ## Redact fields
@@ -120,7 +120,7 @@ Handlers from different files run concurrently and are failure-isolated (adam-in
 
 ## What to read next
 
-- [Migrate instrumentation](./migration): background on the eve migration this page's structure descends from.
-- [OpenTelemetry](./otel): configure OTel destinations and managed exports.
-- [Terminal UI](../dev-tui): inspect local traces (once wired into `adam dev`).
-- [Hooks](../hooks): react to runtime events outside the instrumentation lifecycle.
+- [Migrate instrumentation](./migration.md): background on the eve migration this page's structure descends from.
+- [OpenTelemetry](./otel.md): configure OTel destinations and managed exports.
+- [Terminal UI](../dev-tui.md): inspect local traces (once wired into `adam dev`).
+- [Hooks](../hooks.md): react to runtime events outside the instrumentation lifecycle.

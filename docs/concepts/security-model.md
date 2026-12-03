@@ -23,7 +23,7 @@ The sandbox is the isolated side. The model runs shell commands and accesses fil
 the default `bash`, `read_file`, and `write_file` tools and any opt-in sandbox tools such as
 `glob` and `grep`. It gets its own `/workspace` filesystem, but no process environment, no
 secrets, and no path back into the app process (see the sandbox backend chain — docker →
-microvm → shell — in [Sandbox](../sandbox)). Only shell commands execute in the sandbox. Even the
+microvm → shell — in [Sandbox](../sandbox.md)). Only shell commands execute in the sandbox. Even the
 built-in `bash`/`read_file`/`write_file` tools live in the app process and *proxy* into the
 sandbox. The model sees tool definitions and results, never your secrets.
 
@@ -35,7 +35,7 @@ running in the app process and proxying the write into the sandbox `/workspace`.
 model drives the work through tool calls and their results, never by holding a credential or
 reaching the process directly.
 
-See [Agent loop and sandbox](./execution-model-and-durability#agent-loop-and-sandbox) for how
+See [Agent loop and sandbox](./execution-model-and-durability.md#agent-loop-and-sandbox) for how
 adam connects these contexts while keeping their state and lifetimes separate.
 
 ## Data flow at a glance
@@ -76,23 +76,23 @@ exporters, retention settings, and deletion controls are appropriate for your da
 ## Credential brokering
 
 Credential brokering gives the model *authenticated* network access from inside the sandbox, like
-a `git clone` of a private repo or an authenticated `curl`, when there's no [tool](../tools/overview)
-or [connection](../connections/overview) to route it through. `adam-sandbox-egress` is the
+a `git clone` of a private repo or an authenticated `curl`, when there's no [tool](../tools/overview.md)
+or [connection](../connections/overview.md) to route it through. `adam-sandbox-egress` is the
 TLS-terminating proxy that injects auth headers at the sandbox's network firewall for matching
 domains, on every sandbox backend (not just one platform-specific one). The secret stays in the
-app process; the sandbox process only ever sees the response. See [Sandbox](../sandbox) for the
+app process; the sandbox process only ever sees the response. See [Sandbox](../sandbox.md) for the
 adam policy API.
 
 ## Connection credentials
 
-[Connection](../connections/overview) tokens (MCP and OpenAPI) come from either a `get_token`
+[Connection](../connections/overview.md) tokens (MCP and OpenAPI) come from either a `get_token`
 implementation or an interactive OAuth flow through `adam-oauth`, and adam injects the resolved
 token into every outbound request. The token is cached per step and never serialized to durable
 state.
 
 ## Channel verification
 
-A [channel](../channels/overview) is your agent's front door, so authenticating inbound traffic is
+A [channel](../channels/overview.md) is your agent's front door, so authenticating inbound traffic is
 its job. The built-in platform channels follow two rules, and so must any channel you write
 yourself:
 
@@ -110,7 +110,7 @@ principal only after the signature verifies.
 
 ## Authored markdown is data
 
-[Skill](../skills) and [schedule](../schedules) files are markdown with YAML frontmatter, and adam
+[Skill](../skills.md) and [schedule](../schedules.md) files are markdown with YAML frontmatter, and adam
 treats that frontmatter strictly as data. There is no code-capable frontmatter engine to disable
 in the first place — adam parses frontmatter as plain YAML with `serde_yaml`, and has no analogue
 of eve's `---js`/`---javascript` fenced-code frontmatter mode, since adam carries zero embedded
@@ -121,7 +121,7 @@ scripting engine by design. Frontmatter has to parse to a plain YAML object.
 Routes reject unauthenticated traffic by default. If no `AuthFn` in the walk accepts the request,
 it gets a `401`, and admitting anonymous callers takes an explicit `none()`. The scaffold's
 `placeholder_auth()` keeps a half-configured app closed in production until you replace it. See
-[Auth & route protection](../guides/auth-and-route-protection) for the full walk and verifiers.
+[Auth & route protection](../guides/auth-and-route-protection.md) for the full walk and verifiers.
 
 ## Pre-production checklist
 
@@ -143,8 +143,8 @@ Before exposing an agent to real traffic:
 
 ## What to read next
 
-- [Auth & route protection](../guides/auth-and-route-protection): the full auth walk and verifier helpers
-- [Sandbox](../sandbox): backends, network policy, and brokering config
-- [Execution model and durability](./execution-model-and-durability): how durable sessions run
-- [Connections](../connections/overview): static-token and OAuth connections
-- [Responsible use](../responsible-use): deployer responsibilities and safeguards to review before production
+- [Auth & route protection](../guides/auth-and-route-protection.md): the full auth walk and verifier helpers
+- [Sandbox](../sandbox.md): backends, network policy, and brokering config
+- [Execution model and durability](./execution-model-and-durability.md): how durable sessions run
+- [Connections](../connections/overview.md): static-token and OAuth connections
+- [Responsible use](../responsible-use.md): deployer responsibilities and safeguards to review before production

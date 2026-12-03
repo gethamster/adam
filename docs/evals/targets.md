@@ -27,7 +27,7 @@ async fn heartbeat(t: EvalContext) -> Result<(), EvalAbort> {
 
 Sessions attached this way are full `EvalSession`s: you can keep driving them and assert directly on that session (`session.succeeded()`, `session.called_tool(...)`, both from the `EvalAssertions` trait). Aggregate assertions on `t` continue to read the whole run, including every attached session.
 
-For session creation and message delivery, use the [drive API](./cases#the-drive-api). `t.session(options)` creates a session without a first message; call `session.send(...)`/`session.send_text(...)` or `session.start(...)` on the returned handle to use it. `t.send(...)`/`t.send_text(...)` create a new session with its first message. These helpers handle the session protocol, retries, and event collection for the eval.
+For session creation and message delivery, use the [drive API](./cases.md#the-drive-api). `t.session(options)` creates a session without a first message; call `session.send(...)`/`session.send_text(...)` or `session.start(...)` on the returned handle to use it. `t.send(...)`/`t.send_text(...)` create a new session with its first message. These helpers handle the session protocol, retries, and event collection for the eval.
 
 ## Local vs. remote
 
@@ -50,5 +50,5 @@ Local targets send no auth: the runner owns the dev server it spawns. For a remo
 
 ## What to read next
 
-- [Running evals](./running): `RunOptions.url`/`RunOptions.spawn` and the rest of the runner in practice
-- [Schedules](../schedules): the surface `dispatch_schedule` drives
+- [Running evals](./running.md): `RunOptions.url`/`RunOptions.spawn` and the rest of the runner in practice
+- [Schedules](../schedules.md): the surface `dispatch_schedule` drives

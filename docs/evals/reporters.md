@@ -63,7 +63,7 @@ Datadog upload needs `DD_API_KEY`, `DD_APP_KEY`, and `DD_SITE` set as appropriat
 
 ## JUnit
 
-`JUnit(JUnitReporterConfig::new(file_path))` writes JUnit XML for CI annotations. Since there is no `adam eval` CLI flag surface yet (see [Running evals](./running)), a real binary passes this the same way it passes any other destination — through `RunOptions.junit: Option<PathBuf>`, which the runner's own `adam_evals::cli::eval::run` wires into a `JUnit` instance automatically when set, so you don't have to add it to `evals.config.rs` yourself:
+`JUnit(JUnitReporterConfig::new(file_path))` writes JUnit XML for CI annotations. Since there is no `adam eval` CLI flag surface yet (see [Running evals](./running.md)), a real binary passes this the same way it passes any other destination — through `RunOptions.junit: Option<PathBuf>`, which the runner's own `adam_evals::cli::eval::run` wires into a `JUnit` instance automatically when set, so you don't have to add it to `evals.config.rs` yourself:
 
 ```rust
 options.junit = Some(PathBuf::from(".adam/junit.xml"));
@@ -113,5 +113,5 @@ Callbacks for one eval stay ordered — eval start, traced session starts, then 
 
 ## What to read next
 
-- [Running evals](./running): console output, `--json`, and artifacts
-- [Judge](./judge): what the reported numbers mean
+- [Running evals](./running.md): console output, `--json`, and artifacts
+- [Judge](./judge.md): what the reported numbers mean
