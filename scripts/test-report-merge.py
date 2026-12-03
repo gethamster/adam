@@ -61,6 +61,35 @@ def merge(base, override):
 
 
 NAMED = 40  # names per kind in the failure message; the report holds them all
+DETAIL_LINES = 12  # lines of each failed test's own output in the failure message
+DETAIL_WIDTH = 300  # characters per line of that output
+DETAIL_TESTS = 20  # failed tests whose output the message shows
+
+
+def failure_details(failed, logs):
+    """Each failed test's own output (its panic) from the run logs, a few short lines each.
+
+    A failed build keeps no report files, so the message is the only place that text survives.
+    """
+    lines = [line for log in logs for line in log.splitlines()]
+    details = []
+    for test in failed[:DETAIL_TESTS]:
+        name = test.split('::', 1)[-1]
+        header = f'---- {name} stdout ----'
+        if header not in lines:
+            continue
+        start = lines.index(header) + 1
+        body = []
+        for line in lines[start:]:
+            if line.startswith('---- ') or line.strip() in ('failures:', 'successes:'):
+                break
+            if line.strip():
+                body.append(line.rstrip()[:DETAIL_WIDTH])
+            if len(body) == DETAIL_LINES:
+                body.append('...')
+                break
+        details.append(f'{test}:\n  ' + '\n  '.join(body))
+    return details
 
 
 def problems(report):
@@ -99,7 +128,11 @@ def main():
           f"test targets, {counts['not_run']} not run")
     failures = problems(report)
     if failures:
+        texts = [log.read_text(encoding='utf-8', errors='replace') for log in logs if log.exists()]
+        details = failure_details(report.get('failed') or [], texts)
         message = 'the workspace tests are not green, so the build fails:\n' + '\n'.join(failures)
+        if details:
+            message += '\nfailed test output:\n' + '\n'.join(details)
         print(message)
         print(message, file=sys.stderr)
         sys.exit(1)
