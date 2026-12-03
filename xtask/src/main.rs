@@ -14,8 +14,8 @@
 //! - `soak`: a long-running chaos soak over `adam-workflow` (see `soak.rs`).
 //! - `ci [lint|test|e2e]`: run the `lint`, `test` and `e2e` check groups in that order (all of
 //!   them when no group is given; decision 14's "Static gates"). `ci e2e --shard K/N` runs one
-//!   shard of `e2e` (see `ci_e2e.rs`). Real-model evals need provider credentials and run
-//!   through `e2e --model <name>` or `conformance --model <name>`.
+//!   shard of the SQLite, mock-model fixture evals only (see `ci_e2e.rs`). Real-model evals need
+//!   provider credentials and run through `e2e --model <name>` or `conformance --model <name>`.
 
 // Repo tooling: it reads the process environment and spawns cargo. The workspace lint exists for
 // workflow bodies, which this is not.
