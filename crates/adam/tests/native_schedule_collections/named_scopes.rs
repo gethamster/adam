@@ -598,7 +598,10 @@ fn response_defaults<'a>(
         let request = requests(&pending);
         // The step publishes the request, which resolves the turn, before it commits the
         // checkpoint that holds the batch, so the checkpoint can trail the turn result briefly.
+        // A bounded wall-clock wait in the test, not workflow-body time.
+        #[allow(clippy::disallowed_methods)]
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        #[allow(clippy::disallowed_methods)]
         let batch = loop {
             let steps = host
                 .database
