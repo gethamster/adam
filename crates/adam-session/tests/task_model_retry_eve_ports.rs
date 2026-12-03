@@ -87,6 +87,23 @@ fn resolve_model(model: MockModel) -> adam_harness::ResolveModelFn {
     })
 }
 
+/// The real clock, except that the harness's pauses between reissues of a failed model call
+/// (2 to 32 s, about a minute per Workflow attempt) end at once. These tests are about the
+/// Workflow step retry and the parent notification, not about how long the harness waits.
+struct InstantPauses;
+
+impl adam_harness::HarnessClock for InstantPauses {
+    fn now_ms(&self) -> u64 {
+        adam_harness::SystemClock.now_ms()
+    }
+    fn sleep(&self, _ms: u64) -> adam_definitions::BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+    fn random_unit(&self) -> f64 {
+        adam_harness::SystemClock.random_unit()
+    }
+}
+
 /// The fixture's `taskModelRetryStep`: one Workflow attempt of the task-mode model call.
 // `HarnessError` is the harness's own fixed error type.
 #[allow(clippy::result_large_err)]
@@ -128,6 +145,7 @@ async fn task_model_retry_step(
     let mut config =
         ToolLoopHarnessConfig::new(RunMode::Task, HarnessToolMap::new(), resolve_model(model));
     config.deployment_host = None;
+    config.clock = std::sync::Arc::new(InstantPauses);
     let harness = ToolLoopHarness::new(config);
     let result = harness
         .run_step(
