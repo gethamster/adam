@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Run a test command as a report, never as a gate.
+"""Run a test command and record its results as a report.
 
 Saves the command's output to <name>.log only (at most LOG_LIMIT bytes),
 records each libtest result line under its test binary, writes the summary as
 JSON and prints a summary of at most a few KB. The build's own log is capped
 by the Releases worker (4 MiB for the whole call), so the test output must
 never reach stdout. Test failures, compile errors and timeouts are recorded in
-the report and this script still exits 0, so the caller's build continues. Only a failure to write the report is an error.
+the report and this script still exits 0, so the caller goes on to its next run;
+scripts/test-report-merge.py then fails the build unless the merged report is green.
+Only a failure to write the report is an error here.
 """
 import argparse
 import json
@@ -167,7 +169,7 @@ def main():
               'exit_code': code, 'timed_out': timed_out,
               'duration_seconds': round(time.monotonic() - started, 1), 'counts': counts, **results}
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    print(f"test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
+    print(f"test report: {counts['passed']} passed, {counts['failed']} failed, "
           f"{counts['ignored']} ignored, exit {code}{', timed out' if timed_out else ''}{', skipped' if skipped else ''}")
     print(f"{counts['binaries_run']} of {results['planned_binaries'] or '?'} test binaries ran, "
           f"{counts['failed_targets']} failed, {counts['timed_out_targets']} timed out, {counts['not_run']} not run; "
