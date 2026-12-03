@@ -194,6 +194,24 @@ pub struct SessionPublicationTransition {
     pub source: JsonValue,
 }
 
+/// The same strict wire shape as [`SessionPublicationTransition`], for readers that only need
+/// the terminal delta: `source` must still be present and valid JSON, but it is validated
+/// without building a value tree (it carries a full copy of the publisher's source data).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionPublicationTerminal {
+    terminal: SessionTerminalDelta,
+    #[serde(rename = "source")]
+    _source: serde::de::IgnoredAny,
+}
+
+impl SessionPublicationTerminal {
+    fn parse(transition: &[u8]) -> StoreResult<Self> {
+        serde_json::from_slice(transition)
+            .map_err(|_| session_error("malformed typed Session transition"))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionTerminalDelta {
@@ -1095,8 +1113,21 @@ impl SessionTerminalState {
         events: &[Event],
         steps: &[Step],
     ) -> StoreResult<Option<Self>> {
-        let mut state: Option<Self> = None;
+        Self::fold_from(run_id, None, 0, records, events, steps)
+    }
+
+    /// Continues a fold over `records`, which follow the `start` records already folded into
+    /// `state`. Each new record is checked exactly as [`Self::fold`] checks it at that index.
+    pub fn fold_from(
+        run_id: &str,
+        mut state: Option<Self>,
+        start: usize,
+        records: &[SessionJournalRecord],
+        events: &[Event],
+        steps: &[Step],
+    ) -> StoreResult<Option<Self>> {
         for (index, record) in records.iter().enumerate() {
+            let index = start + index;
             match record {
                 SessionJournalRecord::NativeStart(native) => {
                     if state.is_some() || index != 0 {
@@ -1144,9 +1175,8 @@ impl SessionTerminalState {
                 }
                 SessionJournalRecord::Publication(publication) => {
                     if let Some(state) = state.as_mut() {
-                        let transition: SessionPublicationTransition =
-                            serde_json::from_slice(&publication.transition)
-                                .map_err(|_| session_error("malformed typed Session transition"))?;
+                        let transition =
+                            SessionPublicationTerminal::parse(&publication.transition)?;
                         state.apply(&transition.terminal, events, steps)?;
                     }
                 }
@@ -1368,8 +1398,7 @@ pub(crate) fn validate_session_transition(
     let Some(mut state) = state else {
         return Ok(());
     };
-    let transition: SessionPublicationTransition = serde_json::from_slice(&request.transition)
-        .map_err(|_| session_error("malformed typed Session transition"))?;
+    let transition = SessionPublicationTerminal::parse(&request.transition)?;
     if request
         .close
         .iter()

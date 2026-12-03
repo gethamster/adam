@@ -1,0 +1,445 @@
+//! A session's delivery state reuses its already verified journal prefix between loads, and
+//! rebuilds from the start whenever that prefix can no longer be trusted: a purged run, a
+//! reopened store, a rewritten or truncated journal. A journal extended by another writer is
+//! reused and matches a full rebuild.
+#![allow(clippy::disallowed_methods)]
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
+use adam_compiler::compile_from_memory::{CompileFromMemoryInput, compile_from_memory};
+use adam_compiler::model_catalog::BuiltInModelCatalog;
+use adam_compiler::source_graph::ProgrammaticAgentModule;
+use adam_context::keys::RuntimeModelReference;
+use adam_definitions::agent::{AgentDefinition, ModelInstance};
+use adam_definitions::tool::{ToolDefinition, ToolOutcome};
+use adam_definitions::{BoxFuture, Export};
+use adam_model::resolve::ModelResolver;
+use adam_model::{
+    FinishReason, LanguageModel, ModelRequest, ModelStream, ModelStreamPart, ModelUsage,
+};
+use adam_protocol::{
+    DeliverPayload, RunMode, SendCommand, SessionAuthContext, SessionCommand, UserContent,
+};
+use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
+use adam_session::session::delivery_state::{cache, forget_for_test, load_for_test};
+use adam_session::{SessionRuntime, SessionRuntimeConfig};
+use adam_workflow::store::PUBLICATION_RECEIPTS_STREAM;
+use adam_workflow::{Engine, EngineConfig, SharedStore, SqliteStore, WorkflowRegistry};
+use serde_json::{Value, json};
+
+const TOOL_CALLS_PER_TURN: usize = 1;
+const STEPS_PER_TURN: usize = TOOL_CALLS_PER_TURN + 1;
+
+/// Records every request the model receives and answers with tool calls, then a final answer.
+#[derive(Default)]
+struct Model {
+    requests: Mutex<Vec<Value>>,
+}
+
+fn text(id: &str, text: String) -> Vec<ModelStreamPart> {
+    vec![
+        ModelStreamPart::TextStart {
+            id: id.into(),
+            provider_metadata: None,
+        },
+        ModelStreamPart::TextDelta {
+            id: id.into(),
+            delta: text,
+        },
+        ModelStreamPart::TextEnd {
+            id: id.into(),
+            provider_metadata: None,
+        },
+    ]
+}
+
+impl LanguageModel for Model {
+    fn provider(&self) -> &str {
+        "fixture"
+    }
+    fn model_id(&self) -> &str {
+        "session-store-growth"
+    }
+    fn is_mock(&self) -> bool {
+        true
+    }
+    fn stream(&self, request: ModelRequest) -> BoxFuture<'_, adam_model::ModelResult<ModelStream>> {
+        let call = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(serde_json::to_value(&request.messages).unwrap());
+            requests.len() - 1
+        };
+        let tool = call % STEPS_PER_TURN < TOOL_CALLS_PER_TURN;
+        let mut output = vec![ModelStreamPart::StreamStart { warnings: vec![] }];
+        output.extend(text(
+            "text",
+            format!(
+                "Step {call} narration. {}",
+                "Looking at the code. ".repeat(40)
+            ),
+        ));
+        if tool {
+            output.push(ModelStreamPart::ToolCall {
+                tool_call_id: format!("call-{call}"),
+                tool_name: "read_file".into(),
+                input: json!({"path": format!("src/file_{call}.rs")}),
+                raw_input: format!("{{\"path\":\"src/file_{call}.rs\"}}"),
+                provider_executed: false,
+                invalid: None,
+                provider_metadata: None,
+            });
+        }
+        output.push(ModelStreamPart::Finish {
+            finish_reason: if tool {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Stop
+            },
+            usage: ModelUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..Default::default()
+            },
+            provider_metadata: None,
+        });
+        Box::pin(async move {
+            Ok(Box::pin(futures::stream::iter(output.into_iter().map(Ok))) as ModelStream)
+        })
+    }
+}
+
+struct Resolver(Arc<Model>);
+impl ModelResolver for Resolver {
+    fn resolve(
+        &self,
+        _: &RuntimeModelReference,
+        _: Option<&ModelInstance>,
+    ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        let model = self.0.clone();
+        Box::pin(async move { Ok(model as adam_model::SharedModel) })
+    }
+    fn resolve_id(
+        &self,
+        _: &str,
+    ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        let model = self.0.clone();
+        Box::pin(async move { Ok(model as adam_model::SharedModel) })
+    }
+}
+
+async fn install(model: Arc<Model>) {
+    adam_session::install_default_model_resolver(Arc::new(Resolver(model)));
+    let framework = adam_tools::framework_registry(".ts", &|slot| {
+        slot.strip_prefix("channels/").map(|name| {
+            Export::Channel(adam_channel::define_channel::define_channel(
+                adam_channel::define_channel::ChannelDefinition::<()>::new(vec![
+                    adam_channel::routes::get(format!("/{name}"), |_, _| async {
+                        Ok(adam_channel::http::ChannelResponse::ok_json(&json!({})))
+                    }),
+                ]),
+            ))
+        })
+    })
+    .unwrap();
+    let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
+    input.name = Some("session-store-growth".into());
+    input.agent = Some(AgentDefinition {
+        default_tools: Some(false),
+        model_context_window_tokens: Some(10_000_000),
+        ..AgentDefinition::new("openai/gpt-5.4")
+    });
+    // A file read of about 3 KB, typical of a coding agent's tool results.
+    let read_file = Arc::new(ToolDefinition::new(
+        "Read a file",
+        json!({"type":"object","properties":{"path":{"type":"string"}}})
+            .as_object()
+            .unwrap()
+            .clone(),
+        Arc::new(|input, _| {
+            Box::pin(async move {
+                let path = input["path"].as_str().unwrap_or_default().to_owned();
+                Ok(ToolOutcome::Value(json!({
+                    "path": path,
+                    "content": format!("// {path}\n{}", "fn handler() -> Result<(), Error> { Ok(()) }\n".repeat(70)),
+                })))
+            })
+        }),
+    ));
+    input.modules.push(ProgrammaticAgentModule::default_export(
+        "tools/read_file.ts",
+        move || Ok(Export::Tool(read_file.clone())),
+    ));
+    let compiled = compile_from_memory(&framework, &BuiltInModelCatalog::new(), input).unwrap();
+    install_bundled_compiled_artifacts(BundledCompiledArtifacts {
+        manifest: Arc::new(compiled.manifest),
+        metadata: None,
+        module_map: Arc::new(compiled.module_map),
+    });
+    adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+        &RuntimeCompiledArtifactsSource::bundled(),
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+fn actor() -> SessionAuthContext {
+    serde_json::from_value(json!({"attributes":{},"authenticator":"fixture","principalId":"alice","principalType":"user"})).unwrap()
+}
+
+struct Host {
+    database: Arc<SqliteStore>,
+    engine: Arc<Engine>,
+    runtime: Arc<SessionRuntime>,
+}
+
+impl Host {
+    async fn open(path: &Path) -> Self {
+        let database = Arc::new(SqliteStore::open(path).await.unwrap());
+        let registry = WorkflowRegistry::new();
+        adam_session::register_session_workflows(&registry);
+        let engine = Engine::new(
+            database.clone(),
+            registry,
+            EngineConfig {
+                poll_interval: Duration::from_millis(1),
+                park_after: Duration::ZERO,
+                step_retry_delay: Duration::from_millis(1),
+                ..EngineConfig::for_deployment("session-store-growth")
+            },
+        );
+        let runtime = SessionRuntime::new(
+            engine.clone(),
+            SessionRuntimeConfig {
+                compiled_artifacts_source: RuntimeCompiledArtifactsSource::bundled(),
+                session_timeout_ms: Some(None),
+                ..Default::default()
+            },
+        );
+        Self {
+            database,
+            engine,
+            runtime,
+        }
+    }
+
+    async fn drive(&self, id: &str) {
+        // Each publication re-reads the session's delivery journal, so later steps take longer
+        // in a debug build; the bound only catches a stuck drive.
+        tokio::time::timeout(Duration::from_secs(180), self.engine.drive(id))
+            .await
+            .expect("session drive")
+            .unwrap();
+    }
+
+    async fn start(&self, message: &str) -> String {
+        let handle = self
+            .runtime
+            .create_session(RunInput::new(
+                adam_channel::ChannelAdapter::bare("http"),
+                Some(actor()),
+                RunInputMessage {
+                    message: Some(UserContent::text(message)),
+                    ..Default::default()
+                },
+                RunMode::Conversation,
+            ))
+            .await
+            .unwrap();
+        let id = handle.session_id;
+        drop(handle.events);
+        self.drive(&id).await;
+        id
+    }
+
+    async fn send(&self, id: &str, message: &str) {
+        self.runtime
+            .dispatch_session(
+                id,
+                SessionCommand::Send(SendCommand {
+                    auth: Some(Some(actor())),
+                    payload: DeliverPayload {
+                        message: Some(UserContent::text(message)),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        self.drive(id).await;
+    }
+
+    async fn close(self) {
+        drop(self.runtime);
+        drop(self.engine);
+        self.database.pool().close().await;
+    }
+}
+
+impl Host {
+    /// The store as sessions see it, through the engine.
+    fn shared(&self) -> SharedStore {
+        self.engine.store().clone()
+    }
+
+    /// Loads the delivery state and reports whether that load rebuilt from the start.
+    async fn load(
+        &self,
+        id: &str,
+    ) -> (
+        bool,
+        Option<(adam_workflow::store::SessionTerminalState, usize)>,
+    ) {
+        let before = cache::full_rebuilds();
+        let loaded = load_for_test(&self.shared(), id).await.ok().flatten();
+        (cache::full_rebuilds() > before, loaded)
+    }
+
+    /// The same load from scratch, for comparison.
+    async fn rebuilt(
+        &self,
+        id: &str,
+    ) -> Option<(adam_workflow::store::SessionTerminalState, usize)> {
+        forget_for_test(id);
+        load_for_test(&self.shared(), id).await.ok().flatten()
+    }
+
+    async fn receipts(&self, id: &str) -> i64 {
+        sqlx::query_scalar("SELECT chunk_count FROM streams WHERE run_id = ? AND name = ?")
+            .bind(id)
+            .bind(PUBLICATION_RECEIPTS_STREAM)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn receipt(&self, id: &str, index: i64) -> Vec<u8> {
+        sqlx::query_scalar(
+            "SELECT bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx = ?",
+        )
+        .bind(id)
+        .bind(PUBLICATION_RECEIPTS_STREAM)
+        .bind(index)
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn set_receipt(&self, id: &str, index: i64, bytes: &[u8]) {
+        sqlx::query("UPDATE stream_chunks SET bytes = ? WHERE run_id = ? AND name = ? AND idx = ?")
+            .bind(bytes)
+            .bind(id)
+            .bind(PUBLICATION_RECEIPTS_STREAM)
+            .bind(index)
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn set_receipt_count(&self, id: &str, count: i64) {
+        sqlx::query("UPDATE streams SET chunk_count = ? WHERE run_id = ? AND name = ?")
+            .bind(count)
+            .bind(id)
+            .bind(PUBLICATION_RECEIPTS_STREAM)
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn set_expired(&self, id: &str, expired: bool) {
+        sqlx::query("UPDATE runs SET expired_at = ? WHERE run_id = ?")
+            .bind(expired.then(|| chrono::Utc::now().to_rfc3339()))
+            .bind(id)
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+}
+
+/// One test: the rebuild counter is process-wide.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
+    let model = Arc::new(Model::default());
+    install(model.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite");
+    let host = Host::open(&path).await;
+    let id = host.start("Turn 0: please look through the code.").await;
+    host.send(&id, "Turn 1: keep going.").await;
+
+    // Turn steps reuse the prefix: a whole turn needs no rebuild.
+    let rebuilds = cache::full_rebuilds();
+    host.send(&id, "Turn 2: keep going.").await;
+    assert_eq!(
+        cache::full_rebuilds(),
+        rebuilds,
+        "a turn reuses the verified prefix"
+    );
+    let (rebuilt, loaded) = host.load(&id).await;
+    assert!(!rebuilt);
+    assert_eq!(
+        loaded,
+        host.rebuilt(&id).await,
+        "reuse matches a full rebuild"
+    );
+
+    // A rewritten last record is never reused: the rebuild checks it and refuses it.
+    let last = host.receipts(&id).await - 1;
+    let original = host.receipt(&id, last).await;
+    host.load(&id).await;
+    let mut tampered = original.clone();
+    let position = tampered.iter().position(|byte| *byte == b'1').unwrap();
+    tampered[position] = b'2';
+    host.set_receipt(&id, last, &tampered).await;
+    let (rebuilt, loaded) = host.load(&id).await;
+    assert!(rebuilt, "a rewritten record forces a full rebuild");
+    assert_eq!(loaded, None, "the rewritten journal fails verification");
+    host.set_receipt(&id, last, &original).await;
+    let (rebuilt, restored) = host.load(&id).await;
+    assert!(rebuilt);
+    assert!(restored.is_some());
+
+    // A truncated journal is rebuilt from the start, not served from the longer prefix.
+    host.load(&id).await;
+    host.set_receipt_count(&id, last).await;
+    let (rebuilt, truncated) = host.load(&id).await;
+    assert!(rebuilt, "a truncated journal forces a full rebuild");
+    assert_eq!(
+        truncated.as_ref().map(|(_, count)| *count),
+        Some(last as usize)
+    );
+    host.set_receipt_count(&id, last + 1).await;
+
+    // A purged run is not served from the prefix, and its prefix is dropped.
+    host.load(&id).await;
+    host.set_expired(&id, true).await;
+    let (_, purged) = host.load(&id).await;
+    assert_eq!(purged, None, "a purged run has no delivery state");
+    host.set_expired(&id, false).await;
+    let (rebuilt, _) = host.load(&id).await;
+    assert!(rebuilt, "the purge dropped the prefix");
+
+    // Another writer extends the journal: the prefix still matches, so only the new records
+    // are checked, and the result equals a full rebuild.
+    let (_, before) = host.load(&id).await;
+    let other = Host::open(&path).await;
+    other.send(&id, "Turn 3: from another writer.").await;
+    other.close().await;
+    let (rebuilt, extended) = host.load(&id).await;
+    assert!(!rebuilt, "an extended journal reuses its verified prefix");
+    assert!(extended.as_ref().unwrap().1 > before.unwrap().1);
+    assert_eq!(extended, host.rebuilt(&id).await);
+    host.close().await;
+
+    // A reopened store is a new instance: its first load rebuilds.
+    let reopened = Host::open(&path).await;
+    let (rebuilt, loaded) = reopened.load(&id).await;
+    assert!(rebuilt, "a reopened store rebuilds");
+    assert!(loaded.is_some());
+    reopened.close().await;
+}

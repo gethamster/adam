@@ -12,6 +12,27 @@ use adam_workflow::store::{SessionJournalRecord, SessionTerminalDelta};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+const REPLAY_MESSAGE: &str =
+    "An earlier inline tool operation cannot be executed again from this checkpoint.";
+
+/// A retried turn step asked to start a call that already ran to an outcome. Nothing is
+/// published; the call must not run again.
+#[derive(Debug, thiserror::Error)]
+#[error("{REPLAY_MESSAGE}")]
+struct CompletedCallReplay;
+
+impl CompletedCallReplay {
+    fn is(error: &crate::error::SessionError) -> bool {
+        matches!(error, crate::error::SessionError::Other(inner) if inner.is::<Self>())
+    }
+}
+
+impl From<CompletedCallReplay> for crate::error::SessionError {
+    fn from(error: CompletedCallReplay) -> Self {
+        crate::error::SessionError::Other(Box::new(error))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct CallRow {
     pub(super) request: RuntimeActionRequest,
@@ -507,11 +528,26 @@ impl DeliveryCapture {
             self.ensure_live().map_err(|e| self.harness_failure(e))?;
             let transition = observation.transition().clone();
             let capture = self.clone();
-            self.observe_provider_task(
-                tokio::spawn(async move { capture.publish_ordinary_call(transition).await }),
-                true,
-            )
-            .await
+            let published = self
+                .observe_provider_task(
+                    tokio::spawn(async move {
+                        match capture.publish_ordinary_call(transition).await {
+                            Err(error) if CompletedCallReplay::is(&error) => Ok(false),
+                            result => result.map(|()| true),
+                        }
+                    }),
+                    true,
+                )
+                .await?;
+            // Nothing was written: refuse the replay the way the inline completion journal
+            // does, so the model call fails and the turn parks instead of the step failing.
+            if published {
+                Ok(())
+            } else {
+                Err(adam_harness::HarnessError::boundary_hook(
+                    adam_harness::HarnessError::message(REPLAY_MESSAGE),
+                ))
+            }
         })
     }
     async fn publish_ordinary_call(&self, transition: NativeCallTransition) -> SessionResult<()> {
@@ -630,10 +666,17 @@ impl DeliveryCapture {
                     || row.background.is_some()
                     || row.blocking.is_some()
                     || row.task_id.is_some()
-                    || row.outcome.is_some()
                     || self.0.owner_turn.lock().as_deref() != Some(row.turn.as_str())
                 {
                     return Err(invalid());
+                }
+                if row.outcome.is_some() {
+                    // A retried step reaches a call this turn already ran to an outcome.
+                    return Err(if row.started {
+                        CompletedCallReplay.into()
+                    } else {
+                        invalid()
+                    });
                 }
                 if row.started {
                     return Ok(());

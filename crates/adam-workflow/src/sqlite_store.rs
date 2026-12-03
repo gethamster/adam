@@ -132,6 +132,35 @@ pub struct SqliteStore {
     /// For [`SqliteStore::in_memory`]: the private directory holding its throwaway database
     /// file, removed when the last clone of the store is dropped.
     _scratch: Option<Arc<tempfile::TempDir>>,
+    /// Per run, the private journal records this store instance already verified, with the
+    /// exact bytes of the last one. A read reuses them only while that record is unchanged.
+    journal_prefixes: Arc<parking_lot::Mutex<std::collections::HashMap<String, JournalPrefix>>>,
+    /// Per run, the events this store instance already parsed for Session journal checks.
+    event_prefixes: Arc<parking_lot::Mutex<std::collections::HashMap<String, Vec<Event>>>>,
+    /// Per run, each step decoded from its exact stored encoding (see [`Self::run_steps`]).
+    step_memo: Arc<parking_lot::Mutex<std::collections::HashMap<String, StepMemo>>>,
+}
+
+type StepMemo = std::collections::HashMap<(String, i64), Step>;
+
+/// Runs whose verified journal or parsed events one store instance keeps.
+const MAX_KEPT_RUNS: usize = 256;
+
+/// Keeps `value` for `run_id`, dropping an arbitrary other run once the bound is reached.
+fn keep_bounded<T>(kept: &mut std::collections::HashMap<String, T>, run_id: &str, value: T) {
+    if kept.len() >= MAX_KEPT_RUNS && !kept.contains_key(run_id) {
+        if let Some(evicted) = kept.keys().next().cloned() {
+            kept.remove(&evicted);
+        }
+    }
+    kept.insert(run_id.to_string(), value);
+}
+
+#[derive(Clone)]
+struct JournalPrefix {
+    records: Vec<SessionJournalRecord>,
+    keys: Vec<PublicationKey>,
+    last_record: Vec<u8>,
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -415,6 +444,9 @@ impl SqliteStore {
             retention_ttl: DEFAULT_RETENTION_TTL,
             write_lock: Arc::new(Semaphore::new(1)),
             _scratch: None,
+            journal_prefixes: Arc::default(),
+            event_prefixes: Arc::default(),
+            step_memo: Arc::default(),
         })
     }
 
@@ -1110,6 +1142,51 @@ impl SqliteStore {
 }
 
 impl SqliteStore {
+    /// [`steps_from_rows`] for one run, decoding only rows whose exact stored encoding this
+    /// store has not decoded before. A step's row changes only when the step changes, and the
+    /// same encoding always decodes to the same step.
+    async fn run_steps(
+        &self,
+        conn: &mut SqliteConnection,
+        run_id: &str,
+        rows: &[SqliteRow],
+    ) -> Result<Vec<Step>, WorldError> {
+        let encoded = rows
+            .iter()
+            .map(encoded_data)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut steps: Vec<Option<Step>> = {
+            let memo = self.step_memo.lock();
+            let known = memo.get(run_id);
+            encoded
+                .iter()
+                .map(|key| known.and_then(|known| known.get(key)).cloned())
+                .collect()
+        };
+        let missing: Vec<usize> = (0..steps.len()).filter(|&i| steps[i].is_none()).collect();
+        if !missing.is_empty() {
+            let decoded = journal_values::decode_rows(
+                conn,
+                run_id,
+                missing.iter().map(|&i| encoded[i].clone()).collect(),
+            )
+            .await?;
+            for (&index, data) in missing.iter().zip(decoded) {
+                steps[index] = Some(
+                    serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string()))?,
+                );
+            }
+        }
+        let steps: Vec<Step> = steps
+            .into_iter()
+            .map(|step| step.expect("decoded"))
+            .collect();
+        let current: std::collections::HashMap<(String, i64), Step> =
+            encoded.into_iter().zip(steps.iter().cloned()).collect();
+        keep_bounded(&mut self.step_memo.lock(), run_id, current);
+        Ok(steps)
+    }
+
     async fn session_journal(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -1130,22 +1207,53 @@ impl SqliteStore {
         } else {
             0
         };
-        let rows = sqlx::query(
-            "SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? ORDER BY idx",
-        )
-        .bind(run_id)
-        .bind(PUBLICATION_RECEIPTS_STREAM)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(storage)?;
-        if count < 0 || rows.len() as u64 != count as u64 {
+        if count < 0 {
             return Err(WorldError::Storage(
                 "Publication journal has missing chunks".into(),
             ));
         }
-        let mut records = Vec::new();
-        let mut keys = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
+        // Reuse the prefix this store already verified while the journal still holds exactly
+        // its last record; otherwise verify every record again.
+        let kept = self.journal_prefixes.lock().get(run_id).cloned();
+        let mut start = 0i64;
+        let (mut records, mut keys, mut last_record) = (Vec::new(), Vec::new(), Vec::new());
+        if let Some(prefix) = kept {
+            let verified = prefix.records.len() as i64;
+            if verified > 0 && verified <= count {
+                let last: Option<Vec<u8>> = sqlx::query_scalar(
+                    "SELECT bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx = ?",
+                )
+                .bind(run_id)
+                .bind(PUBLICATION_RECEIPTS_STREAM)
+                .bind(verified - 1)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(storage)?;
+                if last.as_deref() == Some(prefix.last_record.as_slice()) {
+                    start = verified;
+                    records = prefix.records;
+                    keys = prefix.keys;
+                    last_record = prefix.last_record;
+                }
+            }
+        }
+        let rows = sqlx::query(
+            "SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? ORDER BY idx",
+        )
+        .bind(run_id)
+        .bind(PUBLICATION_RECEIPTS_STREAM)
+        .bind(start)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage)?;
+        if start + rows.len() as i64 != count {
+            self.journal_prefixes.lock().remove(run_id);
+            return Err(WorldError::Storage(
+                "Publication journal has missing chunks".into(),
+            ));
+        }
+        for (offset, row) in rows.iter().enumerate() {
+            let index = start as usize + offset;
             if row.try_get::<i64, _>("idx").map_err(storage)? != index as i64 {
                 return Err(WorldError::Storage(
                     "Publication journal is not contiguous".into(),
@@ -1203,6 +1311,21 @@ impl SqliteStore {
                 }
             }
             records.push(record);
+            last_record = bytes;
+        }
+        let mut prefixes = self.journal_prefixes.lock();
+        if records.is_empty() {
+            prefixes.remove(run_id);
+        } else {
+            keep_bounded(
+                &mut prefixes,
+                run_id,
+                JournalPrefix {
+                    records: records.clone(),
+                    keys,
+                    last_record,
+                },
+            );
         }
         Ok(records)
     }
@@ -1212,20 +1335,46 @@ impl SqliteStore {
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         run_id: &str,
     ) -> StoreResult<(Vec<Event>, Vec<Step>)> {
+        // The event log is append-only: parse only events after those this store already
+        // parsed, while the last of them is still present unchanged at its slot.
+        let kept = self.event_prefixes.lock().get(run_id).cloned();
+        let from = kept
+            .as_ref()
+            .and_then(|events| events.last())
+            .map_or(0, |last| last.slot as i64);
         let rows = sqlx::query(&format!(
-            "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? ORDER BY slot"
+            "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? AND slot >= ? ORDER BY slot"
         ))
         .bind(run_id)
+        .bind(from)
         .fetch_all(&mut **tx)
         .await
         .map_err(storage)?;
-        let events = events_from_rows(tx, run_id, &rows).await?;
+        let fresh = events_from_rows(tx, run_id, &rows).await?;
+        let events = match kept {
+            Some(mut kept) if fresh.first() == kept.last() => {
+                kept.extend(fresh.into_iter().skip(1));
+                kept
+            }
+            _ if from == 0 => fresh,
+            _ => {
+                let rows = sqlx::query(&format!(
+                    "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? ORDER BY slot"
+                ))
+                .bind(run_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(storage)?;
+                events_from_rows(tx, run_id, &rows).await?
+            }
+        };
+        keep_bounded(&mut self.event_prefixes.lock(), run_id, events.clone());
         let rows = sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ?")
             .bind(run_id)
             .fetch_all(&mut **tx)
             .await
             .map_err(storage)?;
-        let steps = steps_from_rows(tx, run_id, &rows).await?;
+        let steps = self.run_steps(tx, run_id, &rows).await?;
         Ok((events, steps))
     }
 
@@ -1767,7 +1916,7 @@ impl WorldStore for SqliteStore {
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(storage)?;
-            steps_from_rows(&mut tx, run_id, &rows).await
+            self.run_steps(&mut tx, run_id, &rows).await
         })
     }
 

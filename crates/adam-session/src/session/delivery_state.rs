@@ -63,12 +63,73 @@ fn transition_source_matches(
     Ok(actual == expected)
 }
 
+#[path = "delivery_state_cache.rs"]
+pub mod cache;
+
 pub(crate) struct DeliveryState {
     pub terminal: SessionTerminalState,
     pub records: Vec<SessionJournalRecord>,
     pub events: Vec<Event>,
     pub steps: Vec<Step>,
-    parsed_bindings: BTreeMap<(String, Option<u32>, u64), (Vec<u8>, SourceBinding)>,
+    parsed_bindings: cache::ParsedBindings,
+}
+
+/// Parses one publication's source binding and verifies it against the run's actual steps and
+/// events, exactly as a full rebuild checks it.
+fn verified_binding(
+    run_id: &str,
+    record: &adam_workflow::store::PublicationRecord,
+    events: &[Event],
+    steps: &[Step],
+) -> SessionResult<SourceBinding> {
+    let binding: SourceBinding = serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+    if binding.schema != 1
+        || binding.run_id != run_id
+        || binding.publisher_step_id != record.key.step_id
+    {
+        return Err(invalid());
+    }
+    let native = steps
+        .iter()
+        .find(|step| step.step_id == binding.publisher_step_id && step.run_id == run_id)
+        .ok_or_else(invalid)?;
+    if native.input != binding.original_input {
+        return Err(invalid());
+    }
+    if let SourceDetail::Normalized { event, .. } = &binding.detail {
+        let expected = adam_protocol::encode_message_stream_event(event);
+        if !record.appends.iter().any(|append| {
+            append.name == "default"
+                && append.chunks.len() == 1
+                && append.chunks[0].as_slice() == expected.as_ref()
+        }) {
+            return Err(invalid());
+        }
+    }
+    for completed in &binding.completed {
+        verify_completed(run_id, completed, steps, events)?;
+    }
+    if !transition_source_matches(&binding, &record.binding, &record.transition)? {
+        return Err(invalid());
+    }
+    Ok(binding)
+}
+
+/// Loads a session's delivery state as a turn step does, returning its fold and record count.
+#[cfg(feature = "test-seams")]
+pub async fn load_for_test(
+    store: &SharedStore,
+    run_id: &str,
+) -> SessionResult<Option<(SessionTerminalState, usize)>> {
+    Ok(DeliveryState::load(store, run_id)
+        .await?
+        .map(|state| (state.terminal, state.records.len())))
+}
+
+/// Drops the verified prefix kept for `run_id`, so the next load rebuilds it from the start.
+#[cfg(feature = "test-seams")]
+pub fn forget_for_test(run_id: &str) {
+    cache::forget(run_id);
 }
 
 pub(crate) fn invalid() -> SessionError {
@@ -76,8 +137,8 @@ pub(crate) fn invalid() -> SessionError {
 }
 
 impl DeliveryState {
-    // Scoped to one immutable native read. Exact bytes key the parsed evidence; nothing is
-    // retained across a writer fence or used to skip source/ownership validation.
+    // Exact bytes key the parsed evidence. A binding is kept with the verified journal prefix
+    // (see `cache`), never used to skip source or ownership validation of a new record.
     pub(crate) fn source_binding<'a>(
         &'a self,
         record: &adam_workflow::store::PublicationRecord,
@@ -87,24 +148,62 @@ impl DeliveryState {
             record.key.attempt,
             record.key.ordinal,
         )) {
-            Some((bytes, binding)) if *bytes == record.binding => {
-                Ok(std::borrow::Cow::Borrowed(binding))
-            }
+            Some(entry) if entry.0 == record.binding => Ok(std::borrow::Cow::Borrowed(&entry.1)),
             _ => Ok(std::borrow::Cow::Owned(
                 serde_json::from_slice(&record.binding).map_err(|_| invalid())?,
             )),
         }
     }
     pub(crate) async fn load(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
+        let loaded = Self::load_with_prefix(store, run_id).await;
+        if !matches!(loaded, Ok(Some(_))) {
+            cache::forget(run_id);
+        }
+        loaded
+    }
+
+    async fn load_with_prefix(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
         let info = store
             .stream_info(run_id, PUBLICATION_RECEIPTS_STREAM)
             .await?;
         if info.tail_index < 0 {
             return Ok(None);
         }
-        let mut records = Vec::new();
         let end = u64::try_from(info.tail_index + 1).map_err(|_| invalid())?;
-        let mut next = 0;
+        // Reuse the verified prefix only while the journal still holds exactly its last record.
+        let mut reused = None;
+        if let Some(prefix) = cache::kept(store, run_id) {
+            let count = prefix.records.len() as u64;
+            if count <= end {
+                let page = store
+                    .stream_chunks(run_id, PUBLICATION_RECEIPTS_STREAM, count - 1, 1)
+                    .await?;
+                if page.start_index == count - 1
+                    && page.chunks.len() == 1
+                    && page.chunks[0].as_ref() == prefix.last_record.as_slice()
+                {
+                    reused = Some(prefix);
+                }
+            }
+        }
+        let mut kept_events = None;
+        if let Some(prefix) = &reused {
+            kept_events = cache::extend_events(store, run_id, &prefix.events).await?;
+            if kept_events.is_none() {
+                reused = None;
+            }
+        }
+        if reused.is_none() {
+            cache::note_full_rebuild();
+        }
+        let start = reused
+            .as_ref()
+            .map_or(0, |prefix| prefix.records.len() as u64);
+        let (mut records, mut last_record) = match &reused {
+            Some(prefix) => (prefix.records.clone(), prefix.last_record.clone()),
+            None => (Vec::new(), Vec::new()),
+        };
+        let mut next = start;
         while next < end {
             let page = store
                 .stream_chunks(
@@ -140,68 +239,73 @@ impl DeliveryState {
                     }
                 }
                 records.push(record);
+                last_record = bytes.to_vec();
                 next += 1;
                 if next > end {
                     return Err(invalid());
                 }
             }
         }
-        let events = adam_workflow::store::load_all_events(store.as_ref(), run_id).await?;
+        let events = match kept_events {
+            Some(events) => events,
+            None => adam_workflow::store::load_all_events(store.as_ref(), run_id).await?,
+        };
         let steps = store.list_steps(run_id).await?;
-        Self::from_fresh_state(run_id, records, events, steps)
+        let (terminal, bindings) = match reused {
+            Some(prefix) => (prefix.terminal, prefix.bindings),
+            None => (None, cache::ParsedBindings::new()),
+        };
+        let start = start as usize;
+        let Some(state) =
+            Self::extend_verified(run_id, records, start, terminal, bindings, events, steps)?
+        else {
+            return Err(invalid());
+        };
+        cache::keep(
+            store,
+            run_id,
+            state.records.clone(),
+            last_record,
+            Some(state.terminal.clone()),
+            state.parsed_bindings.clone(),
+            state.events.clone(),
+        );
+        Ok(Some(state))
     }
 
-    fn from_fresh_state(
+    /// Folds and verifies `records[start..]` onto the already verified prefix `records[..start]`
+    /// (its fold `terminal` and parsed `bindings`), with the same checks a full rebuild applies
+    /// to each record, then validates the whole state's model and call publications.
+    fn extend_verified(
         run_id: &str,
         records: Vec<SessionJournalRecord>,
+        start: usize,
+        terminal: Option<SessionTerminalState>,
+        mut parsed_bindings: cache::ParsedBindings,
         events: Vec<Event>,
         steps: Vec<Step>,
     ) -> SessionResult<Option<Self>> {
-        let Some(terminal) = SessionTerminalState::fold(run_id, &records, &events, &steps)? else {
+        let Some(terminal) = SessionTerminalState::fold_from(
+            run_id,
+            terminal,
+            start,
+            &records[start..],
+            &events,
+            &steps,
+        )?
+        else {
             return Err(invalid());
         };
-        let mut parsed_bindings = BTreeMap::new();
-        for record in &records {
+        for record in &records[start..] {
             if let SessionJournalRecord::Publication(record) = record {
-                let binding: SourceBinding =
-                    serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
-                if binding.schema != 1
-                    || binding.run_id != run_id
-                    || binding.publisher_step_id != record.key.step_id
-                {
-                    return Err(invalid());
-                }
-                let native = steps
-                    .iter()
-                    .find(|step| step.step_id == binding.publisher_step_id && step.run_id == run_id)
-                    .ok_or_else(invalid)?;
-                if native.input != binding.original_input {
-                    return Err(invalid());
-                }
-                if let SourceDetail::Normalized { event, .. } = &binding.detail {
-                    let expected = adam_protocol::encode_message_stream_event(event);
-                    if !record.appends.iter().any(|append| {
-                        append.name == "default"
-                            && append.chunks.len() == 1
-                            && append.chunks[0].as_slice() == expected.as_ref()
-                    }) {
-                        return Err(invalid());
-                    }
-                }
-
-                for completed in &binding.completed {
-                    verify_completed(run_id, completed, &steps, &events)?;
-                }
-                if !transition_source_matches(&binding, &record.binding, &record.transition)? {
-                    return Err(invalid());
-                }
+                let binding = verified_binding(run_id, record, &events, &steps)?;
                 parsed_bindings.insert(
                     (
                         record.key.step_id.clone(),
                         record.key.attempt,
                         record.key.ordinal,
                     ),
-                    (record.binding.clone(), binding),
+                    std::sync::Arc::new((record.binding.clone(), binding)),
                 );
             }
         }
