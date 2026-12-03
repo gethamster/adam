@@ -18,12 +18,16 @@ use crate::BoxError;
 use crate::state::AppState;
 
 /// Deployment-owned Queue routing; inbound data never selects credentials or service endpoints.
+/// Production renewal cadence for a held delivery's lease.
+const DEFAULT_LEASE_RENEWAL_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct SchedulePullConfig {
     provider: VercelScheduleProvider,
     regions: Vec<String>,
     consumer_group: String,
     idle_interval: Duration,
+    renewal_interval: Duration,
     deployment: Option<String>,
     queue_base_url: Arc<dyn Fn(&str) -> Result<String, BoxError> + Send + Sync>,
 }
@@ -65,9 +69,19 @@ impl SchedulePullConfig {
             regions,
             consumer_group,
             idle_interval,
+            renewal_interval: DEFAULT_LEASE_RENEWAL_INTERVAL,
             deployment: None,
             queue_base_url: Arc::new(|region| Ok(format!("https://{region}.vercel-queue.com"))),
         })
+    }
+    /// How often a held delivery's lease is renewed while its handler runs. Each renewal extends
+    /// visibility to 300 s, so any nonzero interval well under that keeps the lease alive.
+    pub fn with_lease_renewal_interval(mut self, interval: Duration) -> Result<Self, BoxError> {
+        if interval.is_zero() || interval >= Duration::from_secs(300) {
+            return Err("Schedule lease renewal needs an interval between zero and 300 s.".into());
+        }
+        self.renewal_interval = interval;
+        Ok(self)
     }
     /// Explicitly selects unpinned (None) or one exact deployment for every lease operation.
     pub fn with_deployment_id(mut self, deployment: Option<String>) -> Self {
@@ -198,7 +212,7 @@ pub async fn poll_once(
         abort,
     });
     let mut handling = std::pin::pin!(handling);
-    let mut renewal = tokio::time::interval(Duration::from_secs(60));
+    let mut renewal = tokio::time::interval(config.renewal_interval);
     renewal.tick().await;
     let outcome = loop {
         tokio::select! {
