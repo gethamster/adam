@@ -637,13 +637,42 @@ pub(super) async fn child_question_sources(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_paths() {
+    independent_child_question_sources(false).await;
+}
+
+/// After the cold restart, the child's relayed-input step loses its completion once after its
+/// publication committed, so it runs again. The re-run adopts its own publication.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_child_question_sources_survive_a_relayed_input_step_running_again() {
+    independent_child_question_sources(true).await;
+}
+
+async fn independent_child_question_sources(replay: bool) {
     for ownership in [Ownership::Background, Ownership::GeneratedProgram] {
         let directory = std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT")
             .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
             .unwrap();
+        let replayed = Arc::new(std::sync::Mutex::new(None));
+        let armed = replayed.clone();
         let mut active = Some(
             Fixture::start_with_routes(
-                move |app, observed| independent_source_app(app, observed, ownership),
+                move |app, observed| {
+                    let mut app = independent_source_app(app, observed, ownership);
+                    if !replay {
+                        return app;
+                    }
+                    let original = app.store_wrapper.take().expect("actual SQLite wrapper");
+                    app.with_store(move |inner| {
+                        let store = Arc::new(adam_workflow::testing::ChaosStore::new(
+                            original(inner),
+                            usize::MAX,
+                            adam_workflow::testing::ChaosMode::AfterCommit,
+                        ));
+                        store.arm_any_step_completion_failure("publishRelayedInput", 1);
+                        *armed.lock().unwrap() = Some(store.clone());
+                        store
+                    })
+                },
                 false,
                 Some(directory),
             )
@@ -915,6 +944,18 @@ async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_p
                         .filter(|request| request["requestId"] == *id)
                         .count(),
                     1
+                );
+            }
+            if replay {
+                let store = replayed
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .expect("armed replay store");
+                assert_eq!(
+                    store.failures(),
+                    1,
+                    "the relayed-input completion was lost once"
                 );
             }
         })
