@@ -77,15 +77,28 @@ fn management<'a>(fixture: &'a Fixture, service: &'a Service) -> BoxFuture<'a, R
             .expect("the real request policy observed the prepared create");
         assert_eq!(policy_input["payload"]["preparedRevision"], 0);
         assert_eq!(policy_input["payload"]["note"], "owned reminder");
-        let steps = fixture
-            .database
-            .list_steps(session.session_id())
-            .await
-            .unwrap();
+        // The turn reports its request before the step holding the prepared snapshot commits,
+        // so the snapshot can trail the turn result briefly. A bounded wait in the test.
+        #[allow(clippy::disallowed_methods)]
+        let prepared = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let steps = fixture
+                    .database
+                    .list_steps(session.session_id())
+                    .await
+                    .unwrap();
+                if serde_json::to_string(&steps)
+                    .unwrap()
+                    .contains("schedulePreparedWrites")
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await;
         assert!(
-            serde_json::to_string(&steps)
-                .unwrap()
-                .contains("schedulePreparedWrites"),
+            prepared.is_ok(),
             "prepared snapshot is in real SQLite native step state"
         );
         for caller in [Some("bob"), None] {
