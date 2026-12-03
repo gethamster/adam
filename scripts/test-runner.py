@@ -20,6 +20,7 @@ stopped one with `error: test timed out after N s, to rerun pass ...`.
 Exits 0 when every binary passed, 101 otherwise.
 """
 import argparse
+import functools
 import json
 import os
 import signal
@@ -93,14 +94,22 @@ def serial_names(path):
     return names
 
 
+@functools.cache
+def toolchain_libraries():
+    """The toolchain's library directories, which cargo puts on the search path: a proc-macro
+    crate's test binary links the standard library dynamically."""
+    return [subprocess.run(['rustc', '--print', 'target-libdir'], check=True, capture_output=True,
+                           text=True).stdout.strip()]
+
+
 def environment(binary):
     """What cargo itself sets when it runs a test binary."""
     env = dict(os.environ)
     env['CARGO_MANIFEST_DIR'] = str(Path(binary.manifest).parent)
     env['CARGO_PKG_NAME'] = binary.package
-    deps = str(Path(binary.executable).parent)
+    search = os.pathsep.join([str(Path(binary.executable).parent), *toolchain_libraries()])
     for key in ('LD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH'):
-        env[key] = deps + (os.pathsep + env[key] if env.get(key) else '')
+        env[key] = search + (os.pathsep + env[key] if env.get(key) else '')
     return env
 
 
