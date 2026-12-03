@@ -350,8 +350,9 @@ impl SqliteStore {
     /// It is a file in its own temporary directory rather than `sqlite::memory:`: an in-memory
     /// database exists only on the connection that created it, so when the pool replaces its
     /// connection (for example after a query is cancelled) the replacement opened an empty
-    /// database and every later read failed with "no such table". One pooled connection keeps
-    /// the previous serialized access.
+    /// database and every later read failed with "no such table". The file is shared by every
+    /// pooled connection, so this store pools like a deployed one; writers still queue on
+    /// `write_lock`.
     pub async fn in_memory() -> Result<Self, WorldError> {
         let directory = tempfile::Builder::new()
             .prefix("adam-workflow-store-")
@@ -363,7 +364,7 @@ impl SqliteStore {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(10));
-        let mut store = Self::connect_with(options, 1).await?;
+        let mut store = Self::connect_with(options, 8).await?;
         store._scratch = Some(Arc::new(directory));
         Ok(store)
     }

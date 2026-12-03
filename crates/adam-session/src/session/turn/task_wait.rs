@@ -313,6 +313,7 @@ impl SessionExecution {
                 .map(WaitEvent::Runtime);
         }
         loop {
+            let mut fired = None;
             if turn.abort.is_cancelled() {
                 return Ok(WaitEvent::Runtime(RuntimeEvent::Cancelled));
             }
@@ -323,7 +324,21 @@ impl SessionExecution {
                 let input = self.inbox.next_received().fuse();
                 let timer = waits.next_timeout().fuse();
                 futures::pin_mut!(input, timer);
-                futures::select_biased! {payload=input=>payload,call=timer=>return Ok(WaitEvent::Timeout(call?))}
+                let timed_out = futures::select_biased! {
+                    payload = input => Err(payload),
+                    call = timer => Ok(call),
+                };
+                match timed_out {
+                    Err(payload) => payload,
+                    // The inbox already took this input's hook: finish reading and admitting it,
+                    // then report the timeout. Dropping the read mid-classification loses the
+                    // input (a person's answer, say) and latches the inbox as interrupted.
+                    Ok(call) if self.inbox.is_classifying() => {
+                        fired = Some(call?);
+                        input.await
+                    }
+                    Ok(call) => return Ok(WaitEvent::Timeout(call?)),
+                }
             };
             let payload = received?.ok_or_else(|| {
                 SessionError::message("Session inbox closed before task wait completed.")
@@ -331,6 +346,9 @@ impl SessionExecution {
             self.admit(turn, cursor, queue, &payload).await?;
             waits.capture_deliveries(queue);
             self.route_admitted_to_children(turn, cursor, queue).await?;
+            if let Some(call) = fired {
+                return Ok(WaitEvent::Timeout(call));
+            }
             if turn.runtime_events.lock().is_empty() {
                 return Ok(WaitEvent::Runtime(RuntimeEvent::InputRouted));
             }
