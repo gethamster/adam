@@ -408,8 +408,45 @@ fn install_bundle_snapshot() {
 }
 
 /// The tests share process-wide state (the default child-session runtime, the compiled-bundle
-/// cache one of them deliberately empties), so they run one at a time.
+/// cache one of them deliberately empties), so within one process they run one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const ISOLATED_TEST: &str = "ADAM_CHILD_SESSION_STEPS_ISOLATED";
+/// Each test runs in its own process, so its process-wide state is its own and a few of them
+/// can run at once; run one after another, the binary took the sum of all of them.
+static ISOLATED_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+
+/// In the test harness's process, runs the named test in a child process of this binary and
+/// returns `true`; in that child, returns `false` so the test body runs.
+async fn run_isolated(module: &str, test: &str) -> bool {
+    if std::env::var_os(ISOLATED_TEST).is_some() {
+        return false;
+    }
+    let name = match module.split_once("::") {
+        Some((_, path)) => format!("{path}::{test}"),
+        None => test.to_owned(),
+    };
+    let _slot = ISOLATED_SLOTS.acquire().await.unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(120),
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--test-threads=1"])
+            .env(ISOLATED_TEST, "1")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{name} did not finish within 120 s in its own process"))
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name}:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
 
 /// One engine + session runtime with the real subagent tier installed behind [`Counting`].
 async fn harness() -> (Arc<Engine>, Arc<SessionRuntime>) {
@@ -496,6 +533,14 @@ async fn event_types(runtime: &Arc<SessionRuntime>, session_id: &str) -> Vec<&'s
 /// journal each time; every child call still runs exactly once.
 #[tokio::test]
 async fn a_replayed_session_body_does_not_re_execute_its_child_calls() {
+    if crate::run_isolated(
+        module_path!(),
+        "a_replayed_session_body_does_not_re_execute_its_child_calls",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime) = harness().await;
     let handle = runtime
@@ -551,6 +596,14 @@ async fn a_replayed_session_body_does_not_re_execute_its_child_calls() {
 /// non-durable future (a replay divergence to the executor) and the session never completed.
 #[tokio::test]
 async fn a_session_ends_while_the_compiled_bundle_is_still_loading() {
+    if crate::run_isolated(
+        module_path!(),
+        "a_session_ends_while_the_compiled_bundle_is_still_loading",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime) = harness().await;
     let handle = runtime

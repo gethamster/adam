@@ -238,6 +238,14 @@ fn assert_held(events: &[JsonValue], turn: &JsonValue) {
 }
 #[tokio::test]
 async fn workflow_signins_and_partial_questions_hold_one_receiving_turn_until_result() {
+    if crate::run_isolated(
+        module_path!(),
+        "workflow_signins_and_partial_questions_hold_one_receiving_turn_until_result",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     COMPLETIONS.store(0, Ordering::SeqCst);
     adam_session::workflow_callback_url::install_deployment_origin("https://fixture.example");

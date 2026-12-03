@@ -3,6 +3,14 @@ use super::*;
 
 #[tokio::test]
 async fn session_approval_retains_its_turn_until_the_authored_workflow_settles() {
+    if crate::run_isolated(
+        module_path!(),
+        "session_approval_retains_its_turn_until_the_authored_workflow_settles",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session) = setup_named(Some(true), true, "approve_person").await;
     let initial = events(&runtime, &session).await;
@@ -101,6 +109,14 @@ async fn respond(
 
 #[tokio::test]
 async fn partial_and_refused_approval_answers_keep_one_owner_and_standing_consent() {
+    if crate::run_isolated(
+        module_path!(),
+        "partial_and_refused_approval_answers_keep_one_owner_and_standing_consent",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session) =
         setup_named_count(Some(true), true, "approve_person", 2).await;
@@ -170,6 +186,14 @@ async fn partial_and_refused_approval_answers_keep_one_owner_and_standing_consen
 
 #[tokio::test]
 async fn owner_steering_and_controls_retire_pending_approval_before_late_answers() {
+    if crate::run_isolated(
+        module_path!(),
+        "owner_steering_and_controls_retire_pending_approval_before_late_answers",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     for command in ["steer", "cancel", "reset"] {
         let (engine, runtime, prompts, session) =
@@ -255,6 +279,14 @@ async fn owner_steering_and_controls_retire_pending_approval_before_late_answers
 
 #[tokio::test]
 async fn cancellation_preserves_accepted_approval_audit_but_stops_both_unstarted_calls() {
+    if crate::run_isolated(
+        module_path!(),
+        "cancellation_preserves_accepted_approval_audit_but_stops_both_unstarted_calls",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session) =
         setup_named_count(Some(true), true, "approve_person", 2).await;
@@ -310,6 +342,14 @@ async fn cancellation_preserves_accepted_approval_audit_but_stops_both_unstarted
 
 #[tokio::test]
 async fn foreign_speaker_text_waits_until_the_approval_owner_finishes() {
+    if crate::run_isolated(
+        module_path!(),
+        "foreign_speaker_text_waits_until_the_approval_owner_finishes",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session) = setup_named(Some(true), true, "approve_person").await;
     let requests = approvals(&events(&runtime, &session).await);

@@ -600,6 +600,14 @@ async fn race(answer_first: bool) {
 
 #[tokio::test]
 async fn session_channel_orders_question_answers_and_individual_withdrawals() {
+    if crate::run_isolated(
+        module_path!(),
+        "session_channel_orders_question_answers_and_individual_withdrawals",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     race(true).await;
     race(false).await;
@@ -607,6 +615,14 @@ async fn session_channel_orders_question_answers_and_individual_withdrawals() {
 
 #[tokio::test]
 async fn session_channel_steering_withdraws_asks_and_resumes_the_same_turn() {
+    if crate::run_isolated(
+        module_path!(),
+        "session_channel_steering_withdraws_asks_and_resumes_the_same_turn",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session) = setup_with(Some(true), false).await;
     let initial = events(&runtime, &session).await;
@@ -679,6 +695,14 @@ async fn session_channel_steering_withdraws_asks_and_resumes_the_same_turn() {
 
 #[tokio::test]
 async fn session_channel_without_input_capability_returns_unavailable_without_questions() {
+    if crate::run_isolated(
+        module_path!(),
+        "session_channel_without_input_capability_returns_unavailable_without_questions",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     for capability in [None, Some(false)] {
         let (engine, runtime, prompts, session) = setup(capability).await;

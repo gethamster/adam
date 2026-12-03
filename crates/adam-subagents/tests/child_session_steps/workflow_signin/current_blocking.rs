@@ -54,30 +54,86 @@ async fn wait_interaction(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_workflow_signins_publish_current_attempts_and_preserve_their_turn_across_reopen()
 {
+    if crate::run_isolated(
+        module_path!(),
+        "blocking_workflow_signins_publish_current_attempts_and_preserve_their_turn_across_reopen",
+    )
+    .await
+    {
+        return;
+    }
     scenario(false, false, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_blocking_signin_withdraws_only_its_original_owned_attempt() {
+    if crate::run_isolated(
+        module_path!(),
+        "cancelling_a_blocking_signin_withdraws_only_its_original_owned_attempt",
+    )
+    .await
+    {
+        return;
+    }
     scenario(true, false, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_workflow_signins_publish_current_attempts_and_preserve_parent_ownership() {
+    if crate::run_isolated(
+        module_path!(),
+        "nested_workflow_signins_publish_current_attempts_and_preserve_parent_ownership",
+    )
+    .await
+    {
+        return;
+    }
     scenario(false, true, false, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_nested_signin_withdraws_its_original_parent_attempt() {
+    if crate::run_isolated(
+        module_path!(),
+        "cancelling_a_nested_signin_withdraws_its_original_parent_attempt",
+    )
+    .await
+    {
+        return;
+    }
     scenario(true, true, false, false, true).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_question_response_with_both_answers_waits_for_actual_completion() {
+    if crate::run_isolated(
+        module_path!(),
+        "nested_question_response_with_both_answers_waits_for_actual_completion",
+    )
+    .await
+    {
+        return;
+    }
     scenario(false, true, true, false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partial_nested_answer_survives_parent_owner_sqlite_reopen() {
+    if crate::run_isolated(
+        module_path!(),
+        "partial_nested_answer_survives_parent_owner_sqlite_reopen",
+    )
+    .await
+    {
+        return;
+    }
     scenario(false, true, false, true, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_nested_child_has_one_current_opening_and_its_own_call_lifecycle() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_nested_child_has_one_current_opening_and_its_own_call_lifecycle",
+    )
+    .await
+    {
+        return;
+    }
     scenario(false, true, false, true, true).await;
 }
 async fn scenario(

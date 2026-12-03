@@ -5,10 +5,26 @@ use adam_model::mock::{MockModelResponse, MockModelToolCall};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_signin_has_one_current_opening_and_native_completion_across_reopen() {
+    if crate::run_isolated(
+        module_path!(),
+        "a_task_signin_has_one_current_opening_and_native_completion_across_reopen",
+    )
+    .await
+    {
+        return;
+    }
     scenario(false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_task_cancellation_settles_its_signin_without_a_provider_exchange() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_task_cancellation_settles_its_signin_without_a_provider_exchange",
+    )
+    .await
+    {
+        return;
+    }
     scenario(true).await;
 }
 async fn scenario(cancel: bool) {
