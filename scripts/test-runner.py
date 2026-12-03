@@ -7,6 +7,9 @@ tests wait out their own timeouts used the release build's whole test budget
 This runs JOBS binaries at a time. A binary that runs past its cap is stopped
 and reported as timed out, so a hang is a visible failure, not lost coverage.
 
+Binaries named in the caps file get their own longer cap and start first, so a known
+long binary does not run past the deadline at the end of the queue.
+
 Binaries named in the serial file share state with each other (a fixed port,
 or nested cargo builds on the shared target directory and cargo cache). They
 run one at a time in their own lane, beside the parallel lanes.
@@ -83,6 +86,18 @@ def build(command):
     return binaries, process.wait()
 
 
+def binary_caps(path):
+    """(package, target) -> seconds from PATH's `package target seconds` lines; text after # is
+    a comment."""
+    caps = {}
+    if path:
+        for line in Path(path).read_text(encoding='utf-8').splitlines():
+            words = line.split('#', 1)[0].split()
+            if len(words) == 3:
+                caps[(words[0], words[1])] = int(words[2])
+    return caps
+
+
 def serial_names(path):
     """`package target` pairs from PATH; text after # is a comment."""
     names = set()
@@ -153,8 +168,9 @@ def execute(binary, cap):
 
 
 class Runner:
-    def __init__(self, deadline, cap, serial_cap):
+    def __init__(self, deadline, cap, serial_cap, caps=None):
         self.deadline, self.cap, self.serial_cap = deadline, cap, serial_cap
+        self.caps = caps or {}
         self.lock = threading.Lock()
         self.failed = False
 
@@ -171,7 +187,8 @@ class Runner:
                     continue
             started = time.monotonic()
             try:
-                text, code, timed_out = execute(binary, min(cap, left))
+                own = self.caps.get((binary.package, binary.name), cap)
+                text, code, timed_out = execute(binary, min(own, left))
             except Exception as error:  # noqa: BLE001 - a runner fault must not drop the binary
                 text, code, timed_out = f'test runner could not run this binary: {error!r}\n', -1, False
             seconds = round(time.monotonic() - started)
@@ -192,6 +209,7 @@ def main():
     parser.add_argument('--binary-timeout', type=int, default=120, help='seconds one binary may run')
     parser.add_argument('--serial-file', help='file of `package target` lines run one at a time')
     parser.add_argument('--serial-timeout', type=int, default=300, help='seconds one serial binary may run')
+    parser.add_argument('--caps-file', help='file of `package target seconds` lines with their own cap')
     parser.add_argument('command', nargs=argparse.REMAINDER, help='-- then the cargo test --no-run command')
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
@@ -201,9 +219,12 @@ def main():
     binaries, built = build(command)
     serial = serial_names(args.serial_file)
     alone = deque(b for b in binaries if (b.package, b.name) in serial)
-    rest = deque(b for b in binaries if (b.package, b.name) not in serial)
+    caps = binary_caps(args.caps_file)
+    # Known long binaries start first, longest first, so none is left for the deadline.
+    rest = deque(sorted((b for b in binaries if (b.package, b.name) not in serial),
+                        key=lambda b: -caps.get((b.package, b.name), 0)))
     print(f'     Planned {len(binaries)} test binaries ({len(alone)} one at a time)', flush=True)
-    runner = Runner(deadline, args.binary_timeout, args.serial_timeout)
+    runner = Runner(deadline, args.binary_timeout, args.serial_timeout, caps)
     lanes = [threading.Thread(target=runner.lane, args=(alone, args.serial_timeout))] if alone else []
     lanes += [threading.Thread(target=runner.lane, args=(rest, args.binary_timeout))
               for _ in range(max(args.jobs - len(lanes), 1))]
