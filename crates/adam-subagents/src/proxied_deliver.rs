@@ -909,7 +909,7 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
                     &mut parent_payloads,
                     &mut parent_indices,
                     &child,
-                    &task_id,
+                    Some(&task_id),
                 );
                 continue;
             };
@@ -943,7 +943,7 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
                         &mut parent_payloads,
                         &mut parent_indices,
                         &child,
-                        &task_id,
+                        Some(&task_id),
                     );
                 }
                 TaskAnswerDelivery::Delivered => {
@@ -995,13 +995,34 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
                 payloads: child.payloads.clone(),
                 ..delivery.clone()
             };
-            transport
+            match transport
                 .resume_child_inbox(
                     &child.child_continuation_token,
                     child.child_session_inbox.as_ref(),
                     child_delivery,
                 )
-                .await?
+                .await
+            {
+                Ok(receipt) => receipt,
+                // A child whose inbox is gone cannot take the answer. Withdraw only its forwarded
+                // questions and keep the answer with this session, instead of failing the session.
+                Err(error) if error.is_inactive_command_target() => {
+                    tracing::warn!(
+                        child = %child.child_continuation_token,
+                        "A child session's inbox is gone; its forwarded question is withdrawn and the answer stays with this session."
+                    );
+                    merge_stranded_responses(
+                        &mut parent_payloads,
+                        &mut parent_indices,
+                        &child,
+                        None,
+                    );
+                    session = retire_proxy_input_requests(&session, &child.retire_request_ids);
+                    retired = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         };
         for (scope, sources) in &answer_scopes {
             session.state = crate::answer_receipts::acknowledge_answer(
@@ -1162,13 +1183,13 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
     })
 }
 
-/// Answers to a task that finished mid-flight rejoin the parent-local remainder, where the model
-/// sees them as stale rather than silently vanishing (`mergeStrandedResponses`).
+/// Answers to a task or child that finished mid-flight rejoin the parent-local remainder, where
+/// the model sees them as stale rather than silently vanishing (`mergeStrandedResponses`).
 fn merge_stranded_responses(
     parent_payloads: &mut BTreeMap<usize, DeliverPayload>,
     parent_indices: &mut BTreeMap<usize, Vec<Option<usize>>>,
     child: &ChildBucket,
-    task_id: &str,
+    task_id: Option<&str>,
 ) {
     for (child_payload_index, payload) in child.payloads.iter().enumerate() {
         let Some(source_payload_index) = child.source_payload_indexes.get(child_payload_index)
@@ -1180,7 +1201,10 @@ fn merge_stranded_responses(
             .iter()
             .flatten()
             .map(|response| InputResponse {
-                request_id: create_task_input_request_id(task_id, &response.request_id),
+                request_id: task_id.map_or_else(
+                    || response.request_id.clone(),
+                    |task_id| create_task_input_request_id(task_id, &response.request_id),
+                ),
                 ..response.clone()
             })
             .collect();
@@ -1260,6 +1284,7 @@ mod tests {
     struct Recorder {
         calls: Mutex<Vec<Call>>,
         task_results: Mutex<VecDeque<SessionResult<TaskAnswerDelivery>>>,
+        child_inbox_missing: bool,
     }
 
     impl Recorder {
@@ -1308,10 +1333,17 @@ mod tests {
                 None => child_continuation_token.to_string(),
             };
             self.calls.lock().unwrap().push(Call::ChildInbox {
-                address,
+                address: address.clone(),
                 delivery: serde_json::to_value(delivery).unwrap(),
             });
-            Box::pin(async { Ok(None) })
+            let missing = self.child_inbox_missing;
+            Box::pin(async move {
+                if missing {
+                    Err(SessionError::HookNotFound(address))
+                } else {
+                    Ok(None)
+                }
+            })
         }
         fn post_remote_answers<'a>(
             &'a self,
@@ -1776,6 +1808,44 @@ mod tests {
                     "payloads": [{ "inputResponses": [{ "requestId": "request-1", "text": "yes" }] }],
                 }),
             }]
+        );
+    }
+
+    /// A child whose inbox is gone neither fails the parent nor loses the answer: only its
+    /// forwarded question is withdrawn and the answer stays in the parent's remainder.
+    #[tokio::test]
+    async fn a_missing_child_inbox_withdraws_only_that_childs_question() {
+        let state = create_durable_session_state(&with_routes(
+            session(None),
+            "gone-child",
+            vec![(
+                "request-1",
+                json!({ "childContinuationToken": "gone-child", "kind": "question" }),
+            )],
+        ));
+        let recorder = Recorder {
+            child_inbox_missing: true,
+            ..Default::default()
+        };
+        let routed = route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            deliver(json!({ "payloads": [{ "inputResponses": [{ "requestId": "request-1", "text": "yes" }] }] })),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("a missing child inbox does not fail the parent");
+        assert_eq!(recorder.calls().len(), 1, "the child was tried once");
+        assert_eq!(
+            remainder(&routed).expect("the answer stays with the parent")["payloads"][0]["inputResponses"],
+            json!([{ "requestId": "request-1", "text": "yes" }])
+        );
+        assert!(
+            !get_proxy_input_requests(routed_state(&routed, &state).session_state())
+                .contains_key("request-1"),
+            "the gone child's question is withdrawn"
         );
     }
 
