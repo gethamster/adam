@@ -127,6 +127,9 @@ pub(super) async fn run(root: &Path, peer: &peer::Peer) {
         "unread accepted B survives cancellation as its original delivery"
     );
 
+    // The cancelled task's own notice to the parent runs as its own turn after B; it belongs
+    // before the late-callback boundary, not after it.
+    wait_cancel_notice(&fixture, &parent).await;
     fixture.pause_worker().await;
     let before_late = fixture.events(&parent).await;
     let before_steps = fixture.engine.store().list_steps(&parent).await.unwrap();
@@ -226,9 +229,35 @@ async fn wait_retirement(
                 }), "the cancelled task releases its actual child owner");
                 return after;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.expect("accepted task cancel must commit native task/route retirement and dispose its reply capability")
+}
+
+async fn wait_cancel_notice(fixture: &runtime::Fixture, parent: &str) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let events = fixture.events(parent).await;
+            let notice = events.iter().find(|event| {
+                event["type"] == "message.received"
+                    && event["data"]["kind"] == "execution.background_task"
+                    && event["data"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.ends_with("is cancelled."))
+            });
+            if let Some(notice) = notice
+                && events.iter().any(|event| {
+                    event["type"] == "turn.completed"
+                        && event["data"]["turnId"] == notice["data"]["turnId"]
+                })
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the cancelled task's notice turn completes before late callbacks are tested")
 }
 
 async fn wait_b(fixture: &runtime::Fixture, parent: &str) -> Value {
@@ -240,7 +269,7 @@ async fn wait_b(fixture: &runtime::Fixture, parent: &str) -> Value {
                 assert!(completions.len() <= 1,"B cannot be consumed twice");
                 if let Some(completed) = completions.first() { return (*completed).clone(); }
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.expect("original already-admitted unread B must still complete under the native cancellation contract")
 }
