@@ -498,19 +498,25 @@ fn session_timeout_ends_the_session() {
     let sid = session_id(&created);
     await_waiting(&server, &sid, 1, 90);
 
-    let deadline = Instant::now() + Duration::from_secs(90);
+    // A timed-out session's run expires with its history, so a later read is answered
+    // `410 session_expired`. Only a read that lands in the moment between the terminal event
+    // and the expiry sees that event, so either answer proves the timeout.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let stream = read_stream(&server, &sid, 0);
         let types = stream.event_types();
-        if types
-            .iter()
-            .any(|t| matches!(t.as_str(), "session.completed" | "session.ended"))
+        let expired = stream.status() == 410 && stream.body.contains("\"session_expired\"");
+        if expired
+            || types
+                .iter()
+                .any(|t| matches!(t.as_str(), "session.completed" | "session.ended"))
         {
             break;
         }
         assert!(
             Instant::now() <= deadline,
-            "the session never timed out: {types:?}\n--- server log ---\n{}",
+            "the session never timed out: status {} {types:?}\n--- server log ---\n{}",
+            stream.status(),
             server.logs()
         );
         std::thread::sleep(Duration::from_millis(500));

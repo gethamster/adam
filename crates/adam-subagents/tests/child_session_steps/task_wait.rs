@@ -220,6 +220,14 @@ async fn release(engine: &Arc<Engine>, prompts: &Prompts, job: &str) {
 }
 #[tokio::test]
 async fn native_task_wait_without_work_returns_original_call_immediately() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_task_wait_without_work_returns_original_call_immediately",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (_engine, runtime, prompts, session, worker) = setup_wait(0, json!({})).await;
     assert_eq!(prompts.lock().unwrap().len(), 2);
@@ -237,6 +245,14 @@ async fn native_task_wait_without_work_returns_original_call_immediately() {
 }
 #[tokio::test]
 async fn native_task_wait_first_result_resumes_same_turn_and_keeps_other_work_alive() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_task_wait_first_result_resumes_same_turn_and_keeps_other_work_alive",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session, worker) = setup_wait(2, json!({})).await;
     assert_eq!(prompts.lock().unwrap().len(), 2);
@@ -298,6 +314,14 @@ async fn native_task_wait_first_result_resumes_same_turn_and_keeps_other_work_al
 }
 #[tokio::test]
 async fn native_task_wait_owner_message_interrupts_without_stopping_work() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_task_wait_owner_message_interrupts_without_stopping_work",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session, worker) = setup_wait(1, json!({})).await;
     runtime
@@ -340,6 +364,14 @@ async fn native_task_wait_owner_message_interrupts_without_stopping_work() {
 }
 #[tokio::test]
 async fn native_task_wait_timeout_keeps_work_running_and_uses_one_durable_deadline() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_task_wait_timeout_keeps_work_running_and_uses_one_durable_deadline",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, _, prompts, session, worker) = setup_wait(1, json!({"timeoutSeconds":1})).await;
     assert_eq!(prompts.lock().unwrap().len(), 2);
@@ -359,6 +391,14 @@ async fn native_task_wait_timeout_keeps_work_running_and_uses_one_durable_deadli
 
 #[tokio::test]
 async fn native_task_wait_keeps_foreign_message_queued_across_replay() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_task_wait_keeps_foreign_message_queued_across_replay",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     let (engine, runtime, prompts, session, worker) =
         setup_wait(1, json!({"timeoutSeconds":86_400})).await;

@@ -77,6 +77,14 @@ fn held(events: &[JsonValue]) {
 }
 #[tokio::test]
 async fn nested_child_signins_and_partial_questions_hold_the_original_parent_call() {
+    if crate::run_isolated(
+        module_path!(),
+        "nested_child_signins_and_partial_questions_hold_the_original_parent_call",
+    )
+    .await
+    {
+        return;
+    }
     let _serial = SERIAL.lock().await;
     adam_session::workflow_callback_url::install_deployment_origin("https://fixture.example");
     let (engine, runtime, prompts, session) = setup_named(Some(true), true, "nested_person").await;

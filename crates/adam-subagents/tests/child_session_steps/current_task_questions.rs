@@ -23,10 +23,26 @@ pub(crate) fn facts(lines: &[JsonValue]) -> Vec<&JsonValue> {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_native_task_question_is_scoped_to_the_live_task_after_its_turn_ends() {
+    if crate::run_isolated(
+        module_path!(),
+        "a_native_task_question_is_scoped_to_the_live_task_after_its_turn_ends",
+    )
+    .await
+    {
+        return;
+    }
     scenario(false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_task_cancellation_withdraws_its_question_once_across_cold_reopen() {
+    if crate::run_isolated(
+        module_path!(),
+        "native_task_cancellation_withdraws_its_question_once_across_cold_reopen",
+    )
+    .await
+    {
+        return;
+    }
     scenario(true).await;
 }
 async fn scenario(cancel: bool) {
