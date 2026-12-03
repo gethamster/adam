@@ -249,7 +249,7 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
                 {
                     break all;
                 }
-                tokio::task::yield_now().await;
+                crate::poll_pause().await;
             }
         })
         .await;
@@ -416,7 +416,7 @@ async fn replay_completed_followup(
         stage("sqlite_replay_park", async {
             loop {
                 match Box::pin(runtime.engine.drive(&session_id)).await.unwrap() {
-                    adam_workflow::ExecutionOutcome::LeaseLost => tokio::task::yield_now().await,
+                    adam_workflow::ExecutionOutcome::LeaseLost => crate::poll_pause().await,
                     adam_workflow::ExecutionOutcome::Parked { .. } => break,
                     other => panic!(
                         "completed conversational follow-up must replay to its existing park: {other:?}"

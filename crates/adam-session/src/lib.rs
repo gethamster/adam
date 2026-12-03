@@ -95,7 +95,7 @@ pub use durable_session_store::{DURABLE_SESSION_VERSION, DurableSession, Durable
 pub use error::{SessionError, SessionResult};
 pub use node_step::{
     default_model_catalog, default_model_resolver, default_prepared_tool_lowering,
-    install_default_model_catalog, install_default_model_resolver,
+    install_default_harness_clock, install_default_model_catalog, install_default_model_resolver,
     install_default_prepared_tool_lowering,
 };
 pub use sandbox_provider::{

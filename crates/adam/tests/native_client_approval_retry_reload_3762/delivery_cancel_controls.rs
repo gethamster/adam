@@ -127,7 +127,7 @@ pub(super) async fn unconsumed_remainder_ignores_at_real_session_end() {
                     && events.iter().any(|event| event.correlation_id == created.correlation_id
                         && matches!(&event.data, EventData::StepCompleted { result,.. } if result == &json!([]))) { break; }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     }).await;
     assert_unconsumed(&fixture, queued.receipt()).await;

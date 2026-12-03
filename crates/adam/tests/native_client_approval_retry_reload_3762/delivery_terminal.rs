@@ -270,7 +270,7 @@ async fn end_runcompleted_write_fault_cold_replay_retains_one_actual_final_commi
         let receipt = ended.receipt().clone();
         bounded(async {
             while fault.failures() == 0 {
-                tokio::task::yield_now().await;
+                crate::poll_pause().await;
             }
         })
         .await;

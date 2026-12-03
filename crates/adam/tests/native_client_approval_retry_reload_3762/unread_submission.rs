@@ -110,7 +110,7 @@ async fn committed_warm_capture(fixture: &Fixture, session: &str, expected: Opti
             if let Some(step) = matching.first() {
                 break (step.input.clone(), step.output.clone().unwrap());
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -337,7 +337,7 @@ async fn probe(cancel: bool, queued_control: bool) {
                 {
                     break events;
                 }
-                tokio::task::yield_now().await;
+                crate::poll_pause().await;
             }
         })
         .await;
@@ -491,7 +491,7 @@ async fn native_agent_store_settles_actual_unread_failure_then_sends_a_distinct_
                         {
                             break snapshot;
                         }
-                        tokio::task::yield_now().await;
+                        crate::poll_pause().await;
                     }
                 })
                 .await;

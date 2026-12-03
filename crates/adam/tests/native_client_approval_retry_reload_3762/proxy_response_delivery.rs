@@ -94,7 +94,7 @@ async fn parent_waiting_for_request(fixture: &Fixture, parent: &str) -> Vec<Valu
             }) {
                 return events;
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await
@@ -171,7 +171,7 @@ async fn proxy_journey(fixture: &Fixture, ownership: Ownership) {
                     }
                 }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -211,7 +211,7 @@ async fn proxy_journey(fixture: &Fixture, ownership: Ownership) {
             if child_done && parent_done {
                 return (parent_events, child_events);
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -265,7 +265,7 @@ async fn proxy_journey(fixture: &Fixture, ownership: Ownership) {
             {
                 return steps;
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -342,7 +342,7 @@ async fn proxy_journey(fixture: &Fixture, ownership: Ownership) {
                     return step;
                 }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -591,7 +591,7 @@ pub(super) async fn retained_source_checkpoint(
                     }
                 }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await
@@ -629,7 +629,7 @@ pub(super) async fn child_question_sources(
                     b,
                 );
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await
@@ -841,7 +841,7 @@ async fn independent_child_question_sources(replay: bool) {
                     if fixture.observed.effects.load(Ordering::SeqCst) == 1 {
                         break;
                     }
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;
@@ -890,7 +890,7 @@ async fn independent_child_question_sources(replay: bool) {
                             }
                         }
                     }
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;
@@ -911,7 +911,7 @@ async fn independent_child_question_sources(replay: bool) {
                     {
                         break;
                     }
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;

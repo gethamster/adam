@@ -230,7 +230,7 @@ async fn wait_step(fixture: &Fixture, id: &str, event: &str, name: &str, result:
                     return;
                 }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -646,7 +646,7 @@ async fn unsupported_prestart_sources_fail_at_actual_end_or_admin_terminal_fault
             };
             bounded(async {
                 while fault.failures() == 0 {
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;

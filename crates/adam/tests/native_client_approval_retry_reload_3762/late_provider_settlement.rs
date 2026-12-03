@@ -90,7 +90,25 @@ impl AdapterBehavior for Adapter {
         })
     }
 }
+/// The system clock, except that the harness's pauses between reissues of a failed model call
+/// end at once. A late result nobody owns is reissued five times (2 to 32 s apart, about a
+/// minute) before it settles as unknown; these tests check that settlement, not the pauses.
+struct InstantPauses;
+
+impl adam_harness::HarnessClock for InstantPauses {
+    fn now_ms(&self) -> u64 {
+        adam_harness::SystemClock.now_ms()
+    }
+    fn sleep(&self, _ms: u64) -> adam_definitions::BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+    fn random_unit(&self) -> f64 {
+        adam_harness::SystemClock.random_unit()
+    }
+}
+
 async fn fixture(state: Arc<Scenario>, directory: Option<tempfile::TempDir>) -> Fixture {
+    adam_session::install_default_harness_clock(Arc::new(InstantPauses));
     let adapter = ChannelAdapter::new(
         "native-late-provider-fixture",
         None,
@@ -324,7 +342,7 @@ async fn park(fixture: &Fixture, id: &str, after: u64) -> Value {
                     return result;
                 }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await
@@ -522,7 +540,7 @@ async fn cold_pending_and_physical_terminal_before_abandoned_checkpoint_are_reco
             // Finish is actually read while the authored result callback holds its ACK.
             bounded(async {
                 while state.trace(&id).1 < 15 {
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;
@@ -653,7 +671,7 @@ async fn refused(host: &Fixture, id: &str, _after: u64) {
             {
                 return;
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await

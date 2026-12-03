@@ -813,7 +813,7 @@ async fn in_process_reads_and_owned_http_null_cancel_withdraw_and_maintenance_sh
             {
                 return step.step_id;
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await;
@@ -997,7 +997,7 @@ async fn native_modern_relay_owner(fixture: &Fixture, id: &str, harness_owner: &
                         == adam_protocol::encode_message_stream_event(&actual).as_ref())));
                 return owner;
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     })
     .await
@@ -1118,7 +1118,7 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
                         }
                         return snapshot.facts;
                     }
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;
@@ -1205,7 +1205,7 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
             if fault == RelayFault::UnknownCompletion {
                 bounded(async {
                     while fixture.observed.effects.load(Ordering::SeqCst) != 1 {
-                        tokio::task::yield_now().await;
+                        crate::poll_pause().await;
                     }
                 })
                 .await;
@@ -1226,7 +1226,7 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
                         {
                             return step;
                         }
-                        tokio::task::yield_now().await;
+                        crate::poll_pause().await;
                     }
                 })
                 .await;
@@ -1370,7 +1370,7 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
                     if fixture.observed.effects.load(Ordering::SeqCst) == 1 {
                         break;
                     }
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;
@@ -1408,7 +1408,7 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
                             }
                         }
                     }
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;
@@ -1461,7 +1461,7 @@ async fn partial_relay_response_result_settles_before_the_other_owned_question_a
                     {
                         break;
                     }
-                    tokio::task::yield_now().await;
+                    crate::poll_pause().await;
                 }
             })
             .await;
@@ -1528,7 +1528,7 @@ async fn a_proven_ended_background_parent_applies_answer_without_inventing_a_tur
         assert!(!projected.iter().any(|fact|matches!(fact.record.record_type.as_str(),"turn.started"|"turn.paused"|"response.settled")),"forwarding and no-live admission cannot invent a conversational owner or child decision");
         bounded(async{loop{
             if fixture.observed.effects.load(Ordering::SeqCst)==1{break;}
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }}).await;
         let after=fixture.history(&id).await;
         assert!(!after[before.len()..].iter().any(|event|event["type"]=="session.waiting"),"there is no still-open parent to repark");
@@ -1541,14 +1541,14 @@ async fn a_proven_ended_background_parent_applies_answer_without_inventing_a_tur
                     if state.session_id==id&&!remaining.contains_key(&a)&&remaining.get(&b)==routes.get(&b){assert!(state.emission_state.turn_id.is_empty());return;}
                 }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }}).await;
         let repeated=bounded(session.respond(answer(&a,"continue"),DeliveryRespondOptions{command:command("ended-parent-a"),..Default::default()})).await.unwrap();
         assert_eq!(repeated.receipt(),answered.receipt());assert_eq!(result(&repeated).await,applied);
         assert_eq!(fixture.observed.effects.load(Ordering::SeqCst),1);
         let second=bounded(session.respond(answer(&b,"continue"),DeliveryRespondOptions{command:command("ended-parent-b"),..Default::default()})).await.unwrap();
         assert_eq!(result(&second).await.outcome,DeliveryOutcome::Applied);
-        bounded(async{loop{if fixture.observed.effects.load(Ordering::SeqCst)==2{break;}tokio::task::yield_now().await;}}).await;
+        bounded(async{loop{if fixture.observed.effects.load(Ordering::SeqCst)==2{break;}crate::poll_pause().await;}}).await;
     }).catch_unwind().await;
     fixture.close().await;
     if let Err(panic) = checked {

@@ -99,7 +99,7 @@ async fn classify_sentinel(fixture: &Fixture, delivery: &Delivery) {
                     }
                 }
             }
-            tokio::task::yield_now().await;
+            crate::poll_pause().await;
         }
     }).await;
 }
@@ -444,7 +444,7 @@ async fn end_before_first_message_owns_start_and_close_at_the_actual_faulted_nat
         let receipt = ended.receipt().clone();
         bounded(async {
             while fault.failures() == 0 {
-                tokio::task::yield_now().await;
+                crate::poll_pause().await;
             }
         })
         .await;
