@@ -179,7 +179,10 @@ impl Fixture {
             .with_queue_base_url(Arc::new(move |region| {
                 Ok(format!("{origin}/queue/{region}"))
             }))
-            .with_deployment_id(None);
+            .with_deployment_id(None)
+            // Production renews every 60 s; the renewal path is the same at any cadence.
+            .with_lease_renewal_interval(Duration::from_secs(1))
+            .unwrap();
             let config = HostConfig::new(
                 adam_runtime::RuntimeCompiledArtifactsSource::bundled(),
                 shared.clone(),

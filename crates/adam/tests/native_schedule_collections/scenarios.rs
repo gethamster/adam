@@ -587,8 +587,8 @@ fn renewal_and_stop<'a>(
             .filter(|request| request.method == "PATCH" && request.path.contains("/lease/"))
             .count();
         let consumers = ScheduleConsumers::start(fixture.state.clone()).unwrap();
-        // Block the actual auth callback, leaving the actual remote lease active. The
-        // production 60-second renewal cadence is observed, never shortened for this test.
+        // Block the actual auth callback, leaving the actual remote lease active, and observe a
+        // real renewal of it (on the fixture's 1-second cadence rather than production's 60).
         let renewed = service.wait_request("PATCH", "/lease/", renewals + 1).await;
         assert_eq!(
             renewed.last().unwrap().body,
