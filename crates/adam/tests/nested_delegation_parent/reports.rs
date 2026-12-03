@@ -625,7 +625,6 @@ async fn delegated_report_hook_failure_and_lost_write_ack_do_not_authorize_resul
     clippy::disallowed_methods,
     reason = "isolated actual native remote report fixture"
 )]
-#[ignore = "flaky under release-build load: its owned report child process fails (FAILED, panic text not kept) in 2 of the last 6 Foundry release builds (278f79bd, 0e6b3f36), and its binary failed in c9d832a5; passes locally. Re-enable once fixed; tracked on the adam test-fixes thread."]
 async fn native_unversioned_remote_reports_cancel_only_the_actual_peer_owner() {
     let directory = report_fixture_directory();
     let output = tokio::time::timeout(

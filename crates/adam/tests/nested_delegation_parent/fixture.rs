@@ -260,12 +260,27 @@ impl Fixture {
         .expect("actual report delivered to its recorded workflow/task owner");
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test's bounded wait for an observing hook, outside durable workflow bodies"
+    )]
     pub async fn assert_report_owner(&self, child: &str, event: &Value, observed: &Observations) {
-        let hooks = observed.report_hooks.lock().unwrap().clone();
-        let owner = hooks
-            .iter()
-            .find(|hook| hook["subscriber"] == "owner" && hook["event"] == *event)
-            .expect("actual original report hook");
+        // Report hooks observe the event once it is emitted, so the hook can record just after
+        // the event is readable.
+        let owner = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let hooks = observed.report_hooks.lock().unwrap().clone();
+                if let Some(owner) = hooks
+                    .into_iter()
+                    .find(|hook| hook["subscriber"] == "owner" && hook["event"] == *event)
+                {
+                    return owner;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("actual original report hook");
         assert_eq!(owner["session"], child);
         assert_eq!(owner["turn"], event["data"]["turnId"]);
         let models = observed.report_models.lock().unwrap().clone();
