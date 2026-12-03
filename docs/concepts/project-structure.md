@@ -101,7 +101,7 @@ project/
 
 `adam-discover` resolves this as an `AgentWorkspace`: it walks `agents/`, and a directory is a member when it has an `agent/` subdirectory (or flat agent files directly inside it) *and no `Cargo.toml` of its own* — adding one excludes that directory from workspace discovery, the same rule eve applies to `package.json`. Member directory names identify them in the public routes. Unlike a package-manager workspace, this layout does not give members separate dependency or version boundaries; they share one crate, one `Cargo.toml`, and one build.
 
-adam's CLI does not yet scaffold or select workspace members the way eve's does. There is no `adam init --agents support,research` and no `--agent <name>` flag on `adam dev`/`adam build`/`adam info` (`adam-cli` implements exactly `init`, `build`, `start`, `dev`, `info`, `set` today — see the [CLI reference](../reference/cli.md)). Until that scaffolding lands, build the `agents/<name>/` layout by hand and point `--cwd` at the workspace root; `adam-discover`'s `AgentWorkspace`/`AgentWorkspaceMember` types (`crates/adam-discover/src/project_context.rs`) already resolve the structure, which is what `adam info` and the compiler consume.
+`adam init --agents support,research` scaffolds this layout, and `--agent <name>` selects a member on `adam dev`, `adam build`, `adam start`, `adam eval` and `adam info` (see the [CLI reference](../reference/cli.md)).
 
 ## Independent releases
 

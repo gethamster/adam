@@ -62,8 +62,8 @@ adam build --release
 ./target/release/analytics-assistant serve
 ```
 
-adam has no interactive dev TUI wired up yet (see [Terminal UI](../guides/dev-tui.md)), so for now,
-send your first question with the [Client SDK](../guides/client/overview.md) or `curl`:
+Send your first question with the [Client SDK](../guides/client/overview.md) or `curl` (`adam dev`
+opens the interactive [Terminal UI](../guides/dev-tui.md) instead):
 
 ```bash
 curl -X POST http://127.0.0.1:3000/eve/v1/session \

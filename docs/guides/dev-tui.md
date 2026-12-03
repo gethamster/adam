@@ -22,12 +22,6 @@ questions stream into the transcript as they happen. Typing while a turn runs st
 the message; Esc or `/cancel` cancels the turn cooperatively. When a source change rebuilds the
 agent, the URL stays the same, so the session carries on against the new build.
 
-> **Known gaps.** Subagent child-session sections, connection-authorization panels, and
-> server-initiated turns while the prompt is idle (for example background-task completions) are
-> not yet streamed into the UI; use [`adam traces`](../reference/cli.md#adam-traces) or the
-> [eve channel](../channels/eve.md) stream routes to inspect those. `/traces` inside the UI lists the
-> local `.adam/traces` store and summarizes a trace, but does not open the full-screen viewer.
-
 ## Commands
 
 | Command | Description |

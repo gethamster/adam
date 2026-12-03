@@ -61,9 +61,8 @@ Check the public health route first:
 curl https://your-agent.example.com/eve/v1/health
 ```
 
-adam has no `adam dev <url>` remote-connect mode wired up yet (see [Terminal UI](../dev-tui.md)); use
-[the Client SDK](../client/overview.md) or `curl` to send a real turn against the deployed URL until
-that lands.
+Then send a real turn with `adam dev https://your-agent.example.com` (see [Terminal UI](../dev-tui.md)),
+[the Client SDK](../client/overview.md) or `curl`.
 
 ## Continue with a deployment guide
 

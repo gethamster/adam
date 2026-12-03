@@ -60,12 +60,8 @@ Mount a volume for `adam-workflow`'s SQLite store (see
 container replacement:
 
 ```bash
-docker run -v adam-data:/data -e ADAM_DATA_DIR=/data -p 3000:3000 my-agent
+docker run -v adam-data:/data -e ADAM_DB=/data/adam.db -p 3000:3000 my-agent
 ```
-
-(The exact environment variable/flag for the store path is unverified here — confirm against
-`crates/adam-workflow/src/` and `crates/adam/src/serve.rs` before relying on `ADAM_DATA_DIR`
-specifically.)
 
 ## Credentials and networking
 
