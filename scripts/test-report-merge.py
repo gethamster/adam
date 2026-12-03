@@ -6,9 +6,14 @@ report's results and failed targets for those binaries are replaced by the
 second's. Used to re-run the few targets that need extra container
 privileges in a separate step while the rest of the workspace runs without
 them. Writes <name>.json and a <name>.log that holds both runs' logs.
+
+The merged report is the build's test gate: after writing it, the script exits
+1 and names the failing targets unless every test passed and no target failed,
+timed out or was left unrun.
 """
 import argparse
 import json
+import sys
 from pathlib import Path
 
 LISTS = ('passed', 'failed', 'ignored')
@@ -51,7 +56,26 @@ def merge(base, override):
     report['binaries'] = sorted(set(base.get('binaries', [])) | replaced)
     report['planned_binaries'] = base.get('planned_binaries')
     report['counts']['binaries_run'] = len(report['binaries'])
+    report['exit_code'] = 0 if not problems(report) else 1
     return report
+
+
+NAMED = 40  # names per kind in the failure message; the report holds them all
+
+
+def problems(report):
+    """One line per kind of failure that keeps the merged report from being green."""
+    lines = []
+    for key, label in (('failed_targets', 'failed targets'), ('timed_out_targets', 'timed-out targets'),
+                       ('not_run', 'targets not run'), ('failed', 'failed tests')):
+        names = report.get(key) or []
+        if names:
+            more = f' (and {len(names) - NAMED} more)' if len(names) > NAMED else ''
+            lines.append(f'{len(names)} {label}: ' + '; '.join(names[:NAMED]) + more)
+    if any(run.get('skipped') for run in report.get('runs', [])):
+        lines.append('a test run was skipped: ' + '; '.join(
+            str(run['skipped']) for run in report['runs'] if run.get('skipped')))
+    return lines
 
 
 def main():
@@ -70,9 +94,15 @@ def main():
     (args.output / (args.name + '.log')).write_text(
         ''.join(log.read_text(encoding='utf-8', errors='replace') for log in logs if log.exists()), encoding='utf-8')
     counts = report['counts']
-    print(f"merged test report (not a gate): {counts['passed']} passed, {counts['failed']} failed, "
+    print(f"merged test report: {counts['passed']} passed, {counts['failed']} failed, "
           f"{counts['ignored']} ignored, {counts['failed_targets']} failed and {counts['timed_out_targets']} timed out "
           f"test targets, {counts['not_run']} not run")
+    failures = problems(report)
+    if failures:
+        message = 'the workspace tests are not green, so the build fails:\n' + '\n'.join(failures)
+        print(message)
+        print(message, file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == '__main__':

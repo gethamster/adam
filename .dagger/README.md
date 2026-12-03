@@ -21,7 +21,9 @@ written by this run. Targets are named by platform, toolchain and profile.
 `scripts/cache-guard-test.sh` shows the failure and the guard in a Rust container.
 
 The Linux AMD64 build also runs the `cargo xtask ci test` group (extension
-fixtures, then `cargo test --workspace` in the dev profile) as a report, not a gate.
+fixtures, then `cargo test --workspace` in the dev profile), and the build fails
+unless they are green: `scripts/test-report-merge.py` names every failed test and
+every failed, timed-out or unrun test target and exits non-zero.
 Its Releases project requires no checks, so the recipe's `test` check does not
 run there. After the binary is built, `scripts/test-report.py` runs the workspace
 tests for up to 40 minutes (less when a slow binary build leaves less of the

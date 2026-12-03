@@ -16,9 +16,11 @@ TOOLCHAIN = "1.98.0"
 CACHE_LOCK = "/usr/local/cargo/registry/.cache-guard.lock"
 CACHE_BOUNDS = ["--bound", "/usr/local/cargo/registry", "8", "--bound", "/usr/local/cargo/git", "4"]
 RELEASE_TARGET_GIB = "40"
-# The linux/amd64 build also runs the workspace tests as a report, not a gate:
-# its project requires no checks, so Releases never calls `test` there. The
-# report is published beside the archive and the build always continues.
+# The linux/amd64 build also runs the workspace tests, and fails unless they are
+# green: scripts/test-report-merge.py exits non-zero, naming the failing targets,
+# on any failed test or failed, timed-out or unrun target. Its project requires no
+# checks, so Releases never calls `test` there. A green report is published
+# beside the archive.
 # This is the `cargo xtask ci test` group: extension fixtures first, then the
 # dev-profile suite (its doc tests are not run here). Release-profile test binaries each take a thin-LTO link
 # and did not finish compiling within the budget.
