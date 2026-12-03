@@ -25,12 +25,13 @@ type Log = Arc<Mutex<Vec<Value>>>;
 const CHILD_MODE: &str = "ADAM_NATIVE_REMOTE_PROTOCOL_CASE";
 
 /// Each case is a whole native runtime in its own debug process, with 15-second bounds on its
-/// durable waits. Run in parallel, the cases starve one another's processes past those bounds;
-/// one child process at a time keeps each case's timing what it was written for.
-static ONE_CHILD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// durable waits; a whole case takes 4 to 10 s. Every case at once starves those bounds, while
+/// one at a time made the binary the sum of all 18 cases (over 100 s). Two at a time keeps
+/// each case well inside its bounds and halves the binary.
+static CHILD_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 async fn isolated(mode: &str) {
-    let _one = ONE_CHILD.lock().await;
+    let _slot = CHILD_SLOTS.acquire().await.unwrap();
     let output = tokio::time::timeout(
         Duration::from_secs(120),
         tokio::process::Command::new(std::env::current_exe().unwrap())
