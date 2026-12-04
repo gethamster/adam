@@ -890,7 +890,6 @@ async fn wakes_the_agent_with_the_failure_when_a_background_workflow_tool_throws
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "real bug, fails about 1 in 20 runs under full CPU load (refused release build e2b79074): an answer sent while the model is in task_wait is taken by the session inbox, but its classifySessionIngressSource step is never started, so the answer is never admitted and the background workflow task waits forever. Re-enable with the fix; tracked on the adam test-fixes thread."]
 async fn lets_a_background_workflow_tool_ask_now_and_act_when_answered() {
     let runtime = workflow_tool_runtime(
         "workflow-tool-background-hitl",

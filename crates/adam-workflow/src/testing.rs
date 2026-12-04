@@ -46,7 +46,15 @@ pub struct ChaosStore {
     stream_fail_at: AtomicUsize,
     stream_event_fault: Option<(String, AtomicUsize)>,
     event_fault: Mutex<Option<EventFailure>>,
+    before_event: Mutex<Option<BeforeEvent>>,
 }
+
+/// Work another writer does just before one owned append, armed by [`ChaosStore::arm_before_event`].
+type BeforeEvent = (
+    String,
+    EventType,
+    Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>,
+);
 
 impl ChaosStore {
     pub fn new(inner: Arc<dyn WorldStore>, fail_at_call: usize, mode: ChaosMode) -> Self {
@@ -63,7 +71,34 @@ impl ChaosStore {
             stream_fail_at: AtomicUsize::new(usize::MAX),
             stream_event_fault: None,
             event_fault: Mutex::new(None),
+            before_event: Mutex::new(None),
         }
+    }
+
+    /// Runs `action` once, just before the run's next owned append of `event_type`, as another
+    /// writer racing that append would: whatever `action` appends lands between the owner's last
+    /// read and its own event.
+    pub fn arm_before_event(
+        &self,
+        run_id: &str,
+        event_type: EventType,
+        action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
+    ) {
+        *self.before_event.lock() = Some((run_id.to_string(), event_type, Box::new(action)));
+    }
+
+    fn take_before_event(
+        &self,
+        run_id: &str,
+        request: &CreateEvent,
+    ) -> Option<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>> {
+        let mut armed = self.before_event.lock();
+        let matches = armed.as_ref().is_some_and(|(run, event_type, _)| {
+            run == run_id && *event_type == request.data.event_type()
+        });
+        matches
+            .then(|| armed.take().map(|(_, _, action)| action))
+            .flatten()
     }
 
     /// Exercises supported legacy creation while retaining the real underlying store.
@@ -344,6 +379,9 @@ impl WorldStore for ChaosStore {
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
+            if let Some(action) = self.take_before_event(run_id, &request) {
+                action().await;
+            }
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             let targeted = self.event_should_fail(Some(run_id), &request, &params);
             let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
