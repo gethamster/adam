@@ -867,6 +867,11 @@ impl Executor {
             if already {
                 continue;
             }
+            // Like `materialize`, name the last slot this executor has read so an event another
+            // writer appended meanwhile (a hook delivery while the timer came due) comes back as
+            // skipped. Without it, this event's later slot becomes the next read's start and
+            // that delivery is never seen: a person's answer was lost this way.
+            let event_count = self.events.last().map(|e| e.slot);
             match OwnedEvents::new(&self.engine, &self.lease)
                 .create_event(
                     Some(self.run_id()),
@@ -876,11 +881,18 @@ impl Executor {
                             resume_at: Some(resume_at),
                         },
                     ),
-                    CreateEventParams::default(),
+                    CreateEventParams {
+                        event_count,
+                        run_id: None,
+                        start_hook: None,
+                    },
                 )
                 .await
             {
                 Ok(result) => {
+                    for skipped in result.skipped {
+                        merge_event(&mut self.events, skipped);
+                    }
                     merge_event(&mut self.events, result.event);
                     fired = true;
                 }
