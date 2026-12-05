@@ -19,7 +19,7 @@ tokio = { workspace = true, features = ["full"] }
 futures.workspace = true
 parking_lot.workspace = true
 rcgen.workspace = true
-rustls.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs"] }
 tokio-rustls.workspace = true
 rustls-pemfile.workspace = true
 rustls-pki-types.workspace = true

@@ -12,9 +12,8 @@ use adam_definitions::BoxError;
 use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose,
+    KeyUsagePurpose, PKCS_ECDSA_P384_SHA384,
 };
-use rustls::crypto::CryptoProvider;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
@@ -41,7 +40,7 @@ impl CertificateAuthority {
         dn.push(DnType::OrganizationName, "adam");
         params.distinguished_name = dn;
 
-        let ca_key = KeyPair::generate()?;
+        let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384)?;
         let ca_cert = params.self_signed(&ca_key)?;
         let ca_cert_der = ca_cert.der().clone();
         let ca_cert_pem = ca_cert.pem();
@@ -104,16 +103,15 @@ impl CertificateAuthority {
         dn.push(DnType::CommonName, host);
         leaf_params.distinguished_name = dn;
 
-        let leaf_key = KeyPair::generate()?;
+        let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384)?;
         let leaf_cert = leaf_params.signed_by(&leaf_key, &self.issuer)?;
 
-        let provider =
-            CryptoProvider::get_default().ok_or("no default rustls CryptoProvider installed")?;
+        let provider = crate::crypto_provider();
         let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
         let certified = Arc::new(CertifiedKey::from_der(
             vec![leaf_cert.der().clone(), self.ca_cert_der.clone()],
             private_key,
-            provider,
+            &provider,
         )?);
 
         self.cache
@@ -141,6 +139,17 @@ mod tests {
         let ca = CertificateAuthority::generate().unwrap();
         let key1 = ca.certified_key_for("example.com").unwrap();
         assert!(!key1.cert.is_empty());
+        assert_eq!(ca.issuer.key().algorithm(), &PKCS_ECDSA_P384_SHA384);
+        assert!(
+            key1.key
+                .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP384_SHA384])
+                .is_some()
+        );
+        assert!(
+            key1.key
+                .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+                .is_none()
+        );
     }
 
     #[test]
@@ -171,6 +180,26 @@ mod tests {
         assert_eq!(loaded.ca_cert_pem().trim(), cert_pem.trim());
         // The loaded CA can still mint leaves.
         loaded.certified_key_for("example.com").unwrap();
+    }
+
+    #[test]
+    fn preserves_a_persisted_root_until_its_trust_rollout() {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let loaded = CertificateAuthority::load(&cert.pem(), &key.serialize_pem()).unwrap();
+        assert_eq!(loaded.ca_cert_pem(), cert.pem());
+        assert_eq!(
+            loaded.issuer.key().algorithm(),
+            &rcgen::PKCS_ECDSA_P256_SHA256
+        );
+        let leaf = loaded.certified_key_for("example.com").unwrap();
+        assert!(
+            leaf.key
+                .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP384_SHA384])
+                .is_some()
+        );
     }
 
     #[test]
