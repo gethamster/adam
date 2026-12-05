@@ -18,6 +18,10 @@
 //! per body, 32 concurrent requests, and 64 connections per proxy. A body deadline terminates
 //! the transfer; callers must treat an incomplete transfer as a failure.
 //!
+//! Both TLS legs prefer X25519MLKEM768 with P-384 as the classical fallback. Newly generated
+//! roots and leaves use P-384 signatures; persisted roots remain unchanged until their trust
+//! bundles are replaced through the owning deployment.
+//!
 //! # Modules
 //!
 //! - [`ca`]: the generated adam root CA and its per-host leaf certificate minting.
@@ -39,12 +43,29 @@ pub mod env;
 pub mod policy;
 pub mod proxy;
 
+#[cfg(test)]
+mod crypto_tests;
+
 pub use ca::CertificateAuthority;
 pub use policy::PolicyDecision;
 pub use proxy::{
     CONNECTION_TOKEN_PREAMBLE, EgressLogEntry, EgressProxy, EgressProxyOptions, LogFn,
     PROXY_USERNAME, proxy_authorization_value,
 };
+
+/// Keep both proxy TLS legs independent of another library's process-wide provider.
+pub(crate) fn crypto_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    use std::sync::{Arc, OnceLock};
+
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    Arc::clone(PROVIDER.get_or_init(|| {
+        Arc::new(rustls::crypto::CryptoProvider {
+            kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP384R1],
+            ..default_provider()
+        })
+    }))
+}
 
 /// A fresh 32-byte random token, hex-encoded, from the installed `rustls` provider's secure
 /// random source (for [`EgressProxyOptions::connection_token`]).

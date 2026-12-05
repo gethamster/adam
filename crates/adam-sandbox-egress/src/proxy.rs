@@ -222,7 +222,8 @@ impl EgressProxy {
         let local_addr = listener.local_addr()?;
 
         let tls_config = Arc::new(
-            rustls::ServerConfig::builder()
+            rustls::ServerConfig::builder_with_provider(crate::crypto_provider())
+                .with_safe_default_protocol_versions()?
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::new(DynamicCertResolver::new(ca.clone()))),
         );
@@ -236,9 +237,11 @@ impl EgressProxy {
                 root_store.add(cert?)?;
             }
         }
-        let outbound_tls_config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
+        let outbound_tls_config =
+            rustls::ClientConfig::builder_with_provider(crate::crypto_provider())
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
         let https_connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(outbound_tls_config)
             .https_or_http()
