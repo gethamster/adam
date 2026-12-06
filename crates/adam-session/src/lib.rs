@@ -49,6 +49,7 @@ pub mod effective_agent_config;
 pub mod effective_output_schema;
 pub mod error;
 pub mod eve_workflow_attributes;
+mod failure_log_reason;
 pub mod history_view;
 pub mod hook_ownership;
 #[doc(hidden)]

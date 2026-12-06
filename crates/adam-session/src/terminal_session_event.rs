@@ -28,6 +28,7 @@ use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
 
 use crate::error::SessionResult;
+use crate::failure_log_reason::failure_log_reason;
 use crate::session::instrumentation::{
     BindTerminalSessionEventInput, BoundTerminalSessionEvent, session_instrumentation_installer,
 };
@@ -217,11 +218,17 @@ async fn emit_failure(
     turn_id: Option<&str>,
 ) -> SessionResult<()> {
     let failure = build_terminal_session_failure(error, session_id, error_id);
-    // Only correlation fields reach provider logs: the raw error stays in the private event.
+    // Provider logs get correlation fields and a redacted reason: the raw error stays in the
+    // private event. A session with retention 0 keeps no step events, so this line is where the
+    // cause survives.
+    let summary =
+        summarize_known_error(&rebuild_serializable_error(error)).map(|known| known.message);
+    let reason = failure_log_reason(error, summary.as_deref());
     tracing::error!(
         session_id,
         error_id = failure.error_id,
         code = failure.event.code,
+        reason,
         "workflow loop threw — emitting terminal session.failed"
     );
     deliver_terminal_event(
@@ -664,6 +671,10 @@ mod tests {
             vec![
                 ("code".to_string(), "EveAttachmentError".to_string()),
                 ("error_id".to_string(), error_id),
+                (
+                    "reason".to_string(),
+                    "EveAttachmentError: attachment staging failed for <redacted>".to_string()
+                ),
                 ("session_id".to_string(), "session-terminal".to_string()),
             ]
         );
@@ -672,6 +683,70 @@ mod tests {
 
         // The terminal step also writes the event to the durable stream.
         assert_eq!(harness.writes().await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_logs_its_redacted_reason_with_the_error_id_and_no_prompt_content() {
+        let harness = harness(false);
+        // A run that fails after a tool call, with the prompt, the tool output and a credential
+        // inside the raw error and its cause.
+        let error = json!({
+            "name": "SessionError",
+            "message": "could not build the next model request after tool \"orient\" for prompt \
+                        'can you create a github repo?'",
+            "cause": {
+                "name": "ProviderError",
+                "code": "INVALID_ARGUMENT",
+                "message": "function response {\"work\": [], \"projectId\": \"fb9c0844\"} rejected \
+                            by https://aiplatform.googleapis.com/v1/projects/p?key=sk-live-0123456789abcdef \
+                            with status 400",
+            },
+        });
+        let logs = harness.run(error, "session-run").await;
+
+        let error_id = harness
+            .failed()
+            .details
+            .and_then(|details| {
+                details
+                    .get("errorId")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string)
+            })
+            .expect("errorId");
+        let lines = logs.0.lock().clone();
+        let (_, fields) = lines
+            .iter()
+            .find(|(message, _)| message.contains("workflow loop threw"))
+            .expect("provider log");
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(field("error_id"), error_id);
+        assert_eq!(
+            field("reason"),
+            "SessionError: could not build the next model request after tool <redacted> for \
+             prompt <redacted>; cause: ProviderError (INVALID_ARGUMENT): function response \
+             <redacted> rejected by <redacted> with status 400"
+        );
+        let logged = format!("{lines:?}");
+        for content in [
+            "github repo",
+            "orient",
+            "fb9c0844",
+            "projectId",
+            "sk-live",
+            "aiplatform",
+        ] {
+            assert!(
+                !logged.contains(content),
+                "{content} reached the provider log: {logged}"
+            );
+        }
     }
 
     #[tokio::test]
