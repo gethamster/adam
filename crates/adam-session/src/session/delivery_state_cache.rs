@@ -22,8 +22,16 @@ use std::sync::{Arc, LazyLock, Weak};
 pub(crate) type ParsedBindings =
     BTreeMap<(String, Option<u32>, u64), Arc<(Vec<u8>, SourceBinding)>>;
 
-/// Runs whose prefix is kept. Beyond this, an arbitrary run's prefix is dropped.
+/// Runs whose prefix is kept. Beyond this, the least recently kept run's prefix is dropped.
 const MAX_RUNS: usize = 256;
+
+/// The most journal bytes all kept prefixes may hold together. Each record of a long session
+/// repeats its turn's step input, so one run's journal can reach hundreds of MB; without a
+/// byte bound the kept prefixes alone outgrow a workspace sandbox's memory.
+const MAX_RETAINED_BYTES: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
+
+/// Orders kept prefixes by when they were last kept, for eviction.
+static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Clone)]
 pub(crate) struct VerifiedPrefix {
@@ -37,6 +45,25 @@ pub(crate) struct VerifiedPrefix {
     pub(crate) bindings: ParsedBindings,
     /// The run's events as of that load; the log is append-only.
     pub(crate) events: Vec<adam_workflow::Event>,
+    /// The journal bytes the prefix holds (see [`retained_bytes`]).
+    bytes: usize,
+    /// When the prefix was last kept; the smallest is evicted first.
+    used: u64,
+}
+
+/// The journal bytes a prefix holds: its records and the binding bytes kept with their parsed
+/// form.
+fn retained_bytes(
+    records: &[SessionJournalRecord],
+    last_record: &[u8],
+    bindings: &ParsedBindings,
+) -> usize {
+    records
+        .iter()
+        .map(SessionJournalRecord::retained_bytes)
+        .sum::<usize>()
+        + last_record.len()
+        + bindings.values().map(|entry| entry.0.len()).sum::<usize>()
 }
 
 /// Keyed by the store instance's address and the run: two open stores over one database each
@@ -88,16 +115,25 @@ pub(crate) fn keep(
     events: Vec<adam_workflow::Event>,
 ) {
     let key = key(store, run_id);
+    let bytes = retained_bytes(&records, &last_record, &bindings);
     let mut prefixes = PREFIXES.lock();
-    if records.is_empty() {
-        prefixes.remove(&key);
+    prefixes.remove(&key);
+    // A prefix over the budget on its own is not kept: its run rebuilds on each load.
+    if records.is_empty() || bytes > MAX_RETAINED_BYTES {
         return;
     }
-    if prefixes.len() >= MAX_RUNS && !prefixes.contains_key(&key) {
-        if let Some(evicted) = prefixes.keys().next().cloned() {
-            prefixes.remove(&evicted);
-        }
+    let mut held: usize = prefixes.values().map(|prefix| prefix.bytes).sum();
+    while prefixes.len() >= MAX_RUNS || held + bytes > MAX_RETAINED_BYTES {
+        let Some(oldest) = prefixes
+            .iter()
+            .min_by_key(|(_, prefix)| prefix.used)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        held -= prefixes.remove(&oldest).map_or(0, |prefix| prefix.bytes);
     }
+    let used = CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     prefixes.insert(
         key,
         VerifiedPrefix {
@@ -107,6 +143,8 @@ pub(crate) fn keep(
             terminal,
             bindings,
             events,
+            bytes,
+            used,
         },
     );
 }
@@ -140,4 +178,62 @@ pub(crate) async fn extend_events(
     let mut events = kept.to_vec();
     events.extend(fresh.into_iter().skip(1));
     Ok(Some(events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_workflow::MemoryStore;
+    use adam_workflow::store::{PublicationKey, PublicationReceipt, PublicationRecord};
+
+    /// One verified publication record whose source binding holds `bytes` bytes, as a long
+    /// session's records carry the turn's whole step input.
+    fn record(bytes: usize) -> SessionJournalRecord {
+        let key = PublicationKey {
+            step_id: "step".into(),
+            attempt: Some(1),
+            ordinal: 0,
+        };
+        SessionJournalRecord::Publication(PublicationRecord {
+            version: 1,
+            key: key.clone(),
+            binding: vec![b'x'; bytes],
+            transition: Vec::new(),
+            appends: Vec::new(),
+            close: Vec::new(),
+            receipt: PublicationReceipt {
+                key,
+                committed_attempt: 1,
+                receipt_index: 0,
+                ranges: Vec::new(),
+            },
+        })
+    }
+
+    fn keep_run(store: &SharedStore, run_id: &str, bytes: usize) {
+        keep(
+            store,
+            run_id,
+            vec![record(bytes)],
+            b"last".to_vec(),
+            None,
+            ParsedBindings::new(),
+            Vec::new(),
+        );
+    }
+
+    #[test]
+    fn kept_prefixes_stay_within_the_byte_budget() {
+        let store: SharedStore = Arc::new(MemoryStore::new());
+        let half = MAX_RETAINED_BYTES / 2 + 1;
+        keep_run(&store, "budget-older", half);
+        keep_run(&store, "budget-newer", half);
+        // Two prefixes over the budget together: the least recently kept one goes.
+        assert!(kept(&store, "budget-older").is_none());
+        // A prefix over the budget on its own is not kept; its run rebuilds on each load.
+        keep_run(&store, "budget-huge", MAX_RETAINED_BYTES + 1);
+        assert!(kept(&store, "budget-huge").is_none());
+        let held: usize = PREFIXES.lock().values().map(|prefix| prefix.bytes).sum();
+        assert!(held <= MAX_RETAINED_BYTES);
+    }
 }
