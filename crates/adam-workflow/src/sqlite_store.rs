@@ -156,11 +156,65 @@ fn keep_bounded<T>(kept: &mut std::collections::HashMap<String, T>, run_id: &str
     kept.insert(run_id.to_string(), value);
 }
 
+/// The most journal bytes one store instance keeps verified across all runs. Each record of a
+/// long session repeats its turn's step input, so a run's journal can reach hundreds of MB.
+const MAX_KEPT_JOURNAL_BYTES: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
+
+/// Orders kept journal prefixes by when they were last kept, for eviction.
+static JOURNAL_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Clone)]
 struct JournalPrefix {
     records: Vec<SessionJournalRecord>,
     keys: Vec<PublicationKey>,
     last_record: Vec<u8>,
+    /// What the prefix holds, as [`SessionJournalRecord::retained_bytes`] counts it.
+    bytes: usize,
+    /// When the prefix was last kept; the smallest is evicted first.
+    used: u64,
+}
+
+/// Keeps `run_id`'s verified journal prefix within [`MAX_KEPT_RUNS`] and
+/// [`MAX_KEPT_JOURNAL_BYTES`], evicting the least recently kept runs first. A prefix over the
+/// byte budget on its own is not kept: its run verifies its whole journal on each read.
+fn keep_journal_prefix(
+    kept: &mut std::collections::HashMap<String, JournalPrefix>,
+    run_id: &str,
+    records: Vec<SessionJournalRecord>,
+    keys: Vec<PublicationKey>,
+    last_record: Vec<u8>,
+) {
+    kept.remove(run_id);
+    let bytes = records
+        .iter()
+        .map(SessionJournalRecord::retained_bytes)
+        .sum::<usize>()
+        + last_record.len();
+    if records.is_empty() || bytes > MAX_KEPT_JOURNAL_BYTES {
+        return;
+    }
+    let mut held: usize = kept.values().map(|prefix| prefix.bytes).sum();
+    while kept.len() >= MAX_KEPT_RUNS || held + bytes > MAX_KEPT_JOURNAL_BYTES {
+        let Some(oldest) = kept
+            .iter()
+            .min_by_key(|(_, prefix)| prefix.used)
+            .map(|(run, _)| run.clone())
+        else {
+            break;
+        };
+        held -= kept.remove(&oldest).map_or(0, |prefix| prefix.bytes);
+    }
+    let used = JOURNAL_CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    kept.insert(
+        run_id.to_string(),
+        JournalPrefix {
+            records,
+            keys,
+            last_record,
+            bytes,
+            used,
+        },
+    );
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -1316,20 +1370,13 @@ impl SqliteStore {
             records.push(record);
             last_record = bytes;
         }
-        let mut prefixes = self.journal_prefixes.lock();
-        if records.is_empty() {
-            prefixes.remove(run_id);
-        } else {
-            keep_bounded(
-                &mut prefixes,
-                run_id,
-                JournalPrefix {
-                    records: records.clone(),
-                    keys,
-                    last_record,
-                },
-            );
-        }
+        keep_journal_prefix(
+            &mut self.journal_prefixes.lock(),
+            run_id,
+            records.clone(),
+            keys,
+            last_record,
+        );
         Ok(records)
     }
 
@@ -2597,5 +2644,64 @@ mod begin_task_failure_tests {
         assert!(matches!(recovered[1].data, EventData::RunStarted {}));
         assert_eq!(store.write_lock.available_permits(), 1);
         assert_eq!(panics.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod journal_prefix_budget_tests {
+    use super::*;
+    use crate::store::{PublicationReceipt, PublicationRecord};
+
+    /// One verified publication record whose binding holds `bytes` bytes, as a long session's
+    /// records carry the turn's whole step input.
+    fn record(bytes: usize) -> SessionJournalRecord {
+        let key = PublicationKey {
+            step_id: "step".into(),
+            attempt: Some(1),
+            ordinal: 0,
+        };
+        SessionJournalRecord::Publication(PublicationRecord {
+            version: 1,
+            key: key.clone(),
+            binding: vec![b'x'; bytes],
+            transition: Vec::new(),
+            appends: Vec::new(),
+            close: Vec::new(),
+            receipt: PublicationReceipt {
+                key,
+                committed_attempt: 1,
+                receipt_index: 0,
+                ranges: Vec::new(),
+            },
+        })
+    }
+
+    fn keep(kept: &mut std::collections::HashMap<String, JournalPrefix>, run: &str, bytes: usize) {
+        keep_journal_prefix(kept, run, vec![record(bytes)], Vec::new(), Vec::new());
+    }
+
+    #[test]
+    fn kept_journal_prefixes_stay_within_the_byte_budget() {
+        let mut kept = std::collections::HashMap::new();
+        let half = MAX_KEPT_JOURNAL_BYTES / 2 + 1;
+        keep(&mut kept, "older", half);
+        keep(&mut kept, "newer", half);
+        assert!(!kept.contains_key("older"));
+        assert!(kept.contains_key("newer"));
+        // Keeping a run again makes it the most recent: the least recently kept goes first.
+        kept.clear();
+        let third = MAX_KEPT_JOURNAL_BYTES / 3;
+        keep(&mut kept, "a", third);
+        keep(&mut kept, "b", third);
+        keep(&mut kept, "a", third);
+        keep(&mut kept, "c", third);
+        keep(&mut kept, "d", third);
+        assert!(!kept.contains_key("b"));
+        assert!(["a", "c", "d"].iter().all(|run| kept.contains_key(*run)));
+        // A prefix over the budget on its own is not kept.
+        keep(&mut kept, "huge", MAX_KEPT_JOURNAL_BYTES + 1);
+        assert!(!kept.contains_key("huge"));
+        let held: usize = kept.values().map(|prefix| prefix.bytes).sum();
+        assert!(held <= MAX_KEPT_JOURNAL_BYTES);
     }
 }

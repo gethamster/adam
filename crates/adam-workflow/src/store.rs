@@ -437,6 +437,20 @@ impl SessionJournalRecord {
             | Self::NativeTerminal(record) => &record.ranges,
         }
     }
+    /// The payload bytes this record holds in memory: its binding, transition and appended
+    /// chunks. A publication's binding and transition each carry the turn's whole step input.
+    pub fn retained_bytes(&self) -> usize {
+        let appends: usize = self
+            .appends()
+            .iter()
+            .flat_map(|append| &append.chunks)
+            .map(Vec::len)
+            .sum();
+        match self {
+            Self::Publication(record) => record.binding.len() + record.transition.len() + appends,
+            Self::NativeStart(_) | Self::NativeIngress(_) | Self::NativeTerminal(_) => appends,
+        }
+    }
     pub fn close(&self) -> &[String] {
         match self {
             Self::Publication(record) => &record.close,
