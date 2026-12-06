@@ -85,11 +85,31 @@ enum StepTaskResult {
     StoreFailed(WorldError),
 }
 
-fn step_append_failure(error: WorldError, correlation: String) -> StepTaskResult {
+async fn step_append_failure(
+    error: WorldError,
+    run_id: &str,
+    step_id: String,
+    attempt: u32,
+    event_kind: &'static str,
+    retry_delay: Duration,
+) -> StepTaskResult {
     match error {
         WorldError::ExecutionOwnershipLost => StepTaskResult::OwnershipLost,
         WorldError::ExecutionFencingUnsupported => StepTaskResult::StoreFailed(error),
-        _ => StepTaskResult::Done(correlation),
+        error => {
+            tracing::error!(
+                run_id = %run_id,
+                step_id = %step_id,
+                attempt,
+                event_kind,
+                error = %error,
+                "step append failed; delaying before retry"
+            );
+            if !retry_delay.is_zero() {
+                tokio::time::sleep(retry_delay).await;
+            }
+            StepTaskResult::Done(step_id)
+        }
     }
 }
 
@@ -590,19 +610,33 @@ impl Executor {
                     // A step attempt ended. If its outcome is not in the log (a lost write or a
                     // panic), the attempt is treated as crashed and the step runs again.
                     self.sync_events().await?;
-                    if let Ok(outcome) = joined {
-                        match outcome {
+                    match joined {
+                        Ok(outcome) => match outcome {
                             StepTaskResult::OwnershipLost => return Err(WorldError::ExecutionOwnershipLost),
                             StepTaskResult::StoreFailed(error) => return Err(error),
                             StepTaskResult::Done(correlation) => {
                                 self.step_aborts.remove(&correlation);
                                 self.respawn_if_unsettled(&correlation);
                             }
-                        }
-                    } else {
-                        let unsettled: Vec<String> = self.unsettled_running_steps();
-                        for correlation in unsettled {
-                            self.respawn_if_unsettled(&correlation);
+                        },
+                        Err(join_error) => {
+                            if join_error.is_panic() {
+                                tracing::error!(
+                                    run_id = %self.run_id(),
+                                    error = %join_error,
+                                    "step task panicked; respawning unsettled steps"
+                                );
+                            } else {
+                                tracing::warn!(
+                                    run_id = %self.run_id(),
+                                    error = %join_error,
+                                    "step task ended with join error; respawning unsettled steps"
+                                );
+                            }
+                            let unsettled: Vec<String> = self.unsettled_running_steps();
+                            for correlation in unsettled {
+                                self.respawn_if_unsettled(&correlation);
+                            }
                         }
                     }
                 }
@@ -1199,7 +1233,17 @@ fn spawn_step(
         loop {
             let native = match store.get_step(&run_id, &step_id).await {
                 Ok(step) => step,
-                Err(error) => return step_append_failure(error, correlation),
+                Err(error) => {
+                    return step_append_failure(
+                        error,
+                        &run_id,
+                        correlation,
+                        0,
+                        "get_step",
+                        retry_delay,
+                    )
+                    .await;
+                }
             };
             if native.status.is_terminal() {
                 return StepTaskResult::Done(correlation);
@@ -1216,7 +1260,17 @@ fn spawn_step(
                     ).await;
                 return match result {
                     Ok(_) => StepTaskResult::Done(correlation),
-                    Err(error) => step_append_failure(error, correlation),
+                    Err(error) => {
+                        step_append_failure(
+                            error,
+                            &run_id,
+                            correlation,
+                            native.attempt,
+                            "step_failed",
+                            retry_delay,
+                        )
+                        .await
+                    }
                 };
             }
             // The native attempt is authoritative. StepStarted compares this predecessor
@@ -1235,7 +1289,17 @@ fn spawn_step(
                     ).await;
                 return match result {
                     Ok(_) => StepTaskResult::Done(correlation),
-                    Err(error) => step_append_failure(error, correlation),
+                    Err(error) => {
+                        step_append_failure(
+                            error,
+                            &run_id,
+                            correlation,
+                            native.attempt,
+                            "step_failed",
+                            retry_delay,
+                        )
+                        .await
+                    }
                 };
             }
             let attempt_store = store.for_step(&step_id, attempt);
@@ -1246,7 +1310,15 @@ fn spawn_step(
                 }),
                 CreateEventParams::default(),
             ).await {
-                return step_append_failure(error, correlation);
+                return step_append_failure(
+                    error,
+                    &run_id,
+                    correlation,
+                    attempt,
+                    "step_started",
+                    retry_delay,
+                )
+                .await;
             }
             let ctx = StepCtx {
                 run_id: run_id.clone(), step_id: step_id.clone(), step_name: step_name.clone(),
@@ -1262,7 +1334,17 @@ fn spawn_step(
                         CreateEventParams::default(),
                     ).await {
                         Ok(_) => StepTaskResult::Done(correlation),
-                        Err(error) => step_append_failure(error, correlation),
+                        Err(error) => {
+                            step_append_failure(
+                                error,
+                                &run_id,
+                                correlation,
+                                attempt,
+                                "step_completed",
+                                retry_delay,
+                            )
+                            .await
+                        }
                     };
                 }
                 Err(StepError::OwnershipLost) => return StepTaskResult::OwnershipLost,
@@ -1284,7 +1366,17 @@ fn spawn_step(
                     CreateEventParams::default(),
                 ).await {
                     Ok(_) => StepTaskResult::Done(correlation),
-                    Err(error) => step_append_failure(error, correlation),
+                    Err(error) => {
+                        step_append_failure(
+                            error,
+                            &run_id,
+                            correlation,
+                            attempt,
+                            "step_failed",
+                            retry_delay,
+                        )
+                        .await
+                    }
                 };
             }
             let retry_after = match &error { StepError::Retryable { retry_after, .. } => *retry_after, _ => None };
@@ -1295,7 +1387,15 @@ fn spawn_step(
                 }),
                 CreateEventParams::default(),
             ).await {
-                return step_append_failure(error, correlation);
+                return step_append_failure(
+                    error,
+                    &run_id,
+                    correlation,
+                    attempt,
+                    "step_retrying",
+                    retry_delay,
+                )
+                .await;
             }
             let delay = match retry_after {
                 Some(at) => Duration::from_millis((at - engine.clock().now()).num_milliseconds().max(0) as u64),
@@ -1316,4 +1416,140 @@ fn interrupted_error(step_name: &str, attempt: u32) -> StructuredError {
     .with_name("StepInterruptedError");
     error.data = Some(serde_json::json!({ "attempt": attempt }));
     error
+}
+
+#[cfg(test)]
+mod step_append_failure_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use parking_lot::Mutex;
+    use serde_json::json;
+
+    use crate::MemoryStore;
+    use crate::engine::{Engine, EngineConfig, StartOptions};
+    use crate::registry::WorkflowRegistry;
+    use crate::testing::{ChaosMode, ChaosStore};
+    use crate::worker::Worker;
+
+    type LoggedEvents = Arc<Mutex<Vec<(tracing::Level, BTreeMap<String, String>)>>>;
+
+    struct Capture(LoggedEvents);
+
+    struct Visitor<'a>(&'a mut BTreeMap<String, String>);
+
+    impl tracing::field::Visit for Visitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().into(), format!("{value:?}"));
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().into(), value.into());
+        }
+
+        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+            self.0.insert(field.name().into(), value.to_string());
+        }
+    }
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == "adam_workflow::executor"
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().target() == "adam_workflow::executor" {
+                let mut fields = BTreeMap::new();
+                event.record(&mut Visitor(&mut fields));
+                self.0.lock().push((*event.metadata().level(), fields));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn step_completed_append_failure_logs_error_waits_retry_delay_and_succeeds() {
+        let logged: LoggedEvents = Arc::default();
+        let _guard = tracing::subscriber::set_default(Capture(Arc::clone(&logged)));
+
+        let chaos = Arc::new(ChaosStore::new(
+            Arc::new(MemoryStore::new()),
+            usize::MAX,
+            ChaosMode::BeforeCommit,
+        ));
+        chaos.arm_any_step_completion_failure("work", 1);
+
+        let retry_delay = Duration::from_millis(80);
+        let registry = WorkflowRegistry::new();
+        let attempt_times: Arc<Mutex<Vec<Instant>>> = Arc::default();
+        let recorded = Arc::clone(&attempt_times);
+        registry.register_fn("append-retry", move |ctx, _| {
+            let recorded = Arc::clone(&recorded);
+            Box::pin(async move {
+                let value = ctx
+                    .step("work", json!({"k": 1}), move |step, _| {
+                        let recorded = Arc::clone(&recorded);
+                        async move {
+                            recorded.lock().push(Instant::now());
+                            Ok(json!({"attempt": step.attempt}))
+                        }
+                    })
+                    .await?;
+                Ok(value)
+            })
+        });
+        let engine = Engine::new(
+            chaos.clone(),
+            registry,
+            EngineConfig {
+                step_retry_delay: retry_delay,
+                poll_interval: Duration::from_millis(5),
+                ..Default::default()
+            },
+        );
+
+        let worker = Worker::spawn(Arc::clone(&engine));
+        let handle = engine
+            .start("append-retry", json!({}), StartOptions::default())
+            .await
+            .unwrap();
+        let output = handle.return_value().await.unwrap();
+        worker.stop();
+
+        assert_eq!(output, json!({"attempt": 2}));
+        assert_eq!(chaos.failures(), 1);
+
+        let times = attempt_times.lock();
+        assert_eq!(times.len(), 2, "step must run twice after 1 failed append");
+        let gap = times[1].duration_since(times[0]);
+        assert!(
+            gap >= Duration::from_millis(60),
+            "retry ran too fast ({gap:?}); expected at least ~{retry_delay:?} backoff"
+        );
+
+        let events = logged.lock();
+        let matched = events.iter().find(|(level, fields)| {
+            *level == tracing::Level::ERROR
+                && fields.get("event_kind").map(String::as_str) == Some("step_completed")
+                && fields.get("attempt").map(String::as_str) == Some("1")
+                && fields.get("run_id").map(String::as_str) == Some(handle.run_id())
+                && fields.get("step_id").is_some_and(|id| !id.is_empty())
+        });
+        assert!(
+            matched.is_some(),
+            "expected error log for failed step_completed append, got {events:?}"
+        );
+    }
 }
