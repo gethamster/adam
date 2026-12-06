@@ -71,6 +71,17 @@ pub(crate) async fn recover(
                 let failed_id = descriptor["stepId"]
                     .as_str()
                     .ok_or_else(|| fatal(SessionError::UnsupportedCheckpoint))?;
+                if let Some(value) = super::turn_step_checkpoint::TurnStepCheckpoint::load_failed(
+                    &step,
+                    failed_id,
+                    &descriptor["originalInput"],
+                )
+                .await
+                .map_err(fatal)?
+                {
+                    complete.save_complete(value.clone()).await.map_err(fatal)?;
+                    return Ok(value);
+                }
                 let retained = super::turn_step_progress::ProgressJournal::failed(
                     &step,
                     failed_id,

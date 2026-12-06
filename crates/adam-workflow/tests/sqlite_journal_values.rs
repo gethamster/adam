@@ -231,3 +231,124 @@ async fn rows_written_before_shared_values_still_read_and_mix_with_new_ones() {
         .unwrap();
     assert_eq!(encodings, vec![0, 0, 0, 1]);
 }
+
+fn large_turn_payload(step_label: &str, count: usize) -> Value {
+    let entries: Vec<Value> = (0..count)
+        .map(|index| {
+            let body = format!("{step_label}-entry-{index:04}: {}", "x".repeat(2_800));
+            json!({
+                "role": if index % 2 == 0 { "assistant" } else { "tool" },
+                "id": format!("{step_label}-{index:04}"),
+                "content": [
+                    {"type": "text", "text": body},
+                    {"type": "tool-result", "toolCallId": format!("call-{step_label}-{index}"), "output": format!("result-{step_label}-{index}: {}", "y".repeat(600))},
+                ]
+            })
+        })
+        .collect();
+    json!({
+        "sessionState": {"version": 1, "snapshot": {"messages": entries}},
+        "serializedContext": {"step": step_label}
+    })
+}
+
+/// Replays the production multi-step shape: a first large turn step populates `journal_values`
+/// pages, then a second large turn step appends ~150+ KB of distinct values in one transaction.
+/// With `PRAGMA temp_store = MEMORY`, SQLite never creates an `etilqs_*` temp file for its
+/// statement journal, so this passes even when temp-file creation is denied by a sandbox.
+#[tokio::test]
+async fn second_large_turn_step_does_not_need_a_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path().join("world.sqlite"))
+        .await
+        .unwrap();
+    let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        temp_store, 2,
+        "SqliteStore::open must set temp_store=MEMORY (2)"
+    );
+    let mem = SqliteStore::in_memory().await.unwrap();
+    let mem_temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+        .fetch_one(mem.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        mem_temp_store, 2,
+        "SqliteStore::in_memory must set temp_store=MEMORY (2)"
+    );
+    let run_id = start(&store).await;
+
+    let step1_input = large_turn_payload("step1-in", 30);
+    let step1_output = large_turn_payload("step1-out", 50);
+    append(
+        &store,
+        &run_id,
+        Some("step_000008"),
+        EventData::StepCreated {
+            step_name: "turnStep".into(),
+            input: step1_input,
+        },
+    )
+    .await;
+    append(
+        &store,
+        &run_id,
+        Some("step_000008"),
+        EventData::StepStarted {
+            step_name: None,
+            attempt: None,
+            owner_message_id: None,
+        },
+    )
+    .await;
+    append(
+        &store,
+        &run_id,
+        Some("step_000008"),
+        EventData::StepCompleted {
+            step_name: None,
+            result: step1_output.clone(),
+        },
+    )
+    .await;
+
+    let step2_input = step1_output;
+    let step2_output = large_turn_payload("step2-out", 50);
+    append(
+        &store,
+        &run_id,
+        Some("step_000010"),
+        EventData::StepCreated {
+            step_name: "turnStep".into(),
+            input: step2_input,
+        },
+    )
+    .await;
+    append(
+        &store,
+        &run_id,
+        Some("step_000010"),
+        EventData::StepStarted {
+            step_name: None,
+            attempt: None,
+            owner_message_id: None,
+        },
+    )
+    .await;
+    append(
+        &store,
+        &run_id,
+        Some("step_000010"),
+        EventData::StepCompleted {
+            step_name: None,
+            result: step2_output.clone(),
+        },
+    )
+    .await;
+
+    let step2 = store.get_step(&run_id, "step_000010").await.unwrap();
+    assert_eq!(step2.output, Some(step2_output));
+}

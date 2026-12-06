@@ -3413,3 +3413,88 @@ mod guarded_transport {
         );
     }
 }
+
+/// When a `turnStep` finishes its body and saves its completion checkpoint, but every attempt to
+/// append `StepCompleted` fails until `STEP_RETRIES_EXHAUSTED`, `interrupted_turn::recover`
+/// settles the turn from that completion checkpoint without making a second model call.
+#[tokio::test]
+async fn exhausted_step_completed_appends_settle_from_completion_checkpoint_without_second_model_call()
+ {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let _process_globals = install_bundle().await;
+    let inner = Arc::new(MemoryStore::new());
+    let chaos = Arc::new(adam_workflow::testing::ChaosStore::new(
+        inner.clone(),
+        usize::MAX,
+        adam_workflow::testing::ChaosMode::BeforeCommit,
+    ));
+    chaos.arm_any_step_completion_failure("turnStep", 4);
+
+    let model_calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&model_calls);
+    let harness = harness_with_engine_config(
+        MockModel::respond(move |_| {
+            calls_ref.fetch_add(1, Ordering::SeqCst);
+            "settled from checkpoint".to_string()
+        }),
+        None,
+        chaos.clone(),
+        EngineConfig {
+            step_retry_delay: Duration::from_millis(1),
+            ..EngineConfig::default()
+        },
+    );
+
+    let handle = harness
+        .runtime
+        .create_session(run_input("hello"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+
+    assert_eq!(
+        chaos.failures(),
+        4,
+        "all 4 StepCompleted appends for the first turnStep should have failed"
+    );
+    assert_eq!(
+        model_calls.load(Ordering::SeqCst),
+        1,
+        "recovery must settle from the completion checkpoint with zero second model calls"
+    );
+
+    let steps = inner.list_steps(&handle.session_id).await.unwrap();
+    let turn_steps: Vec<_> = steps
+        .iter()
+        .filter(|step| step.step_name == "turnStep")
+        .collect();
+    assert_eq!(
+        turn_steps.len(),
+        2,
+        "expected the exhausted turnStep plus the recovery turnStep, got {turn_steps:?}"
+    );
+    assert_eq!(turn_steps[0].status, adam_workflow::StepStatus::Failed);
+    assert_eq!(
+        turn_steps[0].error.as_ref().and_then(|e| e.code.as_deref()),
+        Some("STEP_RETRIES_EXHAUSTED")
+    );
+    assert_eq!(turn_steps[1].status, adam_workflow::StepStatus::Completed);
+
+    let events = recorded_events(&harness.runtime, &handle.session_id).await;
+    let types = event_types(&events);
+    assert!(
+        types.contains(&"turn.completed"),
+        "expected turn.completed in session events, got {types:?}"
+    );
+    assert!(
+        !types.contains(&"session.failed") && !types.contains(&"turn.failed"),
+        "recovery from completion checkpoint must not fail the turn or session: {types:?}"
+    );
+    let rendered = serde_json::to_string(&events).unwrap();
+    assert!(
+        rendered.contains("settled from checkpoint"),
+        "expected original model reply in recorded events, got {rendered}"
+    );
+}
