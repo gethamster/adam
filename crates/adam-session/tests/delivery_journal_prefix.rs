@@ -3,6 +3,8 @@
 //! reopened store, a rewritten or truncated journal. A journal extended by another writer is
 //! reused and matches a full rebuild.
 #![allow(clippy::disallowed_methods)]
+#[allow(dead_code)]
+mod support;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -199,11 +201,16 @@ struct Host {
 
 impl Host {
     async fn open(path: &Path) -> Self {
+        Self::open_with(path, |database| database).await
+    }
+
+    /// Opens the host with the engine's store wrapped by `wrap`, such as a fault-injecting store.
+    async fn open_with(path: &Path, wrap: impl FnOnce(SharedStore) -> SharedStore) -> Self {
         let database = Arc::new(SqliteStore::open(path).await.unwrap());
         let registry = WorkflowRegistry::new();
         adam_session::register_session_workflows(&registry);
         let engine = Engine::new(
-            database.clone(),
+            wrap(database.clone()),
             registry,
             EngineConfig {
                 poll_interval: Duration::from_millis(1),
@@ -372,7 +379,8 @@ async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
     let id = host.start("Turn 0: please look through the code.").await;
     host.send(&id, "Turn 1: keep going.").await;
 
-    // Turn steps reuse the prefix: a whole turn needs no rebuild.
+    // Turn steps reuse the prefix: a whole turn needs no rebuild. Between turns the run keeps
+    // only its compact prefix, and the next load reads just the records written since.
     let rebuilds = cache::full_rebuilds();
     host.send(&id, "Turn 2: keep going.").await;
     assert_eq!(
@@ -380,6 +388,13 @@ async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
         rebuilds,
         "a turn reuses the verified prefix"
     );
+    let (runs, kept) = cache::kept_runs();
+    assert_eq!(runs, 1, "the waiting run keeps its compact prefix");
+    assert!(kept < 4 << 20, "the compact prefix is small ({kept} bytes)");
+    // The kept prefix holds turn records compacted (input replaced by its digest). The next load
+    // validates the new records against that compacted prefix, and matches a full rebuild.
+    let (compacted, _) = cache::kept_bindings(&id);
+    assert!(compacted > 0, "turn records are kept compacted");
     let (rebuilt, loaded) = host.load(&id).await;
     assert!(!rebuilt);
     assert_eq!(
@@ -436,10 +451,163 @@ async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
     assert_eq!(extended, host.rebuilt(&id).await);
     host.close().await;
 
-    // A reopened store is a new instance: its first load rebuilds.
+    // A conversation reopened from the database continues: a new store instance rebuilds on its
+    // first load, takes a new turn that sees the whole earlier history, and its state equals a
+    // full rebuild.
     let reopened = Host::open(&path).await;
     let (rebuilt, loaded) = reopened.load(&id).await;
     assert!(rebuilt, "a reopened store rebuilds");
-    assert!(loaded.is_some());
+    let before = loaded.unwrap().1;
+    let requests = model.requests.lock().unwrap().len();
+    reopened.send(&id, "Turn 4: after reopening.").await;
+    let (_, continued) = reopened.load(&id).await;
+    assert!(
+        continued.as_ref().unwrap().1 > before,
+        "the reopened turn published"
+    );
+    assert_eq!(continued, reopened.rebuilt(&id).await);
+    let prompt = model.requests.lock().unwrap()[requests].to_string();
+    for earlier in ["Turn 0", "Turn 1", "Turn 2", "Turn 3", "Turn 4"] {
+        assert!(prompt.contains(earlier), "the reopened turn sees {earlier}");
+    }
     reopened.close().await;
+
+    old_format_journal_loads_and_continues().await;
+    lost_acknowledgement_recovers_a_committed_turn_publication().await;
+}
+
+/// A turn publication that committed before its acknowledgement was lost is recovered from its
+/// stored record, although loaded records are compacted in memory: the step completes in the
+/// same attempt, and the journal holds each publication once.
+async fn lost_acknowledgement_recovers_a_committed_turn_publication() {
+    use adam_workflow::WorldStore;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lost-ack.sqlite");
+    let observed = std::sync::OnceLock::new();
+    let host = Host::open_with(&path, |database| {
+        let store = support::observed_store::ObservedStore::new(database);
+        observed.set(store.clone()).ok();
+        store
+    })
+    .await;
+    // Lose the acknowledgement of the first publication of turn 1.
+    let fired = Arc::new(AtomicBool::new(false));
+    observed
+        .get()
+        .unwrap()
+        .observe_stream_writes_with_after_fault("lost acknowledgement", move |entry| {
+            entry.token.as_deref() == Some("default")
+                && entry
+                    .payload
+                    .as_ref()
+                    .is_some_and(|payload| payload.to_string().contains("\"turnId\":\"turn_1\""))
+                && !fired.swap(true, Ordering::SeqCst)
+        });
+    let id = host.start("Turn 0: please look through the code.").await;
+    host.send(&id, "Turn 1: keep going.").await;
+    assert!(
+        observed
+            .get()
+            .unwrap()
+            .log()
+            .iter()
+            .any(|entry| entry.faulted),
+        "one committed publication lost its acknowledgement"
+    );
+    let run = host.database.get_run(&id).await;
+    assert!(
+        run.is_ok_and(|run| run.status != adam_workflow::RunStatus::Failed),
+        "the turn recovered and its run is still live"
+    );
+    // Recovery happens inside the same attempt: no step failed and ran again.
+    for step in host.database.list_steps(&id).await.unwrap() {
+        assert_eq!(
+            step.attempt, 1,
+            "{} recovered without a retry",
+            step.step_name
+        );
+    }
+    let (_, loaded) = host.load(&id).await;
+    let (_, records) = loaded.expect("the journal verifies");
+    assert_eq!(records as i64, host.receipts(&id).await);
+    let mut keys = std::collections::HashSet::new();
+    for index in 0..host.receipts(&id).await {
+        let bytes = host.receipt(&id, index).await;
+        if let Ok(record) = adam_workflow::store::PublicationRecord::decode(&bytes, index as u64) {
+            assert!(
+                keys.insert(format!("{:?}", record.key)),
+                "each publication is stored once"
+            );
+        }
+    }
+    host.close().await;
+}
+
+/// The session in the fixture: written by the code before this change, so each of its
+/// publication records carries the turn's whole input.
+const OLD_FORMAT_SESSION: &str = "wrun_01M96Q3B3P6JBANJCVZDW4N56B";
+
+/// A publication record's source binding, as stored.
+fn stored_binding(bytes: &[u8], index: i64) -> Option<Value> {
+    let record = adam_workflow::store::PublicationRecord::decode(bytes, index as u64).ok()?;
+    serde_json::from_slice(&record.binding).ok()
+}
+
+/// A journal written before this change still loads and verifies, and its conversation
+/// continues in the same record format, with the old records exactly as stored.
+async fn old_format_journal_loads_and_continues() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old-format.sqlite");
+    let mut database = Vec::new();
+    flate2::read::GzDecoder::new(&include_bytes!("fixtures/old-format-journal.sqlite.gz")[..])
+        .read_to_end(&mut database)
+        .unwrap();
+    std::fs::write(&path, database).unwrap();
+    let host = Host::open(&path).await;
+    let id = OLD_FORMAT_SESSION;
+    let old_count = host.receipts(id).await;
+    let mut old = Vec::new();
+    for index in 0..old_count {
+        old.push(host.receipt(id, index).await);
+    }
+    let old_bindings: Vec<Value> = old
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bytes)| stored_binding(bytes, index as i64))
+        .collect();
+    assert!(
+        old_bindings
+            .iter()
+            .any(|binding| binding["schema"] == 1 && binding.get("original_input").is_some()),
+        "the fixture holds whole-input records"
+    );
+    let (_, loaded) = host.load(id).await;
+    assert!(loaded.is_some(), "an old-format journal verifies");
+    assert_eq!(loaded, host.rebuilt(id).await);
+
+    host.send(id, "Turn 2: after the upgrade.").await;
+    let count = host.receipts(id).await;
+    assert!(count > old_count, "the old conversation continued");
+    for index in 0..old_count {
+        assert_eq!(
+            host.receipt(id, index).await,
+            old[index as usize],
+            "old records stay exactly as stored"
+        );
+    }
+    // The record format is unchanged: new turn records still carry the whole input.
+    for index in old_count..count {
+        let bytes = host.receipt(id, index).await;
+        if let Some(binding) = stored_binding(&bytes, index) {
+            assert_eq!(binding["schema"], 1);
+            assert!(binding.get("original_input").is_some());
+            assert!(binding.get("input_digest").is_none());
+        }
+    }
+    let (_, continued) = host.load(id).await;
+    assert!(continued.is_some());
+    assert_eq!(continued, host.rebuilt(id).await);
+    host.close().await;
 }

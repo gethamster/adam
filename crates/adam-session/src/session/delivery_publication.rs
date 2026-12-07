@@ -115,16 +115,39 @@ async fn publish_with_detail(
                 // framing and bytes, then fence again; never infer completion from the error.
                 let recovered = DeliveryState::load(store, &step.run_id).await?;
                 writer.write_many(Vec::new()).await?;
-                if let Some(record) = recovered.as_ref().and_then(|state| {
-                    state.records.iter().find_map(|record| match record {
-                        adam_workflow::store::SessionJournalRecord::Publication(record)
-                            if record.key == request.key =>
-                        {
-                            Some(record)
-                        }
-                        _ => None,
-                    })
-                }) {
+                let found = recovered.as_ref().and_then(|state| {
+                    state
+                        .records
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, record)| match record {
+                            adam_workflow::store::SessionJournalRecord::Publication(record)
+                                if record.key == request.key =>
+                            {
+                                Some(index as u64)
+                            }
+                            _ => None,
+                        })
+                });
+                if let Some(index) = found {
+                    // A loaded record is compacted in memory: compare the request with the
+                    // record's exact stored bytes, read back for this one record.
+                    let page = store
+                        .stream_chunks(
+                            &step.run_id,
+                            adam_workflow::store::PUBLICATION_RECEIPTS_STREAM,
+                            index,
+                            1,
+                        )
+                        .await?;
+                    if page.start_index != index || page.chunks.len() != 1 {
+                        return Err(invalid());
+                    }
+                    let record =
+                        adam_workflow::store::PublicationRecord::decode(&page.chunks[0], index)?;
+                    if record.key != request.key {
+                        return Err(invalid());
+                    }
                     if record.binding == request.binding.as_ref()
                         && record.transition == request.transition.as_ref()
                         && record.appends.len() == request.appends.len()
@@ -207,7 +230,8 @@ fn build_owned_publication(
         schema: 1,
         run_id: step.run_id.clone(),
         publisher_step_id: step.step_id.clone(),
-        original_input: input.clone(),
+        original_input: Some(input.clone()),
+        input_digest: None,
         completed,
         detail,
     };

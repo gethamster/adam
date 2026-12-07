@@ -237,10 +237,18 @@ async fn run_session_loop(
         &mut turn_index,
     ))
     .await;
+    // The run is ending: nothing reads its caches again.
+    release_run_caches(ctx);
     if let Some(timeout) = progress.timeout.as_mut() {
         timeout.dispose().await?;
     }
     outcome
+}
+
+/// Releases the session's verified journal prefix and the store's caches for this run.
+fn release_run_caches(ctx: &WorkflowCtx) {
+    super::delivery_state::cache::end(&ctx.run_id());
+    ctx.release_run_caches();
 }
 
 #[allow(clippy::too_many_arguments)]

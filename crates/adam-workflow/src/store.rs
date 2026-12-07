@@ -149,6 +149,41 @@ impl PublicationRecord {
         }
     }
 
+    /// Keeps only what folding the journal reads: the terminal transition. The binding and the
+    /// transition's source carry a full copy of the publisher's input, so a store keeps a
+    /// verified record in this form in memory; its exact bytes stay in storage. Idempotent.
+    pub(crate) fn compact(&mut self) -> StoreResult<()> {
+        // A transition with any other field stays whole: compacting never drops a field.
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Parts<'a> {
+            #[serde(borrow)]
+            terminal: &'a serde_json::value::RawValue,
+            #[serde(rename = "source")]
+            _source: serde::de::IgnoredAny,
+        }
+        if self.is_compacted() {
+            return Ok(());
+        }
+        // A transition that is not a typed Session transition stays whole: compacting is only a
+        // memory saving, and checking transitions belongs to folding.
+        let Ok(parts) = serde_json::from_slice::<Parts<'_>>(&self.transition) else {
+            return Ok(());
+        };
+        let mut transition = Vec::with_capacity(parts.terminal.get().len() + 26);
+        transition.extend_from_slice(b"{\"terminal\":");
+        transition.extend_from_slice(parts.terminal.get().as_bytes());
+        transition.extend_from_slice(b",\"source\":null}");
+        self.transition = transition;
+        self.binding = Vec::new();
+        Ok(())
+    }
+
+    /// Whether [`Self::compact`] dropped this record's binding. A stored binding is never empty.
+    pub(crate) fn is_compacted(&self) -> bool {
+        self.binding.is_empty()
+    }
+
     pub(crate) fn matches(&self, request: &OwnedPublication) -> bool {
         // Expected tail is a precommit CAS, not part of an already committed request's identity.
         self == &Self::new(request, self.receipt.clone())
@@ -2528,6 +2563,12 @@ pub trait WorldStore: Send + Sync + 'static {
 
     /// Change notifications for this process.
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice>;
+
+    /// Drops what this store keeps in memory for `run_id` to speed up its reads: its verified
+    /// journal, parsed events and decoded steps. The session calls it when its run ends, and a
+    /// store also does it itself when it commits a run's end. A later read rebuilds from storage.
+    /// Process-local memory only, with no I/O, so a workflow body may call it.
+    fn release_run_caches(&self, _run_id: &str) {}
 }
 
 pub type SharedStore = Arc<dyn WorldStore>;

@@ -385,6 +385,11 @@ impl WorldStore for GuardedStore {
         self.0
             .list_unclaimed_runs(live_since, idle_before, forget_before, limit)
     }
+    fn release_run_caches(&self, run_id: &str) {
+        // Process-local memory only: no store I/O, so it is allowed inside a body poll.
+        self.0.release_run_caches(run_id)
+    }
+
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.0.subscribe()
     }

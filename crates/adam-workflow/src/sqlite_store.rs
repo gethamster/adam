@@ -22,6 +22,7 @@ use crate::materialize::{
     EntityView, hook_is_active, materialize_append, materialize_run_created, materialize_start_hook,
 };
 use crate::model::*;
+use crate::retained::RetainedRuns;
 use crate::sqlite_journal_values as journal_values;
 use crate::store::*;
 
@@ -134,87 +135,51 @@ pub struct SqliteStore {
     _scratch: Option<Arc<tempfile::TempDir>>,
     /// Per run, the private journal records this store instance already verified, with the
     /// exact bytes of the last one. A read reuses them only while that record is unchanged.
-    journal_prefixes: Arc<parking_lot::Mutex<std::collections::HashMap<String, JournalPrefix>>>,
+    /// Like the event and step caches, it holds a run until the run ends (see
+    /// [`WorldStore::release_run_caches`]), within a byte budget.
+    journal_prefixes: Arc<parking_lot::Mutex<RetainedRuns<String, JournalPrefix>>>,
     /// Per run, the events this store instance already parsed for Session journal checks.
-    event_prefixes: Arc<parking_lot::Mutex<std::collections::HashMap<String, Vec<Event>>>>,
+    event_prefixes: Arc<parking_lot::Mutex<RetainedRuns<String, Vec<Event>>>>,
     /// Per run, each step decoded from its exact stored encoding (see [`Self::run_steps`]).
-    step_memo: Arc<parking_lot::Mutex<std::collections::HashMap<String, StepMemo>>>,
+    step_memo: Arc<parking_lot::Mutex<RetainedRuns<String, StepMemo>>>,
+    /// Runs whose caches were released because they ended, so a read that took an entry before
+    /// the release does not keep it again. Bounded; an ended run is never read again.
+    ended_runs: Arc<parking_lot::Mutex<RetainedRuns<String, ()>>>,
 }
 
-type StepMemo = std::collections::HashMap<(String, i64), Step>;
+/// Ended runs remembered so their caches are not kept again.
+const MAX_ENDED_RUNS: usize = 4096;
 
-/// Runs whose verified journal or parsed events one store instance keeps.
+/// Each decoded step, by its exact stored encoding, with the bytes it holds in memory.
+type StepMemo = std::collections::HashMap<(String, i64), (Step, usize)>;
+
+/// Runs whose verified journal, parsed events or decoded steps one store instance keeps.
 const MAX_KEPT_RUNS: usize = 256;
-
-/// Keeps `value` for `run_id`, dropping an arbitrary other run once the bound is reached.
-fn keep_bounded<T>(kept: &mut std::collections::HashMap<String, T>, run_id: &str, value: T) {
-    if kept.len() >= MAX_KEPT_RUNS && !kept.contains_key(run_id) {
-        if let Some(evicted) = kept.keys().next().cloned() {
-            kept.remove(&evicted);
-        }
-    }
-    kept.insert(run_id.to_string(), value);
-}
 
 /// The most journal bytes one store instance keeps verified across all runs. Each record of a
 /// long session repeats its turn's step input, so a run's journal can reach hundreds of MB.
 const MAX_KEPT_JOURNAL_BYTES: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 
-/// Orders kept journal prefixes by when they were last kept, for eviction.
-static JOURNAL_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The most bytes of parsed events, and of decoded steps, one store instance keeps.
+const MAX_KEPT_EVENT_BYTES: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
+const MAX_KEPT_STEP_BYTES: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 
-#[derive(Clone)]
+/// Journal records a read fetches from storage at a time.
+const JOURNAL_RECORDS_PER_PAGE: i64 = 16;
+
 struct JournalPrefix {
     records: Vec<SessionJournalRecord>,
     keys: Vec<PublicationKey>,
     last_record: Vec<u8>,
-    /// What the prefix holds, as [`SessionJournalRecord::retained_bytes`] counts it.
-    bytes: usize,
-    /// When the prefix was last kept; the smallest is evicted first.
-    used: u64,
 }
 
-/// Keeps `run_id`'s verified journal prefix within [`MAX_KEPT_RUNS`] and
-/// [`MAX_KEPT_JOURNAL_BYTES`], evicting the least recently kept runs first. A prefix over the
-/// byte budget on its own is not kept: its run verifies its whole journal on each read.
-fn keep_journal_prefix(
-    kept: &mut std::collections::HashMap<String, JournalPrefix>,
-    run_id: &str,
-    records: Vec<SessionJournalRecord>,
-    keys: Vec<PublicationKey>,
-    last_record: Vec<u8>,
-) {
-    kept.remove(run_id);
-    let bytes = records
+/// What a verified journal prefix holds, as [`SessionJournalRecord::retained_bytes`] counts it.
+fn journal_bytes(records: &[SessionJournalRecord], last_record: &[u8]) -> usize {
+    records
         .iter()
         .map(SessionJournalRecord::retained_bytes)
         .sum::<usize>()
-        + last_record.len();
-    if records.is_empty() || bytes > MAX_KEPT_JOURNAL_BYTES {
-        return;
-    }
-    let mut held: usize = kept.values().map(|prefix| prefix.bytes).sum();
-    while kept.len() >= MAX_KEPT_RUNS || held + bytes > MAX_KEPT_JOURNAL_BYTES {
-        let Some(oldest) = kept
-            .iter()
-            .min_by_key(|(_, prefix)| prefix.used)
-            .map(|(run, _)| run.clone())
-        else {
-            break;
-        };
-        held -= kept.remove(&oldest).map_or(0, |prefix| prefix.bytes);
-    }
-    let used = JOURNAL_CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    kept.insert(
-        run_id.to_string(),
-        JournalPrefix {
-            records,
-            keys,
-            last_record,
-            bytes,
-            used,
-        },
-    );
+        + last_record.len()
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -407,6 +372,24 @@ impl SqliteStore {
     /// database and every later read failed with "no such table". The file is shared by every
     /// pooled connection, so this store pools like a deployed one; writers still queue on
     /// `write_lock`.
+    /// Runs this store keeps anything for in its journal, event and step caches, with the bytes
+    /// they hold together. For tests of when those caches are released.
+    #[doc(hidden)]
+    pub fn cached_runs(&self) -> (usize, usize) {
+        let journal = self.journal_prefixes.lock();
+        let events = self.event_prefixes.lock();
+        let steps = self.step_memo.lock();
+        (
+            journal.len() + events.len() + steps.len(),
+            journal.held_bytes() + events.held_bytes() + steps.held_bytes(),
+        )
+    }
+
+    /// Whether this store released `run_id`'s caches because the run ended.
+    fn run_ended(&self, run_id: &str) -> bool {
+        self.ended_runs.lock().get(&run_id.to_string()).is_some()
+    }
+
     pub async fn in_memory() -> Result<Self, WorldError> {
         let directory = tempfile::Builder::new()
             .prefix("adam-workflow-store-")
@@ -501,9 +484,22 @@ impl SqliteStore {
             retention_ttl: DEFAULT_RETENTION_TTL,
             write_lock: Arc::new(Semaphore::new(1)),
             _scratch: None,
-            journal_prefixes: Arc::default(),
-            event_prefixes: Arc::default(),
-            step_memo: Arc::default(),
+            journal_prefixes: Arc::new(parking_lot::Mutex::new(RetainedRuns::new(
+                MAX_KEPT_RUNS,
+                MAX_KEPT_JOURNAL_BYTES,
+            ))),
+            event_prefixes: Arc::new(parking_lot::Mutex::new(RetainedRuns::new(
+                MAX_KEPT_RUNS,
+                MAX_KEPT_EVENT_BYTES,
+            ))),
+            step_memo: Arc::new(parking_lot::Mutex::new(RetainedRuns::new(
+                MAX_KEPT_RUNS,
+                MAX_KEPT_STEP_BYTES,
+            ))),
+            ended_runs: Arc::new(parking_lot::Mutex::new(RetainedRuns::new(
+                MAX_ENDED_RUNS,
+                usize::MAX,
+            ))),
         })
     }
 
@@ -1050,6 +1046,10 @@ impl SqliteStore {
                     .await?;
             }
             tx.commit().await.map_err(storage)?;
+            if result.run.is_terminal() {
+                // An ended run is never read through these caches again.
+                self.release_run_caches(&result.run.run_id);
+            }
             for notice in session_notices {
                 self.notify(notice);
             }
@@ -1212,14 +1212,16 @@ impl SqliteStore {
             .iter()
             .map(encoded_data)
             .collect::<Result<Vec<_>, _>>()?;
-        let mut steps: Vec<Option<Step>> = {
-            let memo = self.step_memo.lock();
-            let known = memo.get(run_id);
-            encoded
-                .iter()
-                .map(|key| known.and_then(|known| known.get(key)).cloned())
-                .collect()
-        };
+        // Take the run's memo out while this read decodes; it is kept again below.
+        let known = self
+            .step_memo
+            .lock()
+            .take(&run_id.to_string())
+            .map(|(memo, _)| memo);
+        let mut steps: Vec<Option<(Step, usize)>> = encoded
+            .iter()
+            .map(|key| known.as_ref().and_then(|known| known.get(key)).cloned())
+            .collect();
         let missing: Vec<usize> = (0..steps.len()).filter(|&i| steps[i].is_none()).collect();
         if !missing.is_empty() {
             let decoded = journal_values::decode_rows(
@@ -1229,19 +1231,25 @@ impl SqliteStore {
             )
             .await?;
             for (&index, data) in missing.iter().zip(decoded) {
-                steps[index] = Some(
+                let bytes = crate::retained::json_value_bytes(&data);
+                steps[index] = Some((
                     serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string()))?,
-                );
+                    bytes,
+                ));
             }
         }
-        let steps: Vec<Step> = steps
+        let steps: Vec<(Step, usize)> = steps
             .into_iter()
             .map(|step| step.expect("decoded"))
             .collect();
-        let current: std::collections::HashMap<(String, i64), Step> =
-            encoded.into_iter().zip(steps.iter().cloned()).collect();
-        keep_bounded(&mut self.step_memo.lock(), run_id, current);
-        Ok(steps)
+        let bytes = steps.iter().map(|(_, bytes)| bytes).sum();
+        let current: StepMemo = encoded.into_iter().zip(steps.iter().cloned()).collect();
+        if !self.run_ended(run_id) {
+            self.step_memo
+                .lock()
+                .keep(run_id.to_string(), current, bytes);
+        }
+        Ok(steps.into_iter().map(|(step, _)| step).collect())
     }
 
     async fn session_journal(
@@ -1271,7 +1279,12 @@ impl SqliteStore {
         }
         // Reuse the prefix this store already verified while the journal still holds exactly
         // its last record; otherwise verify every record again.
-        let kept = self.journal_prefixes.lock().get(run_id).cloned();
+        // Take the run's prefix out while this read extends it; it is kept again below.
+        let kept = self
+            .journal_prefixes
+            .lock()
+            .take(&run_id.to_string())
+            .map(|(prefix, _)| prefix);
         let mut start = 0i64;
         let (mut records, mut keys, mut last_record) = (Vec::new(), Vec::new(), Vec::new());
         if let Some(prefix) = kept {
@@ -1294,23 +1307,44 @@ impl SqliteStore {
                 }
             }
         }
-        let rows = sqlx::query(
-            "SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? ORDER BY idx",
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ?",
         )
         .bind(run_id)
         .bind(PUBLICATION_RECEIPTS_STREAM)
         .bind(start)
-        .fetch_all(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(storage)?;
-        if start + rows.len() as i64 != count {
-            self.journal_prefixes.lock().remove(run_id);
+        if start + stored != count {
             return Err(WorldError::Storage(
                 "Publication journal has missing chunks".into(),
             ));
         }
-        for (offset, row) in rows.iter().enumerate() {
-            let index = start as usize + offset;
+        // Read the new records a page at a time, and keep each verified record compacted, so a
+        // read holds at most one page of records as stored.
+        let mut rows = Vec::new().into_iter();
+        let mut index = start as usize;
+        while (index as i64) < count {
+            let Some(row) = rows.next() else {
+                rows = sqlx::query(
+                    "SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? ORDER BY idx LIMIT ?",
+                )
+                .bind(run_id)
+                .bind(PUBLICATION_RECEIPTS_STREAM)
+                .bind(index as i64)
+                .bind(JOURNAL_RECORDS_PER_PAGE)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(storage)?
+                .into_iter();
+                if rows.len() == 0 {
+                    return Err(WorldError::Storage(
+                        "Publication journal has missing chunks".into(),
+                    ));
+                }
+                continue;
+            };
             if row.try_get::<i64, _>("idx").map_err(storage)? != index as i64 {
                 return Err(WorldError::Storage(
                     "Publication journal is not contiguous".into(),
@@ -1367,16 +1401,26 @@ impl SqliteStore {
                     return Err(WorldError::Storage("Publication close is missing".into()));
                 }
             }
+            let mut record = record;
+            if let SessionJournalRecord::Publication(publication) = &mut record {
+                publication.compact()?;
+            }
             records.push(record);
             last_record = bytes;
+            index += 1;
         }
-        keep_journal_prefix(
-            &mut self.journal_prefixes.lock(),
-            run_id,
-            records.clone(),
-            keys,
-            last_record,
-        );
+        if !records.is_empty() && !self.run_ended(run_id) {
+            let bytes = journal_bytes(&records, &last_record);
+            self.journal_prefixes.lock().keep(
+                run_id.to_string(),
+                JournalPrefix {
+                    records: records.clone(),
+                    keys,
+                    last_record,
+                },
+                bytes,
+            );
+        }
         Ok(records)
     }
 
@@ -1387,7 +1431,10 @@ impl SqliteStore {
     ) -> StoreResult<(Vec<Event>, Vec<Step>)> {
         // The event log is append-only: parse only events after those this store already
         // parsed, while the last of them is still present unchanged at its slot.
-        let kept = self.event_prefixes.lock().get(run_id).cloned();
+        // Take the run's events out while this read extends them; they are kept again below.
+        let kept = self.event_prefixes.lock().take(&run_id.to_string());
+        let kept_bytes = kept.as_ref().map_or(0, |(_, bytes)| *bytes);
+        let kept = kept.map(|(events, _)| events);
         let from = kept
             .as_ref()
             .and_then(|events| events.last())
@@ -1401,12 +1448,16 @@ impl SqliteStore {
         .await
         .map_err(storage)?;
         let fresh = events_from_rows(tx, run_id, &rows).await?;
-        let events = match kept {
+        let (events, bytes) = match kept {
             Some(mut kept) if fresh.first() == kept.last() => {
+                let added = crate::retained::parsed_json_bytes(fresh.get(1..).unwrap_or_default());
                 kept.extend(fresh.into_iter().skip(1));
-                kept
+                (kept, kept_bytes + added)
             }
-            _ if from == 0 => fresh,
+            _ if from == 0 => {
+                let bytes = crate::retained::parsed_json_bytes(&fresh);
+                (fresh, bytes)
+            }
             _ => {
                 let rows = sqlx::query(&format!(
                     "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? ORDER BY slot"
@@ -1415,10 +1466,16 @@ impl SqliteStore {
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(storage)?;
-                events_from_rows(tx, run_id, &rows).await?
+                let events = events_from_rows(tx, run_id, &rows).await?;
+                let bytes = crate::retained::parsed_json_bytes(&events);
+                (events, bytes)
             }
         };
-        keep_bounded(&mut self.event_prefixes.lock(), run_id, events.clone());
+        if !self.run_ended(run_id) {
+            self.event_prefixes
+                .lock()
+                .keep(run_id.to_string(), events.clone(), bytes);
+        }
         let rows = sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ?")
             .bind(run_id)
             .fetch_all(&mut **tx)
@@ -1601,11 +1658,27 @@ impl WorldStore for SqliteStore {
             let records = self.session_journal(&mut tx, run_id).await?;
             let count = i64::try_from(records.len())
                 .map_err(|_| WorldError::Storage("Publication journal overflow".into()))?;
-            for record in &records {
+            for (index, record) in records.iter().enumerate() {
                 if let SessionJournalRecord::Publication(record) = record
                     && record.key == request.key
                 {
-                    if !record.matches(&request) {
+                    // A kept record is compacted: compare the request with its exact stored
+                    // bytes, read back for this one record.
+                    let stored = if record.is_compacted() {
+                        let bytes: Vec<u8> = sqlx::query_scalar(
+                            "SELECT bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx = ?",
+                        )
+                        .bind(run_id)
+                        .bind(PUBLICATION_RECEIPTS_STREAM)
+                        .bind(index as i64)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(storage)?;
+                        Some(PublicationRecord::decode(&bytes, index as u64)?)
+                    } else {
+                        None
+                    };
+                    if !stored.as_ref().unwrap_or(record).matches(&request) {
                         return Err(WorldError::EntityConflict(
                             "Publication key already has different bytes".into(),
                         ));
@@ -2417,12 +2490,21 @@ impl WorldStore for SqliteStore {
             let (mut tx, _write_permit) = self.write_transaction().await?;
             purge_run_payloads(&mut tx, run_id, now).await?;
             tx.commit().await.map_err(storage)?;
+            self.release_run_caches(run_id);
             Ok(())
         })
     }
 
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.notices.subscribe()
+    }
+
+    fn release_run_caches(&self, run_id: &str) {
+        let run_id = run_id.to_string();
+        self.ended_runs.lock().keep(run_id.clone(), (), 0);
+        self.journal_prefixes.lock().remove(&run_id);
+        self.event_prefixes.lock().remove(&run_id);
+        self.step_memo.lock().remove(&run_id);
     }
 }
 
@@ -2648,60 +2730,71 @@ mod begin_task_failure_tests {
 }
 
 #[cfg(test)]
-mod journal_prefix_budget_tests {
+mod run_cache_tests {
     use super::*;
-    use crate::store::{PublicationReceipt, PublicationRecord};
 
-    /// One verified publication record whose binding holds `bytes` bytes, as a long session's
-    /// records carry the turn's whole step input.
-    fn record(bytes: usize) -> SessionJournalRecord {
+    #[tokio::test]
+    async fn released_runs_keep_nothing_in_any_cache() {
+        let store = SqliteStore::in_memory().await.unwrap();
+        for run in ["ended", "running"] {
+            store.journal_prefixes.lock().keep(
+                run.into(),
+                JournalPrefix {
+                    records: Vec::new(),
+                    keys: Vec::new(),
+                    last_record: vec![0; 10],
+                },
+                10,
+            );
+            store.event_prefixes.lock().keep(run.into(), Vec::new(), 10);
+            store.step_memo.lock().keep(run.into(), StepMemo::new(), 10);
+        }
+        assert_eq!(store.cached_runs(), (6, 60));
+        store.release_run_caches("ended");
+        assert_eq!(store.cached_runs(), (3, 30));
+        assert!(
+            store
+                .journal_prefixes
+                .lock()
+                .get(&"running".to_string())
+                .is_some()
+        );
+        // A read that took an entry before the release does not keep it again.
+        assert!(store.run_ended("ended"));
+        assert!(!store.run_ended("running"));
+    }
+
+    #[test]
+    fn compaction_keeps_a_transition_with_unknown_fields_whole() {
         let key = PublicationKey {
             step_id: "step".into(),
             attempt: Some(1),
             ordinal: 0,
         };
-        SessionJournalRecord::Publication(PublicationRecord {
+        let record = |transition: &str| crate::store::PublicationRecord {
             version: 1,
             key: key.clone(),
-            binding: vec![b'x'; bytes],
-            transition: Vec::new(),
+            binding: b"{}".to_vec(),
+            transition: transition.as_bytes().to_vec(),
             appends: Vec::new(),
             close: Vec::new(),
-            receipt: PublicationReceipt {
-                key,
+            receipt: crate::store::PublicationReceipt {
+                key: key.clone(),
                 committed_attempt: 1,
                 receipt_index: 0,
                 ranges: Vec::new(),
             },
-        })
-    }
-
-    fn keep(kept: &mut std::collections::HashMap<String, JournalPrefix>, run: &str, bytes: usize) {
-        keep_journal_prefix(kept, run, vec![record(bytes)], Vec::new(), Vec::new());
-    }
-
-    #[test]
-    fn kept_journal_prefixes_stay_within_the_byte_budget() {
-        let mut kept = std::collections::HashMap::new();
-        let half = MAX_KEPT_JOURNAL_BYTES / 2 + 1;
-        keep(&mut kept, "older", half);
-        keep(&mut kept, "newer", half);
-        assert!(!kept.contains_key("older"));
-        assert!(kept.contains_key("newer"));
-        // Keeping a run again makes it the most recent: the least recently kept goes first.
-        kept.clear();
-        let third = MAX_KEPT_JOURNAL_BYTES / 3;
-        keep(&mut kept, "a", third);
-        keep(&mut kept, "b", third);
-        keep(&mut kept, "a", third);
-        keep(&mut kept, "c", third);
-        keep(&mut kept, "d", third);
-        assert!(!kept.contains_key("b"));
-        assert!(["a", "c", "d"].iter().all(|run| kept.contains_key(*run)));
-        // A prefix over the budget on its own is not kept.
-        keep(&mut kept, "huge", MAX_KEPT_JOURNAL_BYTES + 1);
-        assert!(!kept.contains_key("huge"));
-        let held: usize = kept.values().map(|prefix| prefix.bytes).sum();
-        assert!(held <= MAX_KEPT_JOURNAL_BYTES);
+        };
+        let mut known = record(r#"{"terminal":{"started":true},"source":{"x":1}}"#);
+        known.compact().unwrap();
+        assert!(known.is_compacted());
+        assert_eq!(
+            known.transition,
+            br#"{"terminal":{"started":true},"source":null}"#.to_vec()
+        );
+        let unknown = record(r#"{"terminal":{},"source":{},"extra":1}"#);
+        let mut compacted = unknown.clone();
+        compacted.compact().unwrap();
+        assert_eq!(compacted, unknown, "an unknown field is never dropped");
     }
 }

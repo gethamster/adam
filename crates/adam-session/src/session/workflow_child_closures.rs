@@ -17,9 +17,9 @@ pub(crate) fn retired_calls(
         };
         let binding = state.source_binding(record)?;
         if matches!(binding.detail, SourceDetail::NativeWorkflowChild)
-            && binding.original_input["kind"] == "opened"
+            && (*binding.input())["kind"] == "opened"
         {
-            let owner = &binding.original_input["owner"];
+            let owner = &(*binding.input())["owner"];
             let call = owner["callId"].as_str().ok_or_else(invalid)?;
             if active.insert(call.to_string(), owner.clone()).is_some() {
                 return Err(invalid());

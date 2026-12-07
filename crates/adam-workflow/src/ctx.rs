@@ -266,6 +266,13 @@ impl WorkflowCtx {
         self.state.lock().run_id.clone()
     }
 
+    /// Releases what the store keeps in memory to speed up this run's reads (see
+    /// [`crate::WorldStore::release_run_caches`]). Memory only and idempotent, so it is safe in a
+    /// workflow body and on replay.
+    pub fn release_run_caches(&self) {
+        self.engine.store().release_run_caches(&self.run_id());
+    }
+
     pub fn metadata(&self) -> WorkflowMetadata {
         let state = self.state.lock();
         WorkflowMetadata {

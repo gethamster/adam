@@ -189,7 +189,7 @@ pub(super) fn fold(
             };
             verify_start(state, row, source, input)?;
             let before = state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?;
-            if binding.original_input != json!({"callId":call_id,"input":input})
+            if (*binding.input()) != json!({"callId":call_id,"input":input})
                 || facts != start_facts(state, row, before)?
             {
                 return Err(invalid());
@@ -211,8 +211,7 @@ pub(super) fn fold(
             let summary = &verified.output["summary"];
             let input = row.workflow_input.as_ref().ok_or_else(invalid)?;
             if step.step_name != "verifyNativeWorkflowTerminal"
-                || binding.original_input
-                    != json!({"callId":call_id,"source":verified,"start":start})
+                || (*binding.input()) != json!({"callId":call_id,"source":verified,"start":start})
                 || summary["callId"] != *call_id
                 || summary["turnId"] != row.native_turn
                 || summary["toolName"] != input.tool_name
