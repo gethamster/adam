@@ -79,8 +79,24 @@ fn retained_bytes(
 /// keep their own prefix. The kept weak reference confirms the address still names that store.
 type Key = (usize, String);
 
-static PREFIXES: LazyLock<Mutex<RetainedRuns<Key, VerifiedPrefix>>> =
-    LazyLock::new(|| Mutex::new(RetainedRuns::new(MAX_RUNS, MAX_RETAINED_BYTES)));
+/// Ended runs remembered so their prefix is not kept again.
+const MAX_ENDED_RUNS: usize = 4096;
+
+/// The kept prefixes and the runs that ended, under one lock: whether a run ended is read by the
+/// same holder that keeps its prefix, so a run ending in between cannot let the prefix back in.
+struct Kept {
+    prefixes: RetainedRuns<Key, VerifiedPrefix>,
+    /// Runs that reached a terminal state (see [`end`]). Never set for a run that may still be
+    /// retried or resumed: such a run keeps its prefix again on its next load.
+    ended: RetainedRuns<String, ()>,
+}
+
+static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(|| {
+    Mutex::new(Kept {
+        prefixes: RetainedRuns::new(MAX_RUNS, MAX_RETAINED_BYTES),
+        ended: RetainedRuns::new(MAX_ENDED_RUNS, usize::MAX),
+    })
+});
 
 fn key(store: &SharedStore, run_id: &str) -> Key {
     (Arc::as_ptr(store).cast::<()>() as usize, run_id.to_string())
@@ -108,8 +124,8 @@ fn same_store(kept: &Weak<dyn WorldStore>, store: &SharedStore) -> bool {
 /// Takes out the prefix kept for `run_id` on this same store instance, if any. The load that
 /// takes it keeps the extended prefix again, so it is never copied.
 pub(crate) fn take(store: &SharedStore, run_id: &str) -> Option<VerifiedPrefix> {
-    PREFIXES
-        .lock()
+    KEPT.lock()
+        .prefixes
         .take(&key(store, run_id))
         .map(|(prefix, _)| prefix)
         .filter(|prefix| same_store(&prefix.store, store))
@@ -118,8 +134,8 @@ pub(crate) fn take(store: &SharedStore, run_id: &str) -> Option<VerifiedPrefix> 
 /// Runs with a kept prefix, and the bytes they hold together. For tests.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn kept_runs() -> (usize, usize) {
-    let prefixes = PREFIXES.lock();
-    (prefixes.len(), prefixes.held_bytes())
+    let kept = KEPT.lock();
+    (kept.prefixes.len(), kept.prefixes.held_bytes())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -133,18 +149,16 @@ pub(crate) fn keep(
     events: Arc<Vec<adam_workflow::Event>>,
     events_bytes: usize,
 ) {
-    if ENDED.lock().get(&run_id.to_string()).is_some() {
-        return;
-    }
     let key = key(store, run_id);
-    let mut prefixes = PREFIXES.lock();
-    if records.is_empty() {
-        prefixes.remove(&key);
+    let bytes = retained_bytes(&records, &last_record, &bindings, events_bytes);
+    let mut kept = KEPT.lock();
+    // An ended run keeps nothing, even when this load took its prefix before the end.
+    if records.is_empty() || kept.ended.get(&run_id.to_string()).is_some() {
+        kept.prefixes.remove(&key);
         return;
     }
-    let bytes = retained_bytes(&records, &last_record, &bindings, events_bytes);
     // A prefix over the budget on its own is not kept: its run rebuilds on each load.
-    prefixes.keep(
+    kept.prefixes.keep(
         key,
         VerifiedPrefix {
             store: Arc::downgrade(store),
@@ -159,31 +173,31 @@ pub(crate) fn keep(
     );
 }
 
-/// Drops every prefix kept for `run_id`, on any store instance.
+/// Drops every prefix kept for `run_id`, on any store instance. The run may load again, as a
+/// run whose session loop returned an error and is retried or resumed does: it then rebuilds
+/// once and keeps its prefix again.
 pub(crate) fn forget(run_id: &str) {
-    PREFIXES.lock().retain(|(_, kept)| kept != run_id);
+    KEPT.lock().prefixes.retain(|(_, kept)| kept != run_id);
 }
 
-/// Runs that ended, so a load that took a prefix before the end does not keep it again.
-static ENDED: LazyLock<Mutex<RetainedRuns<String, ()>>> =
-    LazyLock::new(|| Mutex::new(RetainedRuns::new(4096, usize::MAX)));
-
-/// Drops `run_id`'s prefix for good: its run ended, and nothing reads it again.
+/// Drops `run_id`'s prefix for good. Only for a run that reached a terminal state: nothing
+/// reads it again, and a load still in flight does not keep its prefix again.
 pub(crate) fn end(run_id: &str) {
-    ENDED.lock().keep(run_id.to_string(), (), 0);
-    forget(run_id);
+    let mut kept = KEPT.lock();
+    kept.ended.keep(run_id.to_string(), (), 0);
+    kept.prefixes.retain(|(_, kept)| kept != run_id);
 }
 
 /// Publication bindings in the prefix kept for `run_id`: (compacted, whole). For tests.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn kept_bindings(run_id: &str) -> (usize, usize) {
     let mut counts = (0, 0);
-    let prefixes = PREFIXES.lock();
-    for key in prefixes.keys() {
+    let kept = KEPT.lock();
+    for key in kept.prefixes.keys() {
         if key.1 != run_id {
             continue;
         }
-        let Some((prefix, _)) = prefixes.get(key) else {
+        let Some((prefix, _)) = kept.prefixes.get(key) else {
             continue;
         };
         for record in &prefix.records {
@@ -288,6 +302,29 @@ mod tests {
         // A prefix over the budget on its own is not kept; its run rebuilds on each load.
         keep_run(&store, "budget-huge", MAX_RETAINED_BYTES + 1);
         assert!(take(&store, "budget-huge").is_none());
-        assert!(PREFIXES.lock().held_bytes() <= MAX_RETAINED_BYTES);
+        assert!(KEPT.lock().prefixes.held_bytes() <= MAX_RETAINED_BYTES);
+    }
+
+    #[test]
+    fn only_an_ended_run_stops_keeping_its_prefix() {
+        let store: SharedStore = Arc::new(MemoryStore::new());
+        // A run whose prefix was dropped without ending (its loop returned an error and it is
+        // retried or resumed) keeps its prefix again.
+        keep_run(&store, "errored", 10);
+        forget("errored");
+        keep_run(&store, "errored", 10);
+        assert!(take(&store, "errored").is_some());
+
+        // A load takes the prefix, the run ends, and the load finishes: nothing is kept.
+        keep_run(&store, "ended", 10);
+        let taken = take(&store, "ended");
+        assert!(taken.is_some());
+        end("ended");
+        keep_run(&store, "ended", 10);
+        assert!(take(&store, "ended").is_none());
+        // Ending after the load kept its prefix drops it too.
+        keep_run(&store, "ended-later", 10);
+        end("ended-later");
+        assert!(take(&store, "ended-later").is_none());
     }
 }

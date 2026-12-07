@@ -385,9 +385,45 @@ impl SqliteStore {
         )
     }
 
-    /// Whether this store released `run_id`'s caches because the run ended.
+    /// Whether `run_id` reached a terminal state or was purged in this store.
     fn run_ended(&self, run_id: &str) -> bool {
         self.ended_runs.lock().get(&run_id.to_string()).is_some()
+    }
+
+    /// Keeps `value` in one of the run caches unless the run ended. The ended mark has its own
+    /// lock, so it is read again after the entry is kept: ending a run sets the mark before it
+    /// removes the entries, so whichever of the two comes last leaves the cache empty.
+    fn keep_while_running<V>(
+        &self,
+        cache: &parking_lot::Mutex<RetainedRuns<String, V>>,
+        run_id: &str,
+        value: V,
+        bytes: usize,
+    ) {
+        // Checked first as well, so an ended run's entry never evicts a running one's.
+        if self.run_ended(run_id) {
+            return;
+        }
+        let key = run_id.to_string();
+        cache.lock().keep(key.clone(), value, bytes);
+        if self.run_ended(run_id) {
+            cache.lock().remove(&key);
+        }
+    }
+
+    /// Drops what the caches hold for `run_id` (see [`WorldStore::release_run_caches`]).
+    fn drop_run_caches(&self, run_id: &str) {
+        let run_id = run_id.to_string();
+        self.journal_prefixes.lock().remove(&run_id);
+        self.event_prefixes.lock().remove(&run_id);
+        self.step_memo.lock().remove(&run_id);
+    }
+
+    /// Releases the caches of a run that reached a terminal state or was purged, for good: it is
+    /// never read through them again, and a read still in flight keeps nothing for it.
+    fn end_run_caches(&self, run_id: &str) {
+        self.ended_runs.lock().keep(run_id.to_string(), (), 0);
+        self.drop_run_caches(run_id);
     }
 
     pub async fn in_memory() -> Result<Self, WorldError> {
@@ -1048,7 +1084,7 @@ impl SqliteStore {
             tx.commit().await.map_err(storage)?;
             if result.run.is_terminal() {
                 // An ended run is never read through these caches again.
-                self.release_run_caches(&result.run.run_id);
+                self.end_run_caches(&result.run.run_id);
             }
             for notice in session_notices {
                 self.notify(notice);
@@ -1244,11 +1280,7 @@ impl SqliteStore {
             .collect();
         let bytes = steps.iter().map(|(_, bytes)| bytes).sum();
         let current: StepMemo = encoded.into_iter().zip(steps.iter().cloned()).collect();
-        if !self.run_ended(run_id) {
-            self.step_memo
-                .lock()
-                .keep(run_id.to_string(), current, bytes);
-        }
+        self.keep_while_running(&self.step_memo, run_id, current, bytes);
         Ok(steps.into_iter().map(|(step, _)| step).collect())
     }
 
@@ -1409,10 +1441,11 @@ impl SqliteStore {
             last_record = bytes;
             index += 1;
         }
-        if !records.is_empty() && !self.run_ended(run_id) {
+        if !records.is_empty() {
             let bytes = journal_bytes(&records, &last_record);
-            self.journal_prefixes.lock().keep(
-                run_id.to_string(),
+            self.keep_while_running(
+                &self.journal_prefixes,
+                run_id,
                 JournalPrefix {
                     records: records.clone(),
                     keys,
@@ -1471,11 +1504,7 @@ impl SqliteStore {
                 (events, bytes)
             }
         };
-        if !self.run_ended(run_id) {
-            self.event_prefixes
-                .lock()
-                .keep(run_id.to_string(), events.clone(), bytes);
-        }
+        self.keep_while_running(&self.event_prefixes, run_id, events.clone(), bytes);
         let rows = sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ?")
             .bind(run_id)
             .fetch_all(&mut **tx)
@@ -2490,7 +2519,8 @@ impl WorldStore for SqliteStore {
             let (mut tx, _write_permit) = self.write_transaction().await?;
             purge_run_payloads(&mut tx, run_id, now).await?;
             tx.commit().await.map_err(storage)?;
-            self.release_run_caches(run_id);
+            // A purged run is expired: nothing reads it again.
+            self.end_run_caches(run_id);
             Ok(())
         })
     }
@@ -2500,11 +2530,7 @@ impl WorldStore for SqliteStore {
     }
 
     fn release_run_caches(&self, run_id: &str) {
-        let run_id = run_id.to_string();
-        self.ended_runs.lock().keep(run_id.clone(), (), 0);
-        self.journal_prefixes.lock().remove(&run_id);
-        self.event_prefixes.lock().remove(&run_id);
-        self.step_memo.lock().remove(&run_id);
+        self.drop_run_caches(run_id);
     }
 }
 
@@ -2750,7 +2776,7 @@ mod run_cache_tests {
             store.step_memo.lock().keep(run.into(), StepMemo::new(), 10);
         }
         assert_eq!(store.cached_runs(), (6, 60));
-        store.release_run_caches("ended");
+        store.end_run_caches("ended");
         assert_eq!(store.cached_runs(), (3, 30));
         assert!(
             store
@@ -2759,9 +2785,38 @@ mod run_cache_tests {
                 .get(&"running".to_string())
                 .is_some()
         );
-        // A read that took an entry before the release does not keep it again.
-        assert!(store.run_ended("ended"));
+        // A read that took an entry before the end does not keep it again.
+        store.keep_while_running(&store.event_prefixes, "ended", Vec::new(), 10);
+        store.keep_while_running(&store.step_memo, "ended", StepMemo::new(), 10);
+        assert_eq!(store.cached_runs(), (3, 30));
+
+        // A release is not an end: the session releases a run whose loop returned an error, and
+        // that run may be retried or resumed. Its reads keep their entries again.
+        store.release_run_caches("running");
+        assert_eq!(store.cached_runs(), (0, 0));
         assert!(!store.run_ended("running"));
+        store.keep_while_running(&store.event_prefixes, "running", Vec::new(), 10);
+        assert_eq!(store.cached_runs(), (1, 10));
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_while_a_read_keeps_its_entry_leaves_nothing() {
+        let store = Arc::new(SqliteStore::in_memory().await.unwrap());
+        // The read checks the mark, the run ends, then the read keeps its entry: with the mark
+        // read only before the keep, the entry would stay. Many rounds on two threads cross the
+        // two in both orders.
+        for round in 0..2000 {
+            let run = format!("run-{round}");
+            let (reader, ender) = (store.clone(), store.clone());
+            let (read_run, end_run) = (run.clone(), run.clone());
+            let read = std::thread::spawn(move || {
+                reader.keep_while_running(&reader.event_prefixes, &read_run, Vec::new(), 10);
+            });
+            let end = std::thread::spawn(move || ender.end_run_caches(&end_run));
+            read.join().unwrap();
+            end.join().unwrap();
+            assert_eq!(store.cached_runs(), (0, 0), "round {round}");
+        }
     }
 
     #[test]

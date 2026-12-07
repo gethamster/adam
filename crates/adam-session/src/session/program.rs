@@ -118,7 +118,9 @@ pub async fn run_prepared_session(
                 },
                 &mut cursor,
             )
-            .await?;
+            .await;
+            release_run_caches(ctx, result.is_ok());
+            let result = result?;
             progress.terminal_emitted = true;
             Ok(result)
         }
@@ -140,7 +142,7 @@ pub async fn run_prepared_session(
                 };
                 let final_context = cursor.serialized_context().clone();
                 let final_state = cursor.session_state().clone();
-                finalize_session_on_cursor(
+                let finalized = finalize_session_on_cursor(
                     &SessionTerminalOutcome::Failed {
                         error: payload,
                         turn_id: progress.turn_id.clone(),
@@ -157,7 +159,9 @@ pub async fn run_prepared_session(
                     },
                     &mut cursor,
                 )
-                .await?;
+                .await;
+                release_run_caches(ctx, finalized.is_ok());
+                finalized?;
             }
             Err(safe_outer_workflow_error())
         }
@@ -183,7 +187,7 @@ pub async fn fail_session(
         error: terminal_error_payload(&error),
         turn_id: None,
     };
-    if let Err(error) = finalize_session(
+    let finalized = finalize_session(
         &outcome,
         SessionFinalizationContext {
             ctx,
@@ -196,8 +200,9 @@ pub async fn fail_session(
             children_terminated: false,
         },
     )
-    .await
-    {
+    .await;
+    release_run_caches(ctx, finalized.is_ok());
+    if let Err(error) = finalized {
         tracing::error!(%error, "failed to finalize a session that could not boot");
     }
     safe_outer_workflow_error()
@@ -237,17 +242,23 @@ async fn run_session_loop(
         &mut turn_index,
     ))
     .await;
-    // The run is ending: nothing reads its caches again.
-    release_run_caches(ctx);
     if let Some(timeout) = progress.timeout.as_mut() {
         timeout.dispose().await?;
     }
     outcome
 }
 
-/// Releases the session's verified journal prefix and the store's caches for this run.
-fn release_run_caches(ctx: &WorkflowCtx) {
-    super::delivery_state::cache::end(&ctx.run_id());
+/// Releases the session's verified journal prefix and the store's caches for this run, once its
+/// finalization settled. `ended` says the session reached its terminal state: only then is the
+/// run marked ended, so nothing keeps its prefix again. A run whose finalization failed may be
+/// retried or resumed; it rebuilds once and keeps its prefix again.
+fn release_run_caches(ctx: &WorkflowCtx, ended: bool) {
+    let run_id = ctx.run_id();
+    if ended {
+        super::delivery_state::cache::end(&run_id);
+    } else {
+        super::delivery_state::cache::forget(&run_id);
+    }
     ctx.release_run_caches();
 }
 
