@@ -14,7 +14,7 @@ const MAX_CAUSES: usize = 3;
 const MAX_REASON_CHARS: usize = 320;
 /// The longest plain word that is kept. Longer letter runs can be credentials.
 const MAX_WORD_CHARS: usize = 24;
-/// The longest upper-case code (`ECONNREFUSED`, `WORKFLOW_EXECUTION_FAILED`) that is kept.
+/// The longest upper-case code with an underscore (`WORKFLOW_EXECUTION_FAILED`) that is kept.
 const MAX_CODE_CHARS: usize = 40;
 const REDACTED: &str = "<redacted>";
 
@@ -139,7 +139,8 @@ fn redact_token(token: &str) -> String {
         && core.starts_with(|ch: char| ch.is_ascii_uppercase())
         && core
             .chars()
-            .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+            .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+        && core.contains('_');
     if core.is_empty() || plain_word || short_number || code {
         token.to_string()
     } else {
@@ -201,6 +202,20 @@ mod tests {
         assert_eq!(
             redact("key abcdefghijklmnopqrstuvwxyzABCDEF"),
             "key <redacted>"
+        );
+    }
+
+    #[test]
+    fn an_upper_case_run_that_looks_like_a_key_is_redacted() {
+        assert_eq!(
+            redact(
+                "key ZXQ9TRV2LMN8PQS4WXY7 seed JBSWY3DPEHPK3PXP token ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF"
+            ),
+            "key <redacted> seed <redacted> token <redacted>"
+        );
+        assert_eq!(
+            redact("WORKFLOW_EXECUTION_FAILED after ECONNREFUSED and SQLITE_IOERR_SHORT_READ"),
+            "WORKFLOW_EXECUTION_FAILED after ECONNREFUSED and SQLITE_IOERR_SHORT_READ"
         );
     }
 
