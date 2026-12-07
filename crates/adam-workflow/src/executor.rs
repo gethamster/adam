@@ -633,6 +633,8 @@ impl Executor {
                                     "step task ended with join error; respawning unsettled steps"
                                 );
                             }
+                            let ended = join_error.id();
+                            self.step_aborts.retain(|_, abort| abort.id() != ended);
                             let unsettled: Vec<String> = self.unsettled_running_steps();
                             for correlation in unsettled {
                                 self.respawn_if_unsettled(&correlation);
