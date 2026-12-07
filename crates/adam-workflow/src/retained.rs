@@ -9,8 +9,6 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-mod parsed_bytes;
-
 /// Runs and the bytes they hold, within a run count and a byte budget.
 pub struct RetainedRuns<K, V> {
     entries: HashMap<K, Retained<V>>,
@@ -133,18 +131,68 @@ pub fn json_value_bytes(value: &serde_json::Value) -> usize {
     }
 }
 
-/// Approximate heap bytes of typed values that hold JSON payloads, such as events, measured on
-/// their parsed form so a cache's byte budget counts what it holds in memory. Counted from each
-/// value's serialization, without building its JSON tree.
+/// Approximate heap bytes of typed values that hold JSON payloads, such as events, as their
+/// parsed form holds them, so a cache's byte budget counts what it holds in memory. Estimated
+/// from each value's JSON text as it is written, without building the text or its tree.
 pub fn parsed_json_bytes<T: serde::Serialize>(items: &[T]) -> usize {
-    items
-        .iter()
-        .map(|item| parsed_bytes::parsed_bytes(item).unwrap_or(0))
-        .sum()
+    items.iter().map(parsed_estimate).sum()
 }
 
-/// Bytes of `value` as JSON text, counted without building the text. For typed values that hold
-/// JSON payloads, such as events, this tracks what they hold in memory.
+/// What [`json_value_bytes`] counts on `value`'s JSON tree, estimated from its JSON text: the
+/// text itself for the strings and keys, a node for every value and an entry for every key. It
+/// runs a little high (punctuation and digits count as text), which suits a budget.
+fn parsed_estimate<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+    let mut shape = JsonShape::default();
+    let _ = serde_json::to_writer(&mut shape, value);
+    shape.text
+        + (1 + shape.values) * std::mem::size_of::<serde_json::Value>()
+        + shape.keys * ENTRY_BYTES
+}
+
+/// A map entry also carries its key's String and the map's own per-entry overhead.
+const ENTRY_BYTES: usize = std::mem::size_of::<String>() + 2 * std::mem::size_of::<usize>();
+
+/// Counts JSON text as it is written: its bytes, and outside strings the commas and opening
+/// brackets (one per value after the first) and the colons (one per key).
+#[derive(Default)]
+struct JsonShape {
+    text: usize,
+    values: usize,
+    keys: usize,
+    in_string: bool,
+    escaped: bool,
+}
+
+impl std::io::Write for JsonShape {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text += bytes.len();
+        for &byte in bytes {
+            if self.in_string {
+                if self.escaped {
+                    self.escaped = false;
+                } else if byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == b'"' {
+                    self.in_string = false;
+                }
+            } else {
+                match byte {
+                    b'"' => self.in_string = true,
+                    b',' | b'{' | b'[' => self.values += 1,
+                    b':' => self.keys += 1,
+                    _ => {}
+                }
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Bytes of `value` as JSON text, counted without building the text.
 pub fn json_text_bytes<T: serde::Serialize + ?Sized>(value: &T) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
@@ -206,5 +254,22 @@ mod tests {
         let text = serde_json::to_vec(&value).unwrap().len();
         assert_eq!(json_text_bytes(&value), text);
         assert!(json_value_bytes(&value) > text);
+    }
+
+    #[test]
+    fn the_estimate_from_json_text_tracks_the_parsed_tree() {
+        // Long strings, as a turn's messages are, and many small values, as a step's metadata
+        // is: the estimate stays at or a little above the tree's size for both.
+        let long = serde_json::json!({"messages": vec![serde_json::json!({"role": "user", "content": "a \"quoted\" line, with {braces}: and commas\n".repeat(200)}); 20]});
+        let small =
+            serde_json::json!({"a": [1, 2.5, null, true, {}, []], "b": {"c": {"d": "e"}}, "f": ""});
+        for value in [long, small] {
+            let tree = json_value_bytes(&value);
+            let estimate = parsed_json_bytes(std::slice::from_ref(&value));
+            assert!(
+                tree <= estimate && estimate <= tree + tree / 5,
+                "{estimate} for a tree of {tree}"
+            );
+        }
     }
 }

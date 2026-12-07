@@ -162,6 +162,9 @@ pub async fn run_prepared_session(
                 .await;
                 release_run_caches(ctx, finalized.is_ok());
                 finalized?;
+            } else {
+                // The terminal state is already out: the run ended, whatever failed after it.
+                release_run_caches(ctx, true);
             }
             Err(safe_outer_workflow_error())
         }
