@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+mod parsed_bytes;
+
 /// Runs and the bytes they hold, within a run count and a byte budget.
 pub struct RetainedRuns<K, V> {
     entries: HashMap<K, Retained<V>>,
@@ -132,11 +134,12 @@ pub fn json_value_bytes(value: &serde_json::Value) -> usize {
 }
 
 /// Approximate heap bytes of typed values that hold JSON payloads, such as events, measured on
-/// their parsed form so a cache's byte budget counts what it holds in memory.
+/// their parsed form so a cache's byte budget counts what it holds in memory. Counted from each
+/// value's serialization, without building its JSON tree.
 pub fn parsed_json_bytes<T: serde::Serialize>(items: &[T]) -> usize {
     items
         .iter()
-        .map(|item| serde_json::to_value(item).map_or(0, |value| json_value_bytes(&value)))
+        .map(|item| parsed_bytes::parsed_bytes(item).unwrap_or(0))
         .sum()
 }
 

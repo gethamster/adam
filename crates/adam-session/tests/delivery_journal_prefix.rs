@@ -264,6 +264,12 @@ impl Host {
     }
 
     async fn send(&self, id: &str, message: &str) {
+        self.deliver(id, message).await;
+        self.drive(id).await;
+    }
+
+    /// Delivers `message` to the session without driving its run.
+    async fn deliver(&self, id: &str, message: &str) {
         self.runtime
             .dispatch_session(
                 id,
@@ -278,7 +284,6 @@ impl Host {
             )
             .await
             .unwrap();
-        self.drive(id).await;
     }
 
     async fn close(self) {
@@ -403,6 +408,18 @@ async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
         "reuse matches a full rebuild"
     );
 
+    // The byte budgets count events by their parsed size, taken from each event's serialization
+    // without building its JSON tree: for a real run's events that is exactly the tree's size.
+    let events = host.shared().list_events(&id, 0, 500).await.unwrap();
+    assert!(events.len() > 10);
+    let trees: usize = events
+        .iter()
+        .map(|event| {
+            adam_workflow::retained::json_value_bytes(&serde_json::to_value(event).unwrap())
+        })
+        .sum();
+    assert_eq!(adam_workflow::retained::parsed_json_bytes(&events), trees);
+
     // A rewritten last record is never reused: the rebuild checks it and refuses it.
     let last = host.receipts(&id).await - 1;
     let original = host.receipt(&id, last).await;
@@ -474,6 +491,95 @@ async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
 
     old_format_journal_loads_and_continues().await;
     lost_acknowledgement_recovers_a_committed_turn_publication().await;
+    an_interrupted_run_that_resumes_reads_only_new_records().await;
+    a_session_that_ends_rebuilds_its_journal_once().await;
+}
+
+/// A session's finalization runs after its loop returned, and loads the delivery state again.
+/// The run is not ended until that finalization commits, so those loads reuse the verified
+/// prefix: the whole session rebuilds its journal once, on its first load.
+async fn a_session_that_ends_rebuilds_its_journal_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("ending.sqlite")).await;
+    let rebuilds = cache::full_rebuilds();
+    let handle = host
+        .runtime
+        .create_session(RunInput::new(
+            adam_channel::ChannelAdapter::bare("http"),
+            Some(actor()),
+            RunInputMessage {
+                message: Some(UserContent::text("Task: look through the code.")),
+                ..Default::default()
+            },
+            RunMode::Task,
+        ))
+        .await
+        .unwrap();
+    let id = handle.session_id;
+    drop(handle.events);
+    host.drive(&id).await;
+    assert_eq!(
+        cache::full_rebuilds() - rebuilds,
+        1,
+        "finalization reuses the prefix the turn verified"
+    );
+    assert_eq!(
+        cache::kept_bindings(&id),
+        (0, 0),
+        "the ended run keeps nothing"
+    );
+    host.close().await;
+}
+
+/// A run interrupted before a terminal state is not an ended run: here its store is unreachable
+/// in the middle of a turn, and its execution fails. When the store is back the same process
+/// resumes the run, which still keeps its verified prefix, so the next turn reads only the
+/// records written since instead of rebuilding the journal.
+async fn an_interrupted_run_that_resumes_reads_only_new_records() {
+    use adam_workflow::WorldStore;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("interrupted-run.sqlite");
+    let observed = std::sync::OnceLock::new();
+    let host = Host::open_with(&path, |database| {
+        let store = support::observed_store::ObservedStore::new(database);
+        observed.set(store.clone()).ok();
+        store
+    })
+    .await;
+    let store = observed.get().unwrap();
+    let id = host.start("Turn 0: please look through the code.").await;
+    host.send(&id, "Turn 1: keep going.").await;
+
+    // The store goes away during turn 2: journal reads and every append of the run fail.
+    host.deliver(&id, "Turn 2: keep going.").await;
+    store.fail_stream_reads("store outage");
+    store.fail_when("store outage", |_| true);
+    let outage = host.engine.drive(&id).await;
+    assert!(outage.is_err(), "the run's execution failed: {outage:?}");
+    let run = host.database.get_run(&id).await.unwrap();
+    assert!(!run.is_terminal(), "the interrupted run did not end");
+
+    // The store is back: the run resumes in the same process and finishes the turn.
+    store.disarm();
+    host.drive(&id).await;
+    let (_, resumed) = host.load(&id).await;
+    assert!(resumed.is_some(), "the resumed run's journal verifies");
+
+    let rebuilds = cache::full_rebuilds();
+    let before = host.receipts(&id).await;
+    host.send(&id, "Turn 3: keep going.").await;
+    assert!(host.receipts(&id).await > before, "turn 3 published");
+    assert_eq!(
+        cache::full_rebuilds(),
+        rebuilds,
+        "the turn after an interruption and a resume reads only new records"
+    );
+    let (compacted, _) = cache::kept_bindings(&id);
+    assert!(compacted > 0, "the resumed run keeps its compact prefix");
+    let (rebuilt, loaded) = host.load(&id).await;
+    assert!(!rebuilt, "a load after the turn reuses the prefix");
+    assert_eq!(loaded, host.rebuilt(&id).await);
+    host.close().await;
 }
 
 /// A turn publication that committed before its acknowledgement was lost is recovered from its

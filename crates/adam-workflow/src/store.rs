@@ -2565,9 +2565,10 @@ pub trait WorldStore: Send + Sync + 'static {
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice>;
 
     /// Drops what this store keeps in memory for `run_id` to speed up its reads: its verified
-    /// journal, parsed events and decoded steps. The session calls it when its run ends, and a
-    /// store also does it itself when it commits a run's end. A later read rebuilds from storage.
-    /// Process-local memory only, with no I/O, so a workflow body may call it.
+    /// journal, parsed events and decoded steps. The session calls it when its finalization
+    /// settles. It does not say the run ended: a later read rebuilds from storage and is kept
+    /// again. A store stops keeping a run by itself, for good, when it commits the run's
+    /// terminal state. Process-local memory only, with no I/O, so a workflow body may call it.
     fn release_run_caches(&self, _run_id: &str) {}
 }
 

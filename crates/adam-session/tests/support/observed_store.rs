@@ -783,6 +783,9 @@ impl WorldStore for ObservedStore {
         self.inner
             .renew_lease(run_id, worker_id, generation, now, lease_ms)
     }
+    fn release_run_caches(&self, run_id: &str) {
+        self.inner.release_run_caches(run_id)
+    }
     fn release_lease<'a>(
         &'a self,
         run_id: &'a str,
