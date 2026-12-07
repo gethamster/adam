@@ -39,9 +39,9 @@ fn introduction(state: &DeliveryState, call: &str) -> SessionResult<Option<JsonV
         };
         let binding = state.source_binding(record)?;
         if matches!(binding.detail, SourceDetail::NativeWorkflowChild)
-            && binding.original_input["owner"]["callId"] == call
-            && binding.original_input["kind"] == "opened"
-            && found.replace(binding.original_input.clone()).is_some()
+            && (*binding.input())["owner"]["callId"] == call
+            && (*binding.input())["kind"] == "opened"
+            && found.replace((*binding.input()).clone()).is_some()
         {
             return Err(invalid());
         }
@@ -340,9 +340,7 @@ pub(super) fn validate(
                 && s.status == StepStatus::Completed
         })
         .ok_or_else(invalid)?;
-    if native.output.as_ref() != Some(&binding.original_input)
-        || source.output != binding.original_input
-    {
+    if native.output.as_ref() != Some(binding.input()) || source.output != (*binding.input()) {
         return Err(invalid());
     }
     let prior = state
@@ -354,11 +352,11 @@ pub(super) fn validate(
         if let SessionJournalRecord::Publication(p) = r {
             introduced |= super::model_publication::current_facts(p)?.iter().any(|f| {
                 f["type"] == "child.opened"
-                    && f["data"]["sessionId"] == binding.original_input["owner"]["sessionId"]
+                    && f["data"]["sessionId"] == (*binding.input())["owner"]["sessionId"]
             });
         }
     }
-    if actual != facts(&binding.original_input, !introduced)? {
+    if actual != facts(binding.input(), !introduced)? {
         return Err(invalid());
     }
     Ok(())

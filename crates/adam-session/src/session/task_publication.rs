@@ -67,7 +67,7 @@ pub(super) fn task_owner(
         || step.run_id != binding.run_id
         || binding.publisher_step_id != step.step_id
         || step.step_name != name
-        || binding.original_input != step.input
+        || !binding.input_matches(&step.input)
         || record.receipt.key != record.key
         || record.key.attempt != Some(record.receipt.committed_attempt)
         || record.receipt.committed_attempt == 0
@@ -228,7 +228,7 @@ pub(super) fn fold(
             let row = rows.get_mut(&entry.call_id).ok_or_else(invalid)?;
             let source = binding.completed.first().ok_or_else(invalid)?;
             verify_start(state, source, entry, row, run_input)?;
-            if binding.completed != [source.clone()] || binding.original_input != json!({"sourceStepId":source.step_id,"taskId":entry.task.task_id})
+            if binding.completed != [source.clone()] || (*binding.input()) != json!({"sourceStepId":source.step_id,"taskId":entry.task.task_id})
                 || facts != start_facts(state, row, entry, state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?)? { return Err(invalid()); }
             row.started = true;
             row.task_id = Some(entry.task.task_id.clone());
@@ -250,7 +250,7 @@ pub(super) fn fold(
                 .ok_or_else(invalid)?;
             let summary = &source.output["summary"];
             if step.step_name != "verifyNativeTaskTerminal"
-                || binding.original_input != json!({"source":source,"taskId":task_id})
+                || (*binding.input()) != json!({"source":source,"taskId":task_id})
                 || source.input["entry"]["callId"] != row.request.call_id()
                 || source.input["entry"]["task"]["taskId"] != *task_id
                 || source.input["entry"]["address"]["runId"].as_str() != row.task_run_id.as_deref()

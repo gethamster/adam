@@ -1,0 +1,207 @@
+//! Per-run caches bounded by what they hold.
+//!
+//! The journal, event and step caches keep a run's already verified or decoded data, in compact
+//! form, so later reads apply only what is new. They hold nothing for a run after it ends (see
+//! [`crate::WorldStore::release_run_caches`]). Each cache keeps its runs within a byte budget,
+//! measured on the data as held in memory, and drops the least recently kept run first. A run
+//! over the budget on its own is not kept: its reads rebuild from the database, as they would
+//! without the cache.
+use std::collections::HashMap;
+use std::hash::Hash;
+
+/// Runs and the bytes they hold, within a run count and a byte budget.
+pub struct RetainedRuns<K, V> {
+    entries: HashMap<K, Retained<V>>,
+    held: usize,
+    clock: u64,
+    max_runs: usize,
+    max_bytes: usize,
+}
+
+struct Retained<V> {
+    value: V,
+    bytes: usize,
+    used: u64,
+}
+
+impl<K: Eq + Hash + Clone, V> RetainedRuns<K, V> {
+    pub fn new(max_runs: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            held: 0,
+            clock: 0,
+            max_runs,
+            max_bytes,
+        }
+    }
+
+    /// The kept value for `key`, with the bytes it was kept with.
+    pub fn get(&self, key: &K) -> Option<(&V, usize)> {
+        self.entries.get(key).map(|kept| (&kept.value, kept.bytes))
+    }
+
+    /// Keeps `value` for `key` in place of what it held, evicting the least recently kept runs
+    /// until it fits. A value over the byte budget on its own is not kept.
+    pub fn keep(&mut self, key: K, value: V, bytes: usize) {
+        self.remove(&key);
+        if bytes > self.max_bytes || self.max_runs == 0 {
+            return;
+        }
+        while self.entries.len() >= self.max_runs || self.held + bytes > self.max_bytes {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, kept)| kept.used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.remove(&oldest);
+        }
+        self.clock += 1;
+        self.held += bytes;
+        self.entries.insert(
+            key,
+            Retained {
+                value,
+                bytes,
+                used: self.clock,
+            },
+        );
+    }
+
+    /// Takes the kept value for `key` out, with its bytes; the caller keeps it again when done.
+    pub fn take(&mut self, key: &K) -> Option<(V, usize)> {
+        let kept = self.entries.remove(key)?;
+        self.held -= kept.bytes;
+        Some((kept.value, kept.bytes))
+    }
+
+    pub fn remove(&mut self, key: &K) {
+        if let Some(kept) = self.entries.remove(key) {
+            self.held -= kept.bytes;
+        }
+    }
+
+    /// Keeps only the runs whose key passes `keep`.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        let dropped: Vec<K> = self
+            .entries
+            .keys()
+            .filter(|key| !keep(key))
+            .cloned()
+            .collect();
+        for key in dropped {
+            self.remove(&key);
+        }
+    }
+
+    /// The kept runs' keys.
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entries.keys()
+    }
+
+    /// The bytes all kept runs hold together.
+    pub fn held_bytes(&self) -> usize {
+        self.held
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Approximate heap bytes of a parsed JSON value: each node, each string and each object key.
+pub fn json_value_bytes(value: &serde_json::Value) -> usize {
+    const NODE: usize = std::mem::size_of::<serde_json::Value>();
+    // A map entry also carries its key's String and the map's own per-entry overhead.
+    const ENTRY: usize = std::mem::size_of::<String>() + 2 * std::mem::size_of::<usize>();
+    NODE + match value {
+        serde_json::Value::String(text) => text.len(),
+        serde_json::Value::Array(items) => items.iter().map(json_value_bytes).sum(),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| ENTRY + key.len() + json_value_bytes(item))
+            .sum(),
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 0,
+    }
+}
+
+/// Approximate heap bytes of typed values that hold JSON payloads, such as events, measured on
+/// their parsed form so a cache's byte budget counts what it holds in memory.
+pub fn parsed_json_bytes<T: serde::Serialize>(items: &[T]) -> usize {
+    items
+        .iter()
+        .map(|item| serde_json::to_value(item).map_or(0, |value| json_value_bytes(&value)))
+        .sum()
+}
+
+/// Bytes of `value` as JSON text, counted without building the text. For typed values that hold
+/// JSON payloads, such as events, this tracks what they hold in memory.
+pub fn json_text_bytes<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    let _ = serde_json::to_writer(&mut count, value);
+    count.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_stay_within_the_byte_budget_least_recently_kept_first() {
+        let mut runs = RetainedRuns::new(8, 100);
+        runs.keep("a", (), 40);
+        runs.keep("b", (), 40);
+        runs.keep("a", (), 40);
+        runs.keep("c", (), 40);
+        assert!(
+            runs.get(&"b").is_none(),
+            "the least recently kept run goes first"
+        );
+        assert!(runs.get(&"a").is_some() && runs.get(&"c").is_some());
+        assert_eq!(runs.held_bytes(), 80);
+        runs.keep("huge", (), 101);
+        assert!(
+            runs.get(&"huge").is_none(),
+            "a run over the budget alone is not kept"
+        );
+        assert_eq!(runs.held_bytes(), 80);
+        runs.remove(&"a");
+        runs.retain(|key| *key != "c");
+        assert!(runs.is_empty());
+        assert_eq!(runs.held_bytes(), 0);
+    }
+
+    #[test]
+    fn runs_stay_within_the_run_count() {
+        let mut runs = RetainedRuns::new(2, usize::MAX);
+        for key in ["a", "b", "c"] {
+            runs.keep(key, (), 1);
+        }
+        assert_eq!(runs.len(), 2);
+        assert!(runs.get(&"a").is_none());
+    }
+
+    #[test]
+    fn parsed_json_counts_more_than_its_text() {
+        let value = serde_json::json!({"messages": vec![serde_json::json!({"role": "user", "content": "x".repeat(1000)}); 50]});
+        let text = serde_json::to_vec(&value).unwrap().len();
+        assert_eq!(json_text_bytes(&value), text);
+        assert!(json_value_bytes(&value) > text);
+    }
+}

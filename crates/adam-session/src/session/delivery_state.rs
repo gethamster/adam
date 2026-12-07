@@ -28,12 +28,130 @@ pub struct DeliveryOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceBinding {
+    /// 1: the binding carries the publisher step's whole input, as every stored record does.
+    /// 2: it carries the input's digest instead: the in-memory form of a verified turn record.
     pub schema: u32,
     pub run_id: String,
     pub publisher_step_id: String,
-    pub original_input: JsonValue,
+    /// Schema 1: the publisher step's whole input, as stored. Present even when `null`.
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub original_input: Option<JsonValue>,
+    /// Schema 2 only, in memory: [`input_digest`] of the publisher step's input. A verified turn
+    /// step record keeps this instead of its whole input, which only an equality check reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<String>,
     pub completed: Vec<adam_workflow::store::SessionCompletedSource>,
     pub detail: SourceDetail,
+}
+
+fn present_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<JsonValue>, D::Error> {
+    JsonValue::deserialize(deserializer).map(Some)
+}
+
+impl SourceBinding {
+    /// The publisher step's input this binding carries: the whole input in schema 1, `null` in
+    /// schema 2, which only verified turn step records take in memory.
+    pub(crate) fn input(&self) -> &JsonValue {
+        static NULL: JsonValue = JsonValue::Null;
+        self.original_input.as_ref().unwrap_or(&NULL)
+    }
+
+    /// Whether this binding names `input` as its publisher step's input, in either schema.
+    pub(crate) fn input_matches(&self, input: &JsonValue) -> bool {
+        match (self.schema, &self.original_input, &self.input_digest) {
+            (1, Some(original), None) => original == input,
+            (2, None, Some(digest)) => *digest == input_digest(input),
+            _ => false,
+        }
+    }
+
+    /// A schema 1 binding with its step input replaced by the input's digest (schema 2). A
+    /// verified turn step record keeps this form in memory, never the whole input.
+    fn compacted(&self) -> Option<Self> {
+        let original = self.original_input.as_ref()?;
+        Some(Self {
+            schema: 2,
+            run_id: self.run_id.clone(),
+            publisher_step_id: self.publisher_step_id.clone(),
+            original_input: None,
+            input_digest: Some(input_digest(original)),
+            completed: self.completed.clone(),
+            detail: self.detail.clone(),
+        })
+    }
+}
+
+/// SHA-256, in hex, of `input` as canonical JSON: object keys sorted at every level, no
+/// whitespace. The same input always has the same digest, whatever its key order.
+pub(crate) fn input_digest(input: &JsonValue) -> String {
+    use sha2::Digest;
+    fn write(value: &JsonValue, hasher: &mut sha2::Sha256) {
+        match value {
+            JsonValue::Object(map) => {
+                hasher.update(b"{");
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                for (index, key) in keys.into_iter().enumerate() {
+                    if index > 0 {
+                        hasher.update(b",");
+                    }
+                    hasher.update(serde_json::to_string(key).unwrap_or_default().as_bytes());
+                    hasher.update(b":");
+                    write(&map[key], hasher);
+                }
+                hasher.update(b"}");
+            }
+            JsonValue::Array(items) => {
+                hasher.update(b"[");
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        hasher.update(b",");
+                    }
+                    write(item, hasher);
+                }
+                hasher.update(b"]");
+            }
+            scalar => hasher.update(serde_json::to_string(scalar).unwrap_or_default().as_bytes()),
+        }
+    }
+    let mut hasher = sha2::Sha256::new();
+    write(input, &mut hasher);
+    hex::encode(hasher.finalize())
+}
+
+/// Rewrites a verified publication record in memory so it holds `compact` (its binding with the
+/// step input replaced by the input's digest) in both its binding and its transition's source.
+/// Its terminal transition is kept exactly.
+fn compact_record(
+    record: &mut adam_workflow::store::PublicationRecord,
+    compact: &SourceBinding,
+) -> SessionResult<()> {
+    // An unknown field is refused, never dropped by the rewrite.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Parts<'a> {
+        #[serde(borrow)]
+        terminal: &'a serde_json::value::RawValue,
+        #[serde(rename = "source")]
+        _source: serde::de::IgnoredAny,
+    }
+    let binding = serde_json::to_vec(compact)?;
+    let parts: Parts<'_> = serde_json::from_slice(&record.transition).map_err(|_| invalid())?;
+    let mut transition = Vec::with_capacity(parts.terminal.get().len() + binding.len() + 24);
+    transition.extend_from_slice(b"{\"terminal\":");
+    transition.extend_from_slice(parts.terminal.get().as_bytes());
+    transition.extend_from_slice(b",\"source\":");
+    transition.extend_from_slice(&binding);
+    transition.push(b'}');
+    record.binding = binding;
+    record.transition = transition;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -69,7 +187,8 @@ pub mod cache;
 pub(crate) struct DeliveryState {
     pub terminal: SessionTerminalState,
     pub records: Vec<SessionJournalRecord>,
-    pub events: Vec<Event>,
+    /// Shared with the kept prefix, so a load never copies the run's events.
+    pub events: std::sync::Arc<Vec<Event>>,
     pub steps: Vec<Step>,
     parsed_bindings: cache::ParsedBindings,
 }
@@ -83,7 +202,10 @@ fn verified_binding(
     steps: &[Step],
 ) -> SessionResult<SourceBinding> {
     let binding: SourceBinding = serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+    // Stored records carry the whole input (schema 1). The digest form exists only in memory,
+    // for records already verified here.
     if binding.schema != 1
+        || binding.original_input.is_none()
         || binding.run_id != run_id
         || binding.publisher_step_id != record.key.step_id
     {
@@ -93,7 +215,7 @@ fn verified_binding(
         .iter()
         .find(|step| step.step_id == binding.publisher_step_id && step.run_id == run_id)
         .ok_or_else(invalid)?;
-    if native.input != binding.original_input {
+    if !binding.input_matches(&native.input) {
         return Err(invalid());
     }
     if let SourceDetail::Normalized { event, .. } = &binding.detail {
@@ -132,6 +254,28 @@ pub fn forget_for_test(run_id: &str) {
     cache::forget(run_id);
 }
 
+/// The step whose input is the whole session state, and whose publications carry its digest.
+pub(crate) const TURN_STEP: &str = "turnStep";
+
+/// Journal records a load reads, verifies and compacts at a time.
+const RECORDS_PER_PAGE: u64 = 16;
+
+/// One lock per run with a load in progress, so loads of a run take turns.
+fn load_lock(run_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Weak};
+    static LOCKS: LazyLock<parking_lot::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock();
+    if let Some(lock) = locks.get(run_id).and_then(Weak::upgrade) {
+        return lock;
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(run_id.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
 pub(crate) fn invalid() -> SessionError {
     SessionError::message("The native Session delivery publication could not be verified.")
 }
@@ -155,7 +299,12 @@ impl DeliveryState {
         }
     }
     pub(crate) async fn load(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
-        let loaded = Self::load_with_prefix(store, run_id).await;
+        // Loads of one run take turns, so concurrent steps (such as those respawned at startup)
+        // share one rebuild through the kept prefix instead of each rebuilding the journal.
+        let lock = load_lock(run_id);
+        let _turn = lock.lock().await;
+        // Boxed: the paged rebuild is a large future, kept off its callers' stacks.
+        let loaded = Box::pin(Self::load_with_prefix(store, run_id)).await;
         if !matches!(loaded, Ok(Some(_))) {
             cache::forget(run_id);
         }
@@ -172,7 +321,7 @@ impl DeliveryState {
         let end = u64::try_from(info.tail_index + 1).map_err(|_| invalid())?;
         // Reuse the verified prefix only while the journal still holds exactly its last record.
         let mut reused = None;
-        if let Some(prefix) = cache::kept(store, run_id) {
+        if let Some(prefix) = cache::take(store, run_id) {
             let count = prefix.records.len() as u64;
             if count <= end {
                 let page = store
@@ -187,8 +336,11 @@ impl DeliveryState {
             }
         }
         let mut kept_events = None;
-        if let Some(prefix) = &reused {
-            kept_events = cache::extend_events(store, run_id, &prefix.events).await?;
+        if let Some(prefix) = reused.as_mut() {
+            let events = std::mem::take(&mut prefix.events);
+            kept_events = cache::extend_events(store, run_id, events)
+                .await?
+                .map(|(events, added)| (events, prefix.events_bytes + added));
             if kept_events.is_none() {
                 reused = None;
             }
@@ -196,13 +348,31 @@ impl DeliveryState {
         if reused.is_none() {
             cache::note_full_rebuild();
         }
+        // Events and steps are read after the journal's length and before its records: every
+        // record below `end` committed its events and steps first, so they are all present.
+        let (events, events_bytes) = match kept_events {
+            Some(kept) => kept,
+            None => {
+                let events = adam_workflow::store::load_all_events(store.as_ref(), run_id).await?;
+                let bytes = cache::events_bytes(&events);
+                (std::sync::Arc::new(events), bytes)
+            }
+        };
+        let steps = store.list_steps(run_id).await?;
         let start = reused
             .as_ref()
             .map_or(0, |prefix| prefix.records.len() as u64);
-        let (mut records, mut last_record) = match &reused {
-            Some(prefix) => (prefix.records.clone(), prefix.last_record.clone()),
-            None => (Vec::new(), Vec::new()),
+        let (mut records, mut last_record, mut terminal, mut bindings) = match reused {
+            Some(prefix) => (
+                prefix.records,
+                prefix.last_record,
+                prefix.terminal,
+                prefix.bindings,
+            ),
+            None => (Vec::new(), Vec::new(), None, cache::ParsedBindings::new()),
         };
+        // Read, verify and compact the new records a page at a time, so a rebuild holds at most
+        // one page of records as stored; verified records keep only their compact form.
         let mut next = start;
         while next < end {
             let page = store
@@ -210,12 +380,13 @@ impl DeliveryState {
                     run_id,
                     PUBLICATION_RECEIPTS_STREAM,
                     next,
-                    (end - next).min(128) as usize,
+                    (end - next).min(RECORDS_PER_PAGE) as usize,
                 )
                 .await?;
             if page.start_index != next || page.chunks.is_empty() {
                 return Err(invalid());
             }
+            let page_start = records.len();
             for bytes in page.chunks {
                 let record = SessionJournalRecord::decode(&bytes, next)?;
                 for (append, range) in record.appends().iter().zip(record.ranges()) {
@@ -245,22 +416,26 @@ impl DeliveryState {
                     return Err(invalid());
                 }
             }
+            terminal = Some(Self::verify_records(
+                run_id,
+                &mut records,
+                page_start,
+                terminal,
+                &mut bindings,
+                &events,
+                &steps,
+            )?);
         }
-        let events = match kept_events {
-            Some(events) => events,
-            None => adam_workflow::store::load_all_events(store.as_ref(), run_id).await?,
+        let terminal = terminal.ok_or_else(invalid)?;
+        let state = Self {
+            parsed_bindings: bindings,
+            terminal,
+            records,
+            events,
+            steps,
         };
-        let steps = store.list_steps(run_id).await?;
-        let (terminal, bindings) = match reused {
-            Some(prefix) => (prefix.terminal, prefix.bindings),
-            None => (None, cache::ParsedBindings::new()),
-        };
-        let start = start as usize;
-        let Some(state) =
-            Self::extend_verified(run_id, records, start, terminal, bindings, events, steps)?
-        else {
-            return Err(invalid());
-        };
+        super::delivery_publication::validate_model_publications(&state)?;
+        super::delivery_publication::validate_call_publications(&state)?;
         cache::keep(
             store,
             run_id,
@@ -269,56 +444,59 @@ impl DeliveryState {
             Some(state.terminal.clone()),
             state.parsed_bindings.clone(),
             state.events.clone(),
+            events_bytes,
         );
         Ok(Some(state))
     }
 
     /// Folds and verifies `records[start..]` onto the already verified prefix `records[..start]`
     /// (its fold `terminal` and parsed `bindings`), with the same checks a full rebuild applies
-    /// to each record, then validates the whole state's model and call publications.
-    fn extend_verified(
+    /// to each record. Each verified publication is then kept in its compact form: its step
+    /// input is replaced by the input's digest, in memory only.
+    fn verify_records(
         run_id: &str,
-        records: Vec<SessionJournalRecord>,
+        records: &mut [SessionJournalRecord],
         start: usize,
         terminal: Option<SessionTerminalState>,
-        mut parsed_bindings: cache::ParsedBindings,
-        events: Vec<Event>,
-        steps: Vec<Step>,
-    ) -> SessionResult<Option<Self>> {
+        parsed_bindings: &mut cache::ParsedBindings,
+        events: &[Event],
+        steps: &[Step],
+    ) -> SessionResult<SessionTerminalState> {
         let Some(terminal) = SessionTerminalState::fold_from(
             run_id,
             terminal,
             start,
             &records[start..],
-            &events,
-            &steps,
+            events,
+            steps,
         )?
         else {
             return Err(invalid());
         };
-        for record in &records[start..] {
+        for record in &mut records[start..] {
             if let SessionJournalRecord::Publication(record) = record {
-                let binding = verified_binding(run_id, record, &events, &steps)?;
+                let mut binding = verified_binding(run_id, record, events, steps)?;
+                let turn_step = steps.iter().any(|step| {
+                    step.step_id == binding.publisher_step_id && step.step_name == TURN_STEP
+                });
+                if let Some(compact) = binding.compacted().filter(|_| turn_step) {
+                    compact_record(record, &compact)?;
+                    binding = compact;
+                }
                 parsed_bindings.insert(
                     (
                         record.key.step_id.clone(),
                         record.key.attempt,
                         record.key.ordinal,
                     ),
-                    std::sync::Arc::new((record.binding.clone(), binding)),
+                    std::sync::Arc::new({
+                        let bytes = cache::binding_bytes(&record.binding, &binding);
+                        (record.binding.clone(), binding, bytes)
+                    }),
                 );
             }
         }
-        let state = Self {
-            parsed_bindings,
-            terminal,
-            records,
-            events,
-            steps,
-        };
-        super::delivery_publication::validate_model_publications(&state)?;
-        super::delivery_publication::validate_call_publications(&state)?;
-        Ok(Some(state))
+        Ok(terminal)
     }
 
     pub(crate) fn origin_ids(&self, origins: &[DeliveryOrigin]) -> SessionResult<Vec<String>> {
@@ -690,7 +868,7 @@ pub(crate) fn publication_owner(
         .iter()
         .find(|step| step.run_id == owner.run_id && step.step_id == owner.step_id)
         .ok_or_else(invalid)?;
-    if binding.schema != 1
+    if !matches!(binding.schema, 1 | 2)
         || owner.run_id != state.terminal.session_run_id
         || record.key.step_id != owner.step_id
         || record.key.attempt != Some(owner.attempt)
@@ -698,7 +876,7 @@ pub(crate) fn publication_owner(
         || owner.attempt == 0
         || owner.attempt > step.attempt
         || step.step_name != "turnStep"
-        || step.input != binding.original_input
+        || !binding.input_matches(&step.input)
     {
         return Err(invalid());
     }
@@ -1614,7 +1792,8 @@ mod normalized_source_tests {
             schema: 1,
             run_id: "run".into(),
             publisher_step_id: "step".into(),
-            original_input: serde_json::json!({"input":"original"}),
+            original_input: Some(serde_json::json!({"input":"original"})),
+            input_digest: None,
             completed: Vec::new(),
             detail: SourceDetail::Normalized {
                 event: Box::new(adam_protocol::StreamEvent {
@@ -1734,7 +1913,8 @@ mod normalized_source_tests {
             schema: 1,
             run_id: "run".into(),
             publisher_step_id: "step".into(),
-            original_input: serde_json::json!({"input": "original"}),
+            original_input: Some(serde_json::json!({"input": "original"})),
+            input_digest: None,
             completed: Vec::new(),
             detail: SourceDetail::Normalized {
                 event: Box::new(event),
@@ -2013,7 +2193,8 @@ mod native_call_projection_tests {
             schema: 1,
             run_id: owner.run_id,
             publisher_step_id: owner.step_id,
-            original_input: json!({"native":"original-input"}),
+            original_input: Some(json!({"native":"original-input"})),
+            input_digest: None,
             completed: vec![],
             detail,
         };
@@ -2079,7 +2260,7 @@ mod native_call_projection_tests {
                 private_tail: records.len() as i64 - 1,
             },
             records,
-            events: vec![event],
+            events: std::sync::Arc::new(vec![event]),
             steps: vec![step],
         }
     }
@@ -2364,7 +2545,7 @@ mod native_call_projection_tests {
             step_name: Some("turnStep".into()),
             error: adam_workflow::error::StructuredError::new("attempt failed"),
         };
-        state.events.extend([started, failed]);
+        std::sync::Arc::make_mut(&mut state.events).extend([started, failed]);
         assert_eq!(projection.abandoned(&state, &current).unwrap().len(), 1);
     }
 }
@@ -2607,4 +2788,59 @@ pub(crate) fn native_relay_parent(
         return Err(invalid());
     }
     Ok(owners.into_iter().next())
+}
+
+#[cfg(test)]
+mod compact_record_tests {
+    use super::*;
+    use adam_workflow::store::{PublicationKey, PublicationReceipt, PublicationRecord};
+
+    fn record(transition: &[u8]) -> PublicationRecord {
+        let key = PublicationKey {
+            step_id: "step".into(),
+            attempt: Some(1),
+            ordinal: 0,
+        };
+        PublicationRecord {
+            version: 1,
+            key: key.clone(),
+            binding: b"{}".to_vec(),
+            transition: transition.to_vec(),
+            appends: Vec::new(),
+            close: Vec::new(),
+            receipt: PublicationReceipt {
+                key,
+                committed_attempt: 1,
+                receipt_index: 0,
+                ranges: Vec::new(),
+            },
+        }
+    }
+
+    fn compact() -> SourceBinding {
+        SourceBinding {
+            schema: 2,
+            run_id: "run".into(),
+            publisher_step_id: "step".into(),
+            original_input: None,
+            input_digest: Some(input_digest(&serde_json::json!({"input": "whole"}))),
+            completed: Vec::new(),
+            detail: SourceDetail::Transition,
+        }
+    }
+
+    #[test]
+    fn compaction_keeps_the_terminal_and_refuses_unknown_transition_fields() {
+        let mut known = record(br#"{"terminal":{"started":true},"source":{"whole":1}}"#);
+        compact_record(&mut known, &compact()).unwrap();
+        let rewritten: serde_json::Value = serde_json::from_slice(&known.transition).unwrap();
+        assert_eq!(rewritten["terminal"], serde_json::json!({"started": true}));
+        assert_eq!(rewritten["source"]["schema"], 2);
+        assert_eq!(known.binding, serde_json::to_vec(&compact()).unwrap());
+
+        let unknown = record(br#"{"terminal":{},"source":{},"extra":1}"#);
+        let mut refused = unknown.clone();
+        assert!(compact_record(&mut refused, &compact()).is_err());
+        assert_eq!(refused, unknown, "an unknown field is never dropped");
+    }
 }

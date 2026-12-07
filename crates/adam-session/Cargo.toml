@@ -54,3 +54,4 @@ adam-channel-eve.workspace = true
 adam-channel-auth.workspace = true
 adam-memory.workspace = true
 wiremock.workspace = true
+flate2 = "1"
