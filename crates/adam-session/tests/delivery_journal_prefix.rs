@@ -408,8 +408,9 @@ async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
         "reuse matches a full rebuild"
     );
 
-    // The byte budgets count events by their parsed size, taken from each event's serialization
-    // without building its JSON tree: for a real run's events that is exactly the tree's size.
+    // The byte budgets count events by their parsed size, estimated from each event's JSON
+    // text without building its tree: for a real run's events it stays at or a little above
+    // the tree's size.
     let events = host.shared().list_events(&id, 0, 500).await.unwrap();
     assert!(events.len() > 10);
     let trees: usize = events
@@ -418,7 +419,11 @@ async fn the_verified_prefix_is_reused_only_while_the_journal_still_holds_it() {
             adam_workflow::retained::json_value_bytes(&serde_json::to_value(event).unwrap())
         })
         .sum();
-    assert_eq!(adam_workflow::retained::parsed_json_bytes(&events), trees);
+    let estimate = adam_workflow::retained::parsed_json_bytes(&events);
+    assert!(
+        trees <= estimate && estimate <= trees + trees / 5,
+        "{estimate} for trees of {trees}"
+    );
 
     // A rewritten last record is never reused: the rebuild checks it and refuses it.
     let last = host.receipts(&id).await - 1;
