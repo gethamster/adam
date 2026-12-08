@@ -187,7 +187,7 @@ async fn observe(
         {
             return Ok(None);
         }
-        for record in &child.records {
+        for record in child.records.iter() {
             if let SessionJournalRecord::Publication(record) = record
                 && matches!(&child.source_binding(record)?.detail, SourceDetail::WorkflowEnded { call_id } if call_id == &native_owner.call_id)
             {

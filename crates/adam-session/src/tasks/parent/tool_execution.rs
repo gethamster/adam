@@ -273,7 +273,7 @@ impl BackgroundToolExecutionScope {
     fn apply(&self, session: &HarnessSession) -> Result<HarnessSession, ToolError> {
         let inner = self.inner.lock();
         let mut next = session.clone();
-        for record in &inner.records {
+        for record in inner.records.iter() {
             let Some(task) = &record.task else { continue };
             if !record.settled {
                 continue;

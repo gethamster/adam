@@ -21,7 +21,7 @@ use adam_harness::usage_handoff::{
 use adam_protocol::{CommitLine, JsonValue, SessionRecord, SessionScope, StoredSessionLine};
 use adam_workflow::store::{
     OwnedPublication, PublicationAppend, PublicationKey, PublicationReceipt, SESSION_LINES_STREAM,
-    SessionCompletedSource, SessionPublicationTransition, SessionTerminalDelta,
+    SessionCompletedSource, SessionTerminalDelta,
 };
 use adam_workflow::{StepCtx, WorkflowCtx};
 use bytes::Bytes;
@@ -235,10 +235,15 @@ fn build_owned_publication(
         completed,
         detail,
     };
-    let transition = SessionPublicationTransition {
-        terminal: delta,
-        source: serde_json::to_value(&binding)?,
-    };
+    let binding_bytes = serde_json::to_vec(&binding)?;
+    let delta_bytes = serde_json::to_vec(&delta)?;
+    let mut transition_bytes =
+        Vec::with_capacity(12 + delta_bytes.len() + 10 + binding_bytes.len() + 1);
+    transition_bytes.extend_from_slice(b"{\"terminal\":");
+    transition_bytes.extend_from_slice(&delta_bytes);
+    transition_bytes.extend_from_slice(b",\"source\":");
+    transition_bytes.extend_from_slice(&binding_bytes);
+    transition_bytes.push(b'}');
     let mut appends = if facts.is_empty() {
         Vec::new()
     } else {
@@ -262,8 +267,8 @@ fn build_owned_publication(
             ordinal,
         },
         expected_receipt_tail: state.terminal.private_tail,
-        binding: Bytes::from(serde_json::to_vec(&binding)?),
-        transition: Bytes::from(serde_json::to_vec(&transition)?),
+        binding: Bytes::from(binding_bytes),
+        transition: Bytes::from(transition_bytes),
         appends,
         close: Vec::new(),
     })
@@ -1037,7 +1042,7 @@ impl DeliveryCapture {
             return Err(invalid());
         }
         let mut found = false;
-        for record in &state.records {
+        for record in state.records.iter() {
             let adam_workflow::store::SessionJournalRecord::Publication(record) = record else {
                 continue;
             };

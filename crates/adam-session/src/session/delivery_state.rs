@@ -73,14 +73,14 @@ impl SourceBinding {
 
     /// A schema 1 binding with its step input replaced by the input's digest (schema 2). A
     /// verified turn step record keeps this form in memory, never the whole input.
-    fn compacted(&self) -> Option<Self> {
-        let original = self.original_input.as_ref()?;
+    fn compacted_with_digest(&self, digest: String) -> Option<Self> {
+        let _original = self.original_input.as_ref()?;
         Some(Self {
             schema: 2,
             run_id: self.run_id.clone(),
             publisher_step_id: self.publisher_step_id.clone(),
             original_input: None,
-            input_digest: Some(input_digest(original)),
+            input_digest: Some(digest),
             completed: self.completed.clone(),
             detail: self.detail.clone(),
         })
@@ -91,6 +91,16 @@ impl SourceBinding {
 /// whitespace. The same input always has the same digest, whatever its key order.
 pub(crate) fn input_digest(input: &JsonValue) -> String {
     use sha2::Digest;
+    struct Sha256Writer<'a>(&'a mut sha2::Sha256);
+    impl std::io::Write for Sha256Writer<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
     fn write(value: &JsonValue, hasher: &mut sha2::Sha256) {
         match value {
             JsonValue::Object(map) => {
@@ -101,7 +111,7 @@ pub(crate) fn input_digest(input: &JsonValue) -> String {
                     if index > 0 {
                         hasher.update(b",");
                     }
-                    hasher.update(serde_json::to_string(key).unwrap_or_default().as_bytes());
+                    let _ = serde_json::to_writer(&mut Sha256Writer(hasher), key);
                     hasher.update(b":");
                     write(&map[key], hasher);
                 }
@@ -117,7 +127,9 @@ pub(crate) fn input_digest(input: &JsonValue) -> String {
                 }
                 hasher.update(b"]");
             }
-            scalar => hasher.update(serde_json::to_string(scalar).unwrap_or_default().as_bytes()),
+            scalar => {
+                let _ = serde_json::to_writer(&mut Sha256Writer(hasher), scalar);
+            }
         }
     }
     let mut hasher = sha2::Sha256::new();
@@ -171,8 +183,7 @@ fn transition_source_matches(
     transition: &[u8],
 ) -> SessionResult<bool> {
     let source: TransitionSource<'_> = serde_json::from_slice(transition).map_err(|_| invalid())?;
-    let canonical = serde_json::to_vec(binding)?;
-    if source.source.get().as_bytes() == binding_bytes && canonical.as_slice() == binding_bytes {
+    if source.source.get().as_bytes() == binding_bytes {
         return Ok(true);
     }
     // Preserve field-order/whitespace acceptance and typed default/omission semantics.
@@ -186,11 +197,14 @@ pub mod cache;
 
 pub(crate) struct DeliveryState {
     pub terminal: SessionTerminalState,
-    pub records: Vec<SessionJournalRecord>,
+    /// Shared with the kept prefix, so a load never copies the run's journal records.
+    pub records: std::sync::Arc<Vec<SessionJournalRecord>>,
     /// Shared with the kept prefix, so a load never copies the run's events.
     pub events: std::sync::Arc<Vec<Event>>,
-    pub steps: Vec<Step>,
+    /// Shared with the store's step memo, so a load never clones whole-history step inputs.
+    pub steps: Vec<std::sync::Arc<Step>>,
     parsed_bindings: cache::ParsedBindings,
+    step_digests: parking_lot::Mutex<cache::StepDigests>,
 }
 
 /// Parses one publication's source binding and verifies it against the run's actual steps and
@@ -199,7 +213,7 @@ fn verified_binding(
     run_id: &str,
     record: &adam_workflow::store::PublicationRecord,
     events: &[Event],
-    steps: &[Step],
+    steps: &[std::sync::Arc<Step>],
 ) -> SessionResult<SourceBinding> {
     let binding: SourceBinding = serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
     // Stored records carry the whole input (schema 1). The digest form exists only in memory,
@@ -298,6 +312,34 @@ impl DeliveryState {
             )),
         }
     }
+    /// Whether `binding` names `step.input` as its publisher step's input, reusing a cached
+    /// canonical SHA-256 digest when `step` is the same immutable `Arc<Step>`.
+    pub(crate) fn step_input_matches(
+        &self,
+        binding: &SourceBinding,
+        step: &std::sync::Arc<Step>,
+    ) -> bool {
+        match (binding.schema, &binding.original_input, &binding.input_digest) {
+            (1, Some(original), None) => original == &step.input,
+            (2, None, Some(digest)) => {
+                let mut digests = self.step_digests.lock();
+                if let Some((weak, cached)) = digests.get(&step.step_id)
+                    && std::sync::Weak::ptr_eq(weak, &std::sync::Arc::downgrade(step))
+                {
+                    return cached == digest;
+                }
+                let computed = input_digest(&step.input);
+                let matched = computed == *digest;
+                digests.insert(
+                    step.step_id.clone(),
+                    (std::sync::Arc::downgrade(step), computed),
+                );
+                matched
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) async fn load(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
         // Loads of one run take turns, so concurrent steps (such as those respawned at startup)
         // share one rebuild through the kept prefix instead of each rebuilding the journal.
@@ -329,7 +371,7 @@ impl DeliveryState {
                     .await?;
                 if page.start_index == count - 1
                     && page.chunks.len() == 1
-                    && page.chunks[0].as_ref() == prefix.last_record.as_slice()
+                    && cache::sha256_bytes(page.chunks[0].as_ref()) == prefix.last_record_sha256
                 {
                     reused = Some(prefix);
                 }
@@ -358,19 +400,27 @@ impl DeliveryState {
                 (std::sync::Arc::new(events), bytes)
             }
         };
-        let steps = store.list_steps(run_id).await?;
+        let steps = store.list_steps_shared(run_id).await?;
         let start = reused
             .as_ref()
             .map_or(0, |prefix| prefix.records.len() as u64);
-        let (mut records, mut last_record, mut terminal, mut bindings) = match reused {
-            Some(prefix) => (
-                prefix.records,
-                prefix.last_record,
-                prefix.terminal,
-                prefix.bindings,
-            ),
-            None => (Vec::new(), Vec::new(), None, cache::ParsedBindings::new()),
-        };
+        let (mut records, mut last_record_sha256, mut terminal, mut bindings, mut step_digests) =
+            match reused {
+                Some(prefix) => (
+                    prefix.records,
+                    prefix.last_record_sha256,
+                    prefix.terminal,
+                    prefix.bindings,
+                    prefix.step_digests,
+                ),
+                None => (
+                    std::sync::Arc::new(Vec::new()),
+                    [0u8; 32],
+                    None,
+                    cache::ParsedBindings::new(),
+                    cache::StepDigests::new(),
+                ),
+            };
         // Read, verify and compact the new records a page at a time, so a rebuild holds at most
         // one page of records as stored; verified records keep only their compact form.
         let mut next = start;
@@ -386,7 +436,8 @@ impl DeliveryState {
             if page.start_index != next || page.chunks.is_empty() {
                 return Err(invalid());
             }
-            let page_start = records.len();
+            let records_mut = std::sync::Arc::make_mut(&mut records);
+            let page_start = records_mut.len();
             for bytes in page.chunks {
                 let record = SessionJournalRecord::decode(&bytes, next)?;
                 for (append, range) in record.appends().iter().zip(record.ranges()) {
@@ -409,8 +460,8 @@ impl DeliveryState {
                         return Err(invalid());
                     }
                 }
-                records.push(record);
-                last_record = bytes.to_vec();
+                records_mut.push(record);
+                last_record_sha256 = cache::sha256_bytes(bytes.as_ref());
                 next += 1;
                 if next > end {
                     return Err(invalid());
@@ -418,12 +469,13 @@ impl DeliveryState {
             }
             terminal = Some(Self::verify_records(
                 run_id,
-                &mut records,
+                records_mut,
                 page_start,
                 terminal,
                 &mut bindings,
                 &events,
                 &steps,
+                &mut step_digests,
             )?);
         }
         let terminal = terminal.ok_or_else(invalid)?;
@@ -433,18 +485,21 @@ impl DeliveryState {
             records,
             events,
             steps,
+            step_digests: parking_lot::Mutex::new(step_digests),
         };
         super::delivery_publication::validate_model_publications(&state)?;
         super::delivery_publication::validate_call_publications(&state)?;
+        let cached_digests = state.step_digests.lock().clone();
         cache::keep(
             store,
             run_id,
-            state.records.clone(),
-            last_record,
+            std::sync::Arc::clone(&state.records),
+            last_record_sha256,
             Some(state.terminal.clone()),
             state.parsed_bindings.clone(),
             state.events.clone(),
             events_bytes,
+            cached_digests,
         );
         Ok(Some(state))
     }
@@ -453,6 +508,7 @@ impl DeliveryState {
     /// (its fold `terminal` and parsed `bindings`), with the same checks a full rebuild applies
     /// to each record. Each verified publication is then kept in its compact form: its step
     /// input is replaced by the input's digest, in memory only.
+    #[allow(clippy::too_many_arguments)]
     fn verify_records(
         run_id: &str,
         records: &mut [SessionJournalRecord],
@@ -460,9 +516,10 @@ impl DeliveryState {
         terminal: Option<SessionTerminalState>,
         parsed_bindings: &mut cache::ParsedBindings,
         events: &[Event],
-        steps: &[Step],
+        steps: &[std::sync::Arc<Step>],
+        step_digests: &mut cache::StepDigests,
     ) -> SessionResult<SessionTerminalState> {
-        let Some(terminal) = SessionTerminalState::fold_from(
+        let Some(terminal) = SessionTerminalState::fold_from_shared(
             run_id,
             terminal,
             start,
@@ -476,12 +533,31 @@ impl DeliveryState {
         for record in &mut records[start..] {
             if let SessionJournalRecord::Publication(record) = record {
                 let mut binding = verified_binding(run_id, record, events, steps)?;
-                let turn_step = steps.iter().any(|step| {
+                let turn_step = steps.iter().find(|step| {
                     step.step_id == binding.publisher_step_id && step.step_name == TURN_STEP
                 });
-                if let Some(compact) = binding.compacted().filter(|_| turn_step) {
-                    compact_record(record, &compact)?;
-                    binding = compact;
+                if let Some(step) = turn_step
+                    && let Some(original) = binding.original_input.as_ref()
+                {
+                    let digest = match step_digests.get(&step.step_id) {
+                        Some((weak, cached))
+                            if std::sync::Weak::ptr_eq(weak, &std::sync::Arc::downgrade(step)) =>
+                        {
+                            cached.clone()
+                        }
+                        _ => {
+                            let computed = input_digest(original);
+                            step_digests.insert(
+                                step.step_id.clone(),
+                                (std::sync::Arc::downgrade(step), computed.clone()),
+                            );
+                            computed
+                        }
+                    };
+                    if let Some(compact) = binding.compacted_with_digest(digest) {
+                        compact_record(record, &compact)?;
+                        binding = compact;
+                    }
                 }
                 parsed_bindings.insert(
                     (
@@ -544,14 +620,15 @@ impl DeliveryState {
     }
 }
 
-pub(crate) fn verify_completed(
+pub(crate) fn verify_completed<S: std::borrow::Borrow<Step>>(
     run_id: &str,
     source: &adam_workflow::store::SessionCompletedSource,
-    steps: &[Step],
+    steps: &[S],
     events: &[Event],
 ) -> SessionResult<()> {
     let step = steps
         .iter()
+        .map(std::borrow::Borrow::borrow)
         .find(|step| step.run_id == run_id && step.step_id == source.step_id)
         .ok_or_else(invalid)?;
     let matches_output = match &step.output {
@@ -876,7 +953,7 @@ pub(crate) fn publication_owner(
         || owner.attempt == 0
         || owner.attempt > step.attempt
         || step.step_name != "turnStep"
-        || !binding.input_matches(&step.input)
+        || !state.step_input_matches(binding, step)
     {
         return Err(invalid());
     }
@@ -908,7 +985,7 @@ impl NativeCallProjection {
             .map(|(_, id)| id);
         let mut publications = BTreeSet::new();
         let mut acknowledgements = BTreeSet::new();
-        for row in &state.records {
+        for row in state.records.iter() {
             let SessionJournalRecord::Publication(record) = row else {
                 continue;
             };
@@ -1223,7 +1300,7 @@ impl DeliveryState {
                 .await?;
             let end = u64::try_from(info.tail_index + 1).map_err(|_| invalid())?;
             let mut covered = BTreeSet::new();
-            for row in &self.records {
+            for row in self.records.iter() {
                 let SessionJournalRecord::Publication(record) = row else {
                     continue;
                 };
@@ -2259,9 +2336,10 @@ mod native_call_projection_tests {
                 ready: None,
                 private_tail: records.len() as i64 - 1,
             },
-            records,
+            records: std::sync::Arc::new(records),
             events: std::sync::Arc::new(vec![event]),
-            steps: vec![step],
+            steps: vec![std::sync::Arc::new(step)],
+            step_digests: parking_lot::Mutex::new(cache::StepDigests::new()),
         }
     }
     fn coverage() -> SessionJournalRecord {
@@ -2304,7 +2382,7 @@ mod native_call_projection_tests {
                 .is_err()
         );
         let (calls, event) = result();
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             2,
             SourceDetail::Normalized {
                 event: Box::new(event.clone()),
@@ -2429,7 +2507,7 @@ mod native_call_projection_tests {
                 .unwrap(),
             ProviderCallLookup::Unavailable
         ));
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             2,
             SourceDetail::CallSuppressed {
                 calls: Box::new(result().0),
@@ -2443,7 +2521,7 @@ mod native_call_projection_tests {
                 .unwrap(),
             ProviderCallLookup::Settled(_)
         ));
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             3,
             SourceDetail::CallAcknowledged {
                 owner: owner(),
@@ -2452,7 +2530,7 @@ mod native_call_projection_tests {
             None,
         ));
         NativeCallProjection::fold(&state).unwrap();
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             4,
             SourceDetail::CallAcknowledged {
                 owner: owner(),
@@ -2515,17 +2593,17 @@ mod native_call_projection_tests {
     #[test]
     fn abandoned_requires_current_older_attempt_or_actual_failed_source() {
         let mut state = state(vec![coverage(), introduction()]);
-        state.steps[0].attempt = 2;
+        std::sync::Arc::make_mut(&mut state.steps[0]).attempt = 2;
         let projection = NativeCallProjection::fold(&state).unwrap();
         let mut current = owner();
         current.attempt = 2;
         assert_eq!(projection.abandoned(&state, &current).unwrap().len(), 1);
-        state.steps[0].status = StepStatus::Completed;
-        let mut next = state.steps[0].clone();
+        std::sync::Arc::make_mut(&mut state.steps[0]).status = StepStatus::Completed;
+        let mut next = (*state.steps[0]).clone();
         next.step_id = "native-b".into();
         next.attempt = 1;
         next.status = StepStatus::Running;
-        state.steps.push(next);
+        state.steps.push(std::sync::Arc::new(next));
         current.step_id = "native-b".into();
         current.attempt = 1;
         assert!(
@@ -2591,7 +2669,7 @@ pub(crate) fn relay_owner_turn(
         return Ok(None);
     }
     let mut matched = BTreeSet::new();
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -2675,7 +2753,7 @@ pub(crate) fn relay_interaction_owner(
             .then_some(owner.turn_id));
     }
     let mut owners = BTreeSet::new();
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };

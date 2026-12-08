@@ -3,9 +3,10 @@
 //! The journal, event and step caches keep a run's already verified or decoded data, in compact
 //! form, so later reads apply only what is new. They hold nothing for a run after it ends (see
 //! [`crate::WorldStore::release_run_caches`]). Each cache keeps its runs within a byte budget,
-//! measured on the data as held in memory, and drops the least recently kept run first. A run
-//! over the budget on its own is not kept: its reads rebuild from the database, as they would
-//! without the cache.
+//! measured on the data as held in memory, and drops the least recently kept run first. If a
+//! single active run exceeds the byte budget on its own, all other runs are evicted first and
+//! the active run is still kept so it does not fall off a cache cliff back to zero bytes on
+//! every read; it is evicted as soon as another run is kept.
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -41,13 +42,17 @@ impl<K: Eq + Hash + Clone, V> RetainedRuns<K, V> {
     }
 
     /// Keeps `value` for `key` in place of what it held, evicting the least recently kept runs
-    /// until it fits. A value over the byte budget on its own is not kept.
+    /// until it fits. If `value` exceeds `max_bytes` on its own, all other runs are evicted first
+    /// and `value` is still retained as the sole entry so a single active long run never drops its
+    /// own cache to zero bytes.
     pub fn keep(&mut self, key: K, value: V, bytes: usize) {
         self.remove(&key);
-        if bytes > self.max_bytes || self.max_runs == 0 {
+        if self.max_runs == 0 {
             return;
         }
-        while self.entries.len() >= self.max_runs || self.held + bytes > self.max_bytes {
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_runs || self.held + bytes > self.max_bytes)
+        {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -228,11 +233,20 @@ mod tests {
         assert_eq!(runs.held_bytes(), 80);
         runs.keep("huge", (), 101);
         assert!(
-            runs.get(&"huge").is_none(),
-            "a run over the budget alone is not kept"
+            runs.get(&"huge").is_some(),
+            "a single active run over the budget evicts other runs instead of dropping to zero"
         );
-        assert_eq!(runs.held_bytes(), 80);
-        runs.remove(&"a");
+        assert!(runs.get(&"a").is_none() && runs.get(&"c").is_none());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs.held_bytes(), 101);
+        runs.keep("small", (), 40);
+        assert!(
+            runs.get(&"huge").is_none(),
+            "an oversized run is evicted as soon as another run arrives"
+        );
+        assert!(runs.get(&"small").is_some());
+        assert_eq!(runs.held_bytes(), 40);
+        runs.remove(&"small");
         runs.retain(|key| *key != "c");
         assert!(runs.is_empty());
         assert_eq!(runs.held_bytes(), 0);

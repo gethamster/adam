@@ -38,7 +38,7 @@ fn owner(
     }
     let mut found = None;
     let mut ended = false;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -167,7 +167,7 @@ pub(crate) async fn allows(
 
 pub(crate) fn interaction_owner(state: &DeliveryState, id: &str) -> SessionResult<Option<Owner>> {
     let mut found = None;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };

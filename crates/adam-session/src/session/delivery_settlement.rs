@@ -100,7 +100,7 @@ fn completed_turn_sources(
     let mut accounted = std::collections::HashSet::new();
     let mut source_owners =
         std::collections::BTreeMap::<String, std::collections::HashSet<Option<String>>>::new();
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -188,7 +188,7 @@ fn normalized(
     let mut decisions = Vec::new();
     let mut skipped = Vec::new();
     let mut maintenance = None;
-    for record in &state.records {
+    for record in state.records.iter() {
         if let SessionJournalRecord::Publication(record) = record {
             if record.key.step_id != source.step_id || record.receipt.committed_attempt != attempt {
                 continue;
@@ -709,7 +709,7 @@ pub(crate) async fn stage_terminal_ready(
                     Ok(SessionDeliverySettlement{delivery_id:delivery.delivery_id.clone(),outcome,turn_id:delivery.consumed_turn.clone(),reason,error:None})
                 }).collect::<SessionResult<Vec<_>>>().map_err(step_error)?;
                 let mut published_parts = std::collections::BTreeSet::new();
-                for record in &state.records {
+                for record in state.records.iter() {
                     for append in record
                         .appends()
                         .iter()
@@ -1502,7 +1502,7 @@ fn has_relay_response(
     state: &DeliveryState,
     delivery: &adam_workflow::store::SessionTerminalDelivery,
 ) -> SessionResult<bool> {
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };

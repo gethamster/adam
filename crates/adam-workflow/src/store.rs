@@ -36,7 +36,7 @@ pub struct PublicationAppend {
     pub chunks: Vec<Bytes>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicationKey {
     pub step_id: String,
@@ -176,6 +176,8 @@ impl PublicationRecord {
         transition.extend_from_slice(b",\"source\":null}");
         self.transition = transition;
         self.binding = Vec::new();
+        self.appends.clear();
+        self.appends.shrink_to_fit();
         Ok(())
     }
 
@@ -495,9 +497,7 @@ impl SessionJournalRecord {
         }
     }
     pub(crate) fn encode(&self) -> StoreResult<Bytes> {
-        serde_json::to_vec(self)
-            .map(Bytes::from)
-            .map_err(|error| WorldError::Storage(error.to_string()))
+        journal_decode::encode(self).map_err(WorldError::Storage)
     }
 }
 
@@ -1155,6 +1155,86 @@ fn verify_completed(
     Ok(())
 }
 
+fn verify_completed_shared(
+    ready: &SessionTerminalReady,
+    run_id: &str,
+    events: &[Event],
+    steps: &[Arc<Step>],
+) -> StoreResult<()> {
+    if ready.sources.is_empty() {
+        return Err(session_error(
+            "terminal ready has no completed native source",
+        ));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for source in &ready.sources {
+        let step = steps
+            .iter()
+            .find(|step| step.run_id == run_id && step.step_id == source.step_id)
+            .ok_or_else(|| session_error("completed native step is absent"))?;
+        let matches_output = match &step.output {
+            Some(output) => output == &source.output,
+            None => source.output.is_null(),
+        };
+        if !ids.insert(&source.step_id)
+            || step.status != StepStatus::Completed
+            || step.input != source.input
+            || !matches_output
+            || !events.iter().any(|event| {
+                event.run_id == run_id
+                    && event.correlation_id.as_deref() == Some(source.step_id.as_str())
+                    && matches!(&event.data, EventData::StepCompleted { result, .. } if result == &source.output)
+            })
+        {
+            return Err(session_error("completed native source differs"));
+        }
+    }
+    Ok(())
+}
+
+/// Step existence and optional full step rows for Session terminal state folding.
+///
+/// Normal publications only verify that referenced `turn_id`s exist as steps of the run; full
+/// decoded `Step` rows are needed only when `delta.ready` (or `RunCompleted`) verifies completed
+/// sources.
+#[derive(Clone, Copy)]
+pub(crate) enum StepLookup<'a> {
+    Full(&'a [Step]),
+    Shared(&'a [Arc<Step>]),
+    Indexed {
+        ids: &'a std::collections::HashSet<String>,
+        full: &'a [Step],
+    },
+}
+
+impl StepLookup<'_> {
+    fn contains(&self, run_id: &str, step_id: &str) -> bool {
+        match self {
+            Self::Full(steps) => steps
+                .iter()
+                .any(|step| step.run_id == run_id && step.step_id == step_id),
+            Self::Shared(steps) => steps
+                .iter()
+                .any(|step| step.run_id == run_id && step.step_id == step_id),
+            Self::Indexed { ids, .. } => ids.contains(step_id),
+        }
+    }
+
+    fn verify_completed(
+        &self,
+        ready: &SessionTerminalReady,
+        run_id: &str,
+        events: &[Event],
+    ) -> StoreResult<()> {
+        match self {
+            Self::Full(steps) | Self::Indexed { full: steps, .. } => {
+                verify_completed(ready, run_id, events, steps)
+            }
+            Self::Shared(steps) => verify_completed_shared(ready, run_id, events, steps),
+        }
+    }
+}
+
 impl SessionTerminalState {
     pub fn fold(
         run_id: &str,
@@ -1169,11 +1249,41 @@ impl SessionTerminalState {
     /// `state`. Each new record is checked exactly as [`Self::fold`] checks it at that index.
     pub fn fold_from(
         run_id: &str,
-        mut state: Option<Self>,
+        state: Option<Self>,
         start: usize,
         records: &[SessionJournalRecord],
         events: &[Event],
         steps: &[Step],
+    ) -> StoreResult<Option<Self>> {
+        Self::fold_from_with_lookup(run_id, state, start, records, events, StepLookup::Full(steps))
+    }
+
+    /// Like [`Self::fold_from`], accepting shared [`Arc<Step>`] handles without cloning steps.
+    pub fn fold_from_shared(
+        run_id: &str,
+        state: Option<Self>,
+        start: usize,
+        records: &[SessionJournalRecord],
+        events: &[Event],
+        steps: &[Arc<Step>],
+    ) -> StoreResult<Option<Self>> {
+        Self::fold_from_with_lookup(
+            run_id,
+            state,
+            start,
+            records,
+            events,
+            StepLookup::Shared(steps),
+        )
+    }
+
+    pub(crate) fn fold_from_with_lookup(
+        run_id: &str,
+        mut state: Option<Self>,
+        start: usize,
+        records: &[SessionJournalRecord],
+        events: &[Event],
+        steps: StepLookup<'_>,
     ) -> StoreResult<Option<Self>> {
         for (index, record) in records.iter().enumerate() {
             let index = start + index;
@@ -1259,7 +1369,7 @@ impl SessionTerminalState {
         &mut self,
         delta: &SessionTerminalDelta,
         events: &[Event],
-        steps: &[Step],
+        steps: StepLookup<'_>,
     ) -> StoreResult<()> {
         if self.closed {
             return Err(session_error("Session publication is closed"));
@@ -1298,9 +1408,7 @@ impl SessionTerminalState {
                 || delivery.kind == SessionProjectionKind::UnsupportedControl
                 || delivery.consumed_turn.is_some()
                 || delivery.settlement.is_some()
-                || !steps.iter().any(|step| {
-                    step.run_id == self.session_run_id && step.step_id == consumption.turn_id
-                })
+                || !steps.contains(&self.session_run_id, &consumption.turn_id)
             {
                 return Err(session_error("consumption lacks its actual native turn"));
             }
@@ -1317,10 +1425,7 @@ impl SessionTerminalState {
             }
         }
         for turn in &delta.turns {
-            if !steps
-                .iter()
-                .any(|step| step.run_id == self.session_run_id && step.step_id == turn.turn_id)
-            {
+            if !steps.contains(&self.session_run_id, &turn.turn_id) {
                 return Err(session_error("turn lacks native source"));
             }
             if let Some(existing) = self
@@ -1374,7 +1479,7 @@ impl SessionTerminalState {
             self.settle(settlement)?;
         }
         if let Some(ready) = &delta.ready {
-            verify_completed(ready, &self.session_run_id, events, steps)?;
+            steps.verify_completed(ready, &self.session_run_id, events)?;
             if self.ready.is_some() {
                 return Err(session_error("terminal ready changed"));
             }
@@ -1443,6 +1548,15 @@ pub(crate) fn validate_session_transition(
     request: &OwnedPublication,
     events: &[Event],
     steps: &[Step],
+) -> StoreResult<()> {
+    validate_session_transition_with_lookup(state, request, events, StepLookup::Full(steps))
+}
+
+pub(crate) fn validate_session_transition_with_lookup(
+    state: Option<SessionTerminalState>,
+    request: &OwnedPublication,
+    events: &[Event],
+    steps: StepLookup<'_>,
 ) -> StoreResult<()> {
     let Some(mut state) = state else {
         return Ok(());
@@ -1774,6 +1888,22 @@ pub(crate) fn may_publish_session_native_record(
         }
 }
 
+/// Returns the `step_id`s of `ready.sources` referenced by a serialized publication transition,
+/// if any. Normal turn publications carry no `ready` block and return an empty list.
+pub(crate) fn transition_ready_step_ids(transition: &[u8]) -> Vec<String> {
+    SessionPublicationTerminal::parse(transition)
+        .ok()
+        .and_then(|parsed| parsed.terminal.ready)
+        .map(|ready| {
+            ready
+                .sources
+                .into_iter()
+                .map(|source| source.step_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "keeps exact native transaction and fresh journal/event/step inputs explicit without another publication carrier"
@@ -1792,6 +1922,37 @@ pub(crate) fn prepare_session_native_record(
         return Ok(None);
     }
     let state = SessionTerminalState::fold(&run.run_id, records, events, steps)?;
+    prepare_session_native_record_with_state(
+        run,
+        event,
+        hook,
+        params,
+        projection,
+        records,
+        state,
+        events,
+        StepLookup::Full(steps),
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keeps exact native transaction and pre-folded journal state explicit without another publication carrier"
+)]
+pub(crate) fn prepare_session_native_record_with_state(
+    run: &WorkflowRun,
+    event: &Event,
+    hook: Option<&Hook>,
+    params: &CreateEventParams,
+    projection: Option<&NativeSessionEventProjection>,
+    records: &[SessionJournalRecord],
+    state: Option<SessionTerminalState>,
+    events: &[Event],
+    steps: StepLookup<'_>,
+) -> StoreResult<Option<SessionJournalRecord>> {
+    if !may_publish_session_native_record(event, hook, projection) {
+        return Ok(None);
+    }
     let derived = if projection.is_none()
         && state.is_some()
         && hook.is_some_and(|hook| hook.purpose == Some(HookPurpose::SessionInbox))
@@ -1956,7 +2117,7 @@ pub(crate) fn prepare_session_native_record(
                 .ready
                 .clone()
                 .ok_or_else(|| session_error("completed Session lacks verified terminal ready"))?;
-            verify_completed(&ready, &run.run_id, events, steps)?;
+            steps.verify_completed(&ready, &run.run_id, events)?;
             if output.as_ref() != Some(&ready.expected_entry_result) {
                 return Err(session_error(
                     "entry result differs from verified terminal ready",
@@ -2414,6 +2575,19 @@ pub trait WorldStore: Send + Sync + 'static {
         step_id: &'a str,
     ) -> BoxFuture<'a, StoreResult<Step>>;
     fn list_steps<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Step>>>;
+
+    /// Returns all steps of `run_id` as shared [`Arc`] handles so callers that only read step
+    /// state do not clone whole-history step inputs on every load.
+    fn list_steps_shared<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Vec<Arc<Step>>>> {
+        Box::pin(async move {
+            self.list_steps(run_id)
+                .await
+                .map(|steps| steps.into_iter().map(Arc::new).collect())
+        })
+    }
 
     /// A hook by id, including hooks kept readable by retention after their run ended.
     fn get_hook<'a>(&'a self, hook_id: &'a str) -> BoxFuture<'a, StoreResult<Hook>>;

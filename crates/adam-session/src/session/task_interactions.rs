@@ -26,7 +26,7 @@ pub(crate) fn request_owner(
     }
     let mut owner = None;
     let mut ended = false;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -106,7 +106,7 @@ pub(crate) fn fact(kind: &str, owner: &Owner, data: JsonValue) -> SessionResult<
 /// Current native scopes are evidence for projection only, never answer or execution grants.
 pub(crate) fn interaction_owner(state: &DeliveryState, id: &str) -> SessionResult<Option<Owner>> {
     let mut owner = None;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -176,7 +176,7 @@ pub(super) fn retained_request(
     id: &str,
 ) -> SessionResult<Option<NativeRelayRequest>> {
     let mut found = None;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -406,7 +406,7 @@ pub(crate) async fn allows_answer(
         return Ok(true);
     };
     let mut owned = false;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };

@@ -33,7 +33,7 @@ pub(super) fn fact(kind: &str, owner: &JsonValue, data: JsonValue) -> SessionRes
 
 fn introduction(state: &DeliveryState, call: &str) -> SessionResult<Option<JsonValue>> {
     let mut found = None;
-    for entry in &state.records {
+    for entry in state.records.iter() {
         let SessionJournalRecord::Publication(record) = entry else {
             continue;
         };
@@ -137,7 +137,7 @@ pub(crate) async fn allows_settlement(
     {
         return Ok(false);
     }
-    for entry in &state.records {
+    for entry in state.records.iter() {
         if let SessionJournalRecord::Publication(record) = entry
             && super::model_publication::current_facts(record)
                 .map_err(super::step_error)?
@@ -411,7 +411,7 @@ pub(crate) async fn publish(
                     };
                     let source = completed(&state, &source.step_id)?;
                     let mut introduced = false;
-                    for r in &state.records {
+                    for r in state.records.iter() {
                         if let SessionJournalRecord::Publication(p) = r {
                             introduced |=
                                 super::model_publication::current_facts(p)?.iter().any(|f| {
