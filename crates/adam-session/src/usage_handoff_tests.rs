@@ -122,11 +122,14 @@ async fn paid_handoff_prior_missing_conflict_foreign_input_and_oversized_refuse_
                 let count = count.clone();
                 Box::pin(async move {
                     if step.attempt == 2 {
-                        assert!(
-                            UsageHandoff::open(&ctx, &step, &input, &step.run_id)
-                                .await
-                                .is_err()
-                        );
+                        let error =
+                            match UsageHandoff::open(&ctx, &step, &input, &step.run_id).await {
+                                Err(error) => error,
+                                Ok(_) => panic!("unverified prior attempt was admitted"),
+                            };
+                        if problem == "missing" {
+                            assert!(matches!(error, SessionError::EffectOutcomeUnknown));
+                        }
                         return Ok(serde_json::json!("blocked"));
                     }
                     let handoff = UsageHandoff::open(&ctx, &step, &input, &step.run_id)

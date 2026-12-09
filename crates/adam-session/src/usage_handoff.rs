@@ -232,13 +232,9 @@ impl UsageHandoff {
                 continue;
             }
             if !records.contains_key(&attempt) {
-                return Err(
-                    if crate::session::turn_step_codec::has_native_input(input) {
-                        SessionError::EffectOutcomeUnknown
-                    } else {
-                        invalid()
-                    },
-                );
+                // Legacy starts without a final receipt are also unproven operations. Keep
+                // that classification through the terminal event instead of inviting a retry.
+                return Err(SessionError::EffectOutcomeUnknown);
             }
         }
         if records.contains_key(&step.attempt) {

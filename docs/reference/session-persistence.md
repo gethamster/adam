@@ -65,7 +65,9 @@ operation before it is safe to continue.
 
 SQLite and MemoryStore support format 2. A Session without a current cursor follows
 the retained replay reader until a verified checkpoint boundary. Import refuses an
-unconfirmed earlier inline operation. Existing format-1 source bindings remain
+unconfirmed earlier inline operation. A legacy attempt missing its final usage receipt
+also reports an unconfirmed operation; upgrading storage does not authorize retry.
+Existing format-1 source bindings remain
 readable. Once a format-2 cursor exists, a missing or invalid current projection is
 an error, not permission to fall back to history replay.
 
