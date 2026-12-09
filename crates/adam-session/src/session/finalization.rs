@@ -13,7 +13,7 @@ use crate::session::entry_input::WorkflowEntryResult;
 use crate::session::state_cursor::SessionStateCursor;
 use crate::session::turn_step_types::TurnOutcome;
 use crate::terminal_session_event::{
-    emit_terminal_session_completion_for_turn, emit_terminal_session_failure,
+    emit_terminal_session_completion_for_turn, emit_terminal_session_failure_for_turn,
 };
 use crate::workflow_errors::normalize_serializable_error;
 
@@ -157,12 +157,21 @@ async fn finalize_session_inner(
             .await?;
         }
         SessionTerminalOutcome::Failed { error, turn_id } => {
-            emit_terminal_session_failure(
+            // A kill in the first model call precedes the next cursor checkpoint. Its
+            // committed emission sequence still identifies the admitted turn.
+            let interrupted_turn = context.session_state.map(|state| SessionTurn {
+                id: turn_id.clone().unwrap_or_else(|| {
+                    adam_harness::active_turn_id::active_turn_id(&state.emission_state)
+                }),
+                sequence: state.emission_state.sequence,
+            });
+            emit_terminal_session_failure_for_turn(
                 context.ctx,
                 context.serialized_context,
                 context.session_writable,
                 error,
                 turn_id.as_deref(),
+                interrupted_turn.as_ref(),
             )
             .await?;
         }
