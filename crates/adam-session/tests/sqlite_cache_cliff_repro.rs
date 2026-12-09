@@ -165,11 +165,11 @@ impl LanguageModel for Model {
         } else {
             100
         };
-        if self.evict_each_step {
-            if let Some(run) = self.run_id.lock().unwrap().as_deref() {
-                self.database.lock().unwrap().release_run_caches(run);
-                adam_session::session::delivery_state::forget_for_test(run);
-            }
+        if self.evict_each_step
+            && let Some(run) = self.run_id.lock().unwrap().as_deref()
+        {
+            self.database.lock().unwrap().release_run_caches(run);
+            adam_session::session::delivery_state::forget_for_test(run);
         }
         let database = self.database.lock().unwrap().clone();
         let total_written: u64 = tokio::task::block_in_place(|| {
@@ -685,7 +685,6 @@ async fn run_long_session(
     );
     run_input.capabilities = Some(adam_protocol::SessionCapabilities {
         request_input: Some(true),
-        ..Default::default()
     });
     let handle = host.runtime.create_session(run_input).await.unwrap();
     let id = handle.session_id;
@@ -762,17 +761,16 @@ async fn run_long_session(
             let text = std::str::from_utf8(chunk).ok()?;
             for line in text.lines().rev() {
                 let v: Value = serde_json::from_str(line).ok()?;
-                if v.get("type").and_then(Value::as_str) == Some("input.requested") {
-                    if let Some(req_id) = v
+                if v.get("type").and_then(Value::as_str) == Some("input.requested")
+                    && let Some(req_id) = v
                         .get("data")
                         .and_then(|d| d.get("requests"))
                         .and_then(Value::as_array)
                         .and_then(|arr| arr.first())
                         .and_then(|r| r.get("requestId"))
                         .and_then(Value::as_str)
-                    {
-                        return Some(req_id.to_string());
-                    }
+                {
+                    return Some(req_id.to_string());
                 }
             }
             None
@@ -1069,7 +1067,6 @@ async fn native_session_crash_child() {
     );
     input.capabilities = Some(adam_protocol::SessionCapabilities {
         request_input: Some(true),
-        ..Default::default()
     });
     let handle = host.runtime.create_session(input).await.unwrap();
     drop(handle.events);

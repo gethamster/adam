@@ -374,6 +374,22 @@ fn build(
     }
 }
 
+/// Identity of an already encoded child, without resolving its shared values.
+pub(crate) fn encoded_identity(value: &JsonValue) -> String {
+    let digest = value
+        .as_object()
+        .filter(|m| m.len() == 1)
+        .and_then(|m| m.get(VALUE))
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| hash(&serde_json::to_string(value).expect("JSON value")));
+    format!("shared-v1:{digest}")
+}
+pub(crate) fn value_identity(value: &JsonValue) -> Result<String, WorldError> {
+    let encoded = Encoder::default().node(value.clone(), true)?;
+    Ok(encoded_identity(&encoded))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,20 +479,4 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("missing"), "{error}");
     }
-}
-
-/// Identity of an already encoded child, without resolving its shared values.
-pub(crate) fn encoded_identity(value: &JsonValue) -> String {
-    let digest = value
-        .as_object()
-        .filter(|m| m.len() == 1)
-        .and_then(|m| m.get(VALUE))
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| hash(&serde_json::to_string(value).expect("JSON value")));
-    format!("shared-v1:{digest}")
-}
-pub(crate) fn value_identity(value: &JsonValue) -> Result<String, WorldError> {
-    let encoded = Encoder::default().node(value.clone(), true)?;
-    Ok(encoded_identity(&encoded))
 }

@@ -1604,7 +1604,7 @@ fn spawn_step(
             let exhausted = attempt > max_retries;
             if error.is_fatal() || exhausted {
                 let structured = if let StepError::FatalStructured(structured) = &error {
-                    structured.clone()
+                    structured.as_ref().clone()
                 } else if error.is_fatal() {
                     StructuredError::new(error.message()).with_name("FatalError")
                 } else {

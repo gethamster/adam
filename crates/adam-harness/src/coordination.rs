@@ -499,7 +499,7 @@ pub async fn resolve_pending_coordination(
     let next_session =
         crate::task_prompt_publication::publish_ready(&next_session, &batch, emit).await?;
     Ok(ResolvePendingCoordinationResult {
-        messages: messages.into(),
+        messages,
         outcome: CoordinationOutcome::Resolved,
         session: next_session,
     })

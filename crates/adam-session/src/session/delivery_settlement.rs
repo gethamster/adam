@@ -334,10 +334,10 @@ fn live_transition(
         events.extend(pending.events.iter().cloned());
         gate_decisions.extend(pending.decisions.iter().cloned());
         skipped.extend(pending.skipped.iter().cloned());
-        if let Some(next) = &pending.maintenance {
-            if maintenance.replace(next.clone()).is_some() {
-                return Err(invalid());
-            }
+        if let Some(next) = &pending.maintenance
+            && maintenance.replace(next.clone()).is_some()
+        {
+            return Err(invalid());
         }
     }
     for source in sources {

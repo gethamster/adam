@@ -1,5 +1,6 @@
 //! Storage contract for transactional continuation. The real Session workload has its own
 //! end-to-end guard; this suite isolates atomicity, indexed recovery and immutable history.
+#![allow(clippy::disallowed_methods)] // Real elapsed time is the subject of these storage tests.
 use std::sync::Arc;
 
 use adam_workflow::*;
@@ -707,7 +708,7 @@ async fn sqlite_call_stream_coverage_is_atomic_and_survives_reopen() {
             turn_id: "turn".into(),
         }),
     };
-    let chunk = Bytes::from(adam_protocol::encode_message_stream_event(&event));
+    let chunk = adam_protocol::encode_message_stream_event(&event);
     let mut request = OwnedPublication {
         original_step_input: json!({}),
         key: PublicationKey {

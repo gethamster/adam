@@ -51,12 +51,12 @@ impl SessionHistory {
                 "Invalid persisted history boundary.",
             ));
         }
-        if let Err(anchor) = self.checkpoint.set(anchor) {
-            if self.checkpoint.get() != Some(&anchor) {
-                return Err(crate::HarnessError::type_error(
-                    "History already has a different persisted boundary.",
-                ));
-            }
+        if let Err(anchor) = self.checkpoint.set(anchor)
+            && self.checkpoint.get() != Some(&anchor)
+        {
+            return Err(crate::HarnessError::type_error(
+                "History already has a different persisted boundary.",
+            ));
         }
         Ok(())
     }
@@ -202,27 +202,6 @@ impl From<SessionHistory> for Vec<ModelMessage> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn snapshot_clones_share_history_and_mutation_keeps_prior_snapshots_exact() {
-        let history = SessionHistory::from(vec![ModelMessage::user_text("x".repeat(65536))]);
-        let mut copy = history.clone();
-        for _ in 0..100 {
-            assert_eq!(history.as_ptr(), history.clone().as_ptr());
-        }
-        copy.push(ModelMessage::user_text("next"));
-        assert_eq!(history.len(), 1);
-        assert_eq!(copy.len(), 2);
-        assert_ne!(history.as_ptr(), copy.as_ptr());
-        assert_eq!(
-            serde_json::to_value(&history).unwrap(),
-            serde_json::to_value(&history[..]).unwrap()
-        );
-    }
-}
-
 impl AsRef<[ModelMessage]> for SessionHistory {
     fn as_ref(&self) -> &[ModelMessage] {
         self.messages.as_slice()
@@ -247,5 +226,26 @@ impl From<&Vec<ModelMessage>> for SessionHistory {
 impl<const N: usize> From<&[ModelMessage; N]> for SessionHistory {
     fn from(value: &[ModelMessage; N]) -> Self {
         value.as_slice().into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn snapshot_clones_share_history_and_mutation_keeps_prior_snapshots_exact() {
+        let history = SessionHistory::from(vec![ModelMessage::user_text("x".repeat(65536))]);
+        let mut copy = history.clone();
+        for _ in 0..100 {
+            assert_eq!(history.as_ptr(), history.clone().as_ptr());
+        }
+        copy.push(ModelMessage::user_text("next"));
+        assert_eq!(history.len(), 1);
+        assert_eq!(copy.len(), 2);
+        assert_ne!(history.as_ptr(), copy.as_ptr());
+        assert_eq!(
+            serde_json::to_value(&history).unwrap(),
+            serde_json::to_value(&history[..]).unwrap()
+        );
     }
 }

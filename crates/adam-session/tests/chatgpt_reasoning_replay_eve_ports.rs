@@ -174,7 +174,7 @@ fn session(session_id: &str, history: Vec<ModelMessage>) -> HarnessSession {
             ..CompactionConfig::default()
         },
         continuation_token: format!("http:{session_id}"),
-        history,
+        history: history.into(),
         session_id: session_id.into(),
         ..HarnessSession::default()
     }
@@ -349,7 +349,7 @@ async fn preserves_all_summaries_and_encrypted_reasoning_through_a_tool_and_dura
     )
     .expect("round-tripped history");
     let followup_session = HarnessSession {
-        history: followup_history,
+        history: followup_history.into(),
         ..second.session
     };
     let followup = harness

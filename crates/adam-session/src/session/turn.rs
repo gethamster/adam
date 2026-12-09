@@ -832,11 +832,11 @@ impl SessionExecution {
                         if error.is_execution_ownership_lost() {
                             adam_workflow::StepError::OwnershipLost
                         } else if matches!(error, SessionError::EffectOutcomeUnknown) {
-                            adam_workflow::StepError::FatalStructured(
+                            adam_workflow::StepError::FatalStructured(Box::new(
                                 adam_workflow::StructuredError::new(error.to_string())
                                     .with_code("SESSION_EFFECT_OUTCOME_UNKNOWN")
                                     .with_name("SESSION_EFFECT_OUTCOME_UNKNOWN")
-                            )
+                            ))
                         } else {
                             adam_workflow::StepError::fatal(
                                 "The prior Session usage handoff could not be verified.",

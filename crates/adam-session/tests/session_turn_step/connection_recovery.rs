@@ -145,7 +145,8 @@ async fn initial(bundle: CompiledBundle, state: Arc<ResolverState>) -> Step {
         adam_protocol::UserMessageKind::User,
         adam_protocol::UserMessageContent::Text("Original history".into()),
         Some(json!({"public":"kept"}).as_object().unwrap().clone()),
-    )];
+    )]
+    .into();
     let mut context = serialized_context(RunMode::Conversation).await;
     context.insert(SESSION_ID_KEY.name().into(), json!(id));
     let mut step = Step::new(context, durable_state(&session), native_model(state, None));

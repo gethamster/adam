@@ -109,7 +109,7 @@ pub enum StepError {
     Fatal(String),
     /// A native failure whose stable classification must survive the step/run boundary.
     #[error("{0}")]
-    FatalStructured(StructuredError),
+    FatalStructured(Box<StructuredError>),
     /// Retried after `retry_after` (or the default backoff).
     #[error("{message}")]
     Retryable {

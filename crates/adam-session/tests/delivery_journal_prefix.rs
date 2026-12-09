@@ -3,7 +3,6 @@
 //! reopened store, a rewritten or truncated journal. A journal extended by another writer is
 //! reused and matches a full rebuild.
 #![allow(clippy::disallowed_methods)]
-#[allow(dead_code)]
 mod support;
 
 use std::path::Path;

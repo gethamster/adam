@@ -19,15 +19,14 @@ pub(super) async fn updates(
         .session_projection_entry(&step.run_id, "view", "sources-v2")
         .await?;
     let import = marker.is_none();
-    if let Some(marker) = marker {
-        if marker.group != "view"
+    if let Some(marker) = marker
+        && (marker.group != "view"
             || marker.key != "sources-v2"
             || marker.active
             || !marker.partition.is_empty()
-            || store.get_journal_value(&step.run_id, &marker.value).await? != serde_json::json!(2)
-        {
-            return Err(invalid());
-        }
+            || store.get_journal_value(&step.run_id, &marker.value).await? != serde_json::json!(2))
+    {
+        return Err(invalid());
     }
     let binding: SourceBinding = serde_json::from_slice(&record.binding)?;
     let mut accounted = binding

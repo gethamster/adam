@@ -178,27 +178,25 @@ async fn publish_with_detail(
                 let recovered = DeliveryState::load(store, &step.run_id).await?;
                 if matches!(&original, adam_workflow::WorldError::EntityConflict(_))
                     && let Some(recovered) = recovered
+                    && recovered.terminal.private_tail > request.expected_receipt_tail
+                    && only_new_ingress(
+                        store,
+                        &step.run_id,
+                        request.expected_receipt_tail,
+                        recovered.terminal.private_tail,
+                    )
+                    .await?
                 {
-                    if recovered.terminal.private_tail > request.expected_receipt_tail
-                        && only_new_ingress(
-                            store,
-                            &step.run_id,
-                            request.expected_receipt_tail,
-                            recovered.terminal.private_tail,
-                        )
-                        .await?
+                    // Only verified registrations raced this unchanged transition. Retry the
+                    // same guarded append; never rerun a model, adapter, or authored hook.
+                    request.expected_receipt_tail = recovered.terminal.private_tail;
+                    if serde_json::from_slice::<SourceBinding>(&request.binding)?
+                        .current
+                        .is_some()
                     {
-                        // Only verified registrations raced this unchanged transition. Retry the
-                        // same guarded append; never rerun a model, adapter, or authored hook.
-                        request.expected_receipt_tail = recovered.terminal.private_tail;
-                        if serde_json::from_slice::<SourceBinding>(&request.binding)?
-                            .current
-                            .is_some()
-                        {
-                            attach_current_projection(step, &recovered, &mut request).await?;
-                        }
-                        continue;
+                        attach_current_projection(step, &recovered, &mut request).await?;
                     }
+                    continue;
                 }
                 return Err(original.into());
             }
@@ -281,13 +279,13 @@ async fn attach_current_projection(
             ranges: Vec::new(),
         },
     };
-    let mut current = model_publication::current_updates(&state, step, &preview).await?;
+    let mut current = model_publication::current_updates(state, step, &preview).await?;
     current
         .entries
-        .extend(call_publication::current_updates(&state, step, &preview).await?);
+        .extend(call_publication::current_updates(state, step, &preview).await?);
     current
         .entries
-        .extend(NativeCallProjection::current_updates(&state, step, &preview).await?);
+        .extend(NativeCallProjection::current_updates(state, step, &preview).await?);
     current
         .entries
         .extend(source_current::updates(state, step, &preview).await?);

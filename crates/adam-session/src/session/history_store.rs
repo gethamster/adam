@@ -98,10 +98,10 @@ pub async fn persist_history(
     let mut root = history
         .persisted_prefix(run_id)
         .map(HistoryRoot::from_anchor);
-    if let Some(value) = &root {
-        if value.messages > history.len() {
-            return Err(invalid());
-        }
+    if let Some(value) = &root
+        && value.messages > history.len()
+    {
+        return Err(invalid());
     }
     // A deliberate truncation may cross earlier segments. Normalize its cut once; subsequent
     // appends and cold current-state reads do not traverse the removed suffix again.

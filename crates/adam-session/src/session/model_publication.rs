@@ -186,7 +186,7 @@ fn apply_record(
                 return Err(invalid());
             }
             let mut expected = Vec::new();
-            for id in replaced(&rows, &owner, model) {
+            for id in replaced(rows, &owner, model) {
                 let old = rows.get_mut(&id).ok_or_else(invalid)?;
                 expected.push(settled(&old.source, &old.owner_turn, "abandoned")?);
                 old.settled = true;

@@ -216,9 +216,10 @@ async fn indexed_approval_decision(
         return Err(invalid());
     }
     let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
-    let selected = DeliveryState::load_selected(store, run, &[key.step_id.clone()], false)
-        .await?
-        .ok_or_else(invalid)?;
+    let selected =
+        DeliveryState::load_selected(store, run, std::slice::from_ref(&key.step_id), false)
+            .await?
+            .ok_or_else(invalid)?;
     let receipt = selected
         .records
         .iter()
@@ -527,7 +528,7 @@ fn apply_record(
     } else {
         let mut expected = Vec::new();
         for ending in &facts {
-            for id in closures(&rows, ending, &BTreeSet::new()) {
+            for id in closures(rows, ending, &BTreeSet::new()) {
                 let row = rows.get_mut(&id).ok_or_else(invalid)?;
                 let disposition = closure_outcome(ending);
                 expected.push(settled(row, disposition)?);

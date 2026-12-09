@@ -267,9 +267,7 @@ impl WorkflowCtx {
     /// Detached callbacks retain this captured owner; they cannot acquire a newer attempt.
     #[doc(hidden)]
     pub fn session_step_context(&self) -> Option<StepCtx> {
-        if self.session_checkpoint_refs().is_none() {
-            return None;
-        }
+        self.session_checkpoint_refs()?;
         ENCLOSING_STEP
             .try_with(Clone::clone)
             .ok()

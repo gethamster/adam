@@ -544,7 +544,7 @@ mod tests {
         assert!(view.system_messages().is_empty());
         assert_eq!(view.history_state().announcements["silent"], "recorded");
         let recorded = view.history_state();
-        let mut next = CurrentMessages::new(&view.history(), Some(&recorded), &[], None);
+        let mut next = CurrentMessages::new(view.history(), Some(&recorded), &[], None);
         next.add_keyed_announcements(&pending);
         assert_eq!(next.history(), view.history());
         next.add_keyed_announcements(&std::collections::BTreeMap::from([(

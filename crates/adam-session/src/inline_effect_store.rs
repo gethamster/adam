@@ -171,18 +171,17 @@ async fn ensure_import(log: &CompletionLog, step: &StepCtx) -> HarnessResult<()>
         .load_session_effect(&step.run_id, &import_key())
         .await
         .map_err(|_| invalid())?
+        && marker.phase == SessionEffectPhase::Completed
     {
-        if marker.phase == SessionEffectPhase::Completed {
-            if store
-                .get_journal_value(&step.run_id, &marker.input)
-                .await
-                .map_err(|_| invalid())?
-                != serde_json::json!({"version":2,"kind":"inline-import"})
-            {
-                return Err(invalid());
-            }
-            return Ok(());
+        if store
+            .get_journal_value(&step.run_id, &marker.input)
+            .await
+            .map_err(|_| invalid())?
+            != serde_json::json!({"version":2,"kind":"inline-import"})
+        {
+            return Err(invalid());
         }
+        return Ok(());
     }
     let legacy = log.legacy_records().await?;
     // No historical unknown operation is made replayable by migration.

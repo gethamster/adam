@@ -1,4 +1,5 @@
 //! Native continuation execution, separate from the real Session/harness acceptance workload.
+#![allow(clippy::disallowed_methods)] // Real elapsed time is the subject of these storage tests.
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
