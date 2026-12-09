@@ -1429,6 +1429,29 @@ async fn unproven_effect_after_kill(point: &str) {
         }),
         "the original channel must receive the typed, non-retryable interruption"
     );
+    let events: Vec<Value> = public_events
+        .chunks
+        .iter()
+        .map(|bytes| serde_json::from_slice(bytes).unwrap())
+        .collect();
+    let turn_failure = events
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "turn.failed")
+        .expect("older Studio readers must receive an existing typed turn-failure envelope");
+    assert_eq!(
+        turn_failure["data"]["failure"]["code"],
+        "session_effect_outcome_unknown"
+    );
+    assert_eq!(turn_failure["data"]["failure"]["retryable"], false);
+    assert_eq!(turn_failure["data"]["failure"]["effect"], "unknown");
+    if let Ok(directory) = std::env::var("REPRO_RECOVERY_EVENTS_DIR") {
+        std::fs::write(
+            std::path::Path::new(&directory).join(format!("{point}.json")),
+            serde_json::to_vec_pretty(&events).unwrap(),
+        )
+        .unwrap();
+    }
     let after = host
         .database
         .load_session_cursor(run_id)

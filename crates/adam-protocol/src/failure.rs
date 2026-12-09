@@ -37,6 +37,8 @@ impl FailureEffect {
 /// internal address. Diagnostics stay in logs and traces under the same code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FailureCode {
+    /// A restarted Session cannot prove the result of an admitted operation.
+    SessionEffectOutcomeUnknown,
     /// The model answered with no text and no tool call.
     ModelReplyEmpty,
     /// The model may have received the call, and its reply did not arrive.
@@ -62,6 +64,7 @@ pub enum FailureCode {
 impl FailureCode {
     pub fn as_str(self) -> &'static str {
         match self {
+            FailureCode::SessionEffectOutcomeUnknown => "session_effect_outcome_unknown",
             FailureCode::ModelReplyEmpty => "model_reply_empty",
             FailureCode::ModelCallOutcomeUnknown => "model_call_outcome_unknown",
             FailureCode::ModelCallUnavailable => "model_call_unavailable",
@@ -78,6 +81,9 @@ impl FailureCode {
     /// What happened, in one fixed sentence.
     pub fn reason(self) -> &'static str {
         match self {
+            FailureCode::SessionEffectOutcomeUnknown => {
+                "Chief stopped before it could confirm the result of an operation."
+            }
             FailureCode::ModelReplyEmpty => "The model gave an empty reply.",
             FailureCode::ModelCallOutcomeUnknown => "The reply to a model call did not arrive.",
             FailureCode::ModelCallUnavailable => "The model did not answer.",
@@ -96,6 +102,9 @@ impl FailureCode {
     /// The one step the reader can take, in one fixed sentence.
     pub fn next(self) -> &'static str {
         match self {
+            FailureCode::SessionEffectOutcomeUnknown => {
+                "Ask the people who run this Hamster installation to check the interrupted operation before continuing."
+            }
             FailureCode::ModelReplyEmpty
             | FailureCode::ModelCallOutcomeUnknown
             | FailureCode::ModelCallUnavailable

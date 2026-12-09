@@ -21,8 +21,9 @@ use adam_harness::error::create_error_id;
 use adam_harness::semantic_errors::summarize_known_error;
 use adam_harness::types::HandleEventFn;
 use adam_protocol::{
-    JsonObject, JsonValue, SessionAuth, SessionFailedData, SessionTurn, StreamEventBody,
-    encode_message_stream_event, stamp_message_stream_event,
+    FailureCode, FailureEffect, FailureEnvelope, JsonObject, JsonValue, SessionAuth,
+    SessionFailedData, SessionTurn, StreamEventBody, TurnFailedData, encode_message_stream_event,
+    stamp_message_stream_event,
 };
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
@@ -94,6 +95,25 @@ pub async fn emit_terminal_session_failure(
     error: &JsonValue,
     turn_id: Option<&str>,
 ) -> SessionResult<()> {
+    emit_terminal_session_failure_for_turn(
+        ctx,
+        serialized_context,
+        session_writable,
+        error,
+        turn_id,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn emit_terminal_session_failure_for_turn(
+    ctx: &WorkflowCtx,
+    serialized_context: &JsonObject,
+    session_writable: &RunWritable,
+    error: &JsonValue,
+    turn_id: Option<&str>,
+    turn: Option<&SessionTurn>,
+) -> SessionResult<()> {
     let writable = session_writable.clone();
     ctx.step(
         "emitTerminalSessionFailure",
@@ -101,6 +121,7 @@ pub async fn emit_terminal_session_failure(
             "error": error,
             "serializedContext": serialized_context,
             "turnId": turn_id,
+            "turn": turn,
         }),
         move |step, input| {
             let writable = writable.clone();
@@ -109,11 +130,15 @@ pub async fn emit_terminal_session_failure(
                 let serialized_context = read_serialized_context(&input);
                 let error = input.get("error").cloned().unwrap_or(JsonValue::Null);
                 let turn_id = input.get("turnId").and_then(JsonValue::as_str);
+                let turn: Option<SessionTurn> =
+                    serde_json::from_value(input.get("turn").cloned().unwrap_or(JsonValue::Null))
+                        .map_err(|error| StepError::fatal(error.to_string()))?;
                 emit_terminal_session_failure_event(
                     &serialized_context,
                     &writable,
                     &error,
                     turn_id,
+                    turn.as_ref(),
                 )
                 .await
                 .map_err(|error| {
@@ -194,10 +219,11 @@ async fn emit_terminal_session_failure_event(
     session_writable: &RunWritable,
     error: &JsonValue,
     turn_id: Option<&str>,
+    turn: Option<&SessionTurn>,
 ) -> SessionResult<()> {
     let session_id = read_session_id(serialized_context);
     let error_id = create_error_id();
-    let ctx = restore_context(serialized_context, Some(&error_id), "session.failed", None).await;
+    let ctx = restore_context(serialized_context, Some(&error_id), "session.failed", turn).await;
     emit_failure(
         ctx,
         session_writable,
@@ -205,6 +231,7 @@ async fn emit_terminal_session_failure_event(
         &session_id,
         &error_id,
         turn_id,
+        turn,
     )
     .await
 }
@@ -216,6 +243,7 @@ async fn emit_failure(
     session_id: &str,
     error_id: &str,
     turn_id: Option<&str>,
+    turn: Option<&SessionTurn>,
 ) -> SessionResult<()> {
     let failure = build_terminal_session_failure(error, session_id, error_id);
     // Provider logs get correlation fields and a redacted reason: the raw error stays in the
@@ -231,6 +259,33 @@ async fn emit_failure(
         reason,
         "workflow loop threw — emitting terminal session.failed"
     );
+    // Existing readers prefer turn.failed to session.failed. Supply the already-supported
+    // envelope so they preserve non-retryability even before learning this new code.
+    if failure.event.code == "SESSION_EFFECT_OUTCOME_UNKNOWN"
+        && let Some(turn) = turn
+    {
+        deliver_terminal_event(
+            ctx.clone(),
+            session_writable,
+            StreamEventBody::TurnFailed(TurnFailedData {
+                code: failure.event.code.clone(),
+                details: failure.event.details.clone(),
+                failure: Some(FailureEnvelope::new(
+                    FailureCode::SessionEffectOutcomeUnknown,
+                    FailureEffect::Unknown,
+                    false,
+                    None,
+                )),
+                message: failure.event.message.clone(),
+                sequence: turn.sequence,
+                turn_id: turn.id.clone(),
+            }),
+            Some(error_id),
+            session_id,
+            Some(&turn.id),
+        )
+        .await?;
+    }
     deliver_terminal_event(
         ctx,
         session_writable,
@@ -382,7 +437,9 @@ fn terminal_event_handler(
                     session_id,
                     "failed to write terminal {event_type} event to durable stream"
                 );
-            } else if let Err(error) = session_writable.close().await {
+            } else if matches!(event_type, "session.failed" | "session.completed")
+                && let Err(error) = session_writable.close().await
+            {
                 if adam_workflow::is_execution_ownership_lost(&error) {
                     return Err(adam_harness::HarnessError::SessionStreamWrite(
                         adam_harness::session_stream_write_error::SessionStreamWriteError::from_writer(Box::new(error)),
@@ -608,6 +665,7 @@ mod tests {
                 &error,
                 session_id,
                 &create_error_id(),
+                None,
                 None,
             )
             .await;
