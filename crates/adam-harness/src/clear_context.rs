@@ -1065,7 +1065,8 @@ mod tests {
             session_id: "partial-questions".into(),
             history: vec![adam_protocol::ModelMessage::user_text(
                 "accepted partial answer",
-            )],
+            )]
+            .into(),
             ..Default::default()
         };
         let session = append_pending_input_batch(

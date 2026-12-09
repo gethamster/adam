@@ -44,6 +44,12 @@ fn id(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_ID_BYTES
 }
 impl AuthorizationBinding {
+    pub(super) fn attempt_id(&self) -> &str {
+        &self.attempt_id
+    }
+    pub(super) fn session_id(&self) -> &str {
+        &self.session_id
+    }
     fn identity(&self) -> HarnessResult<String> {
         // Deliberately excludes the outcome: a retry may not publish a contradictory result
         // for an already-attempted native attempt under another generated lease id.
@@ -150,7 +156,8 @@ impl AuthorizationPublisher {
         validate_session(&self.log, Some(&self.session.session_id)).await?;
         self.log.check_admission().await?;
         let challenge_sha = digest(challenge)?;
-        for (binding, _) in self.log.records().await?.values() {
+        let attempts = challenge.attempt_id.iter().cloned().collect::<Vec<_>>();
+        for (binding, _) in self.log.authorization_records(&attempts).await?.iter() {
             if let CompletionBinding::Authorization(binding) = binding
                 && Some(binding.attempt_id.as_str()) == challenge.attempt_id.as_deref()
             {
@@ -256,10 +263,19 @@ pub(crate) async fn fold(
     session: &HarnessSession,
 ) -> HarnessResult<HarnessSession> {
     validate_session(log, Some(&session.session_id)).await?;
+    let attempts = adam_harness::authorization::get_pending_authorization(session.state.as_ref())
+        .map(|pending| {
+            pending
+                .challenges
+                .iter()
+                .filter_map(|challenge| challenge.attempt_id.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let publications = log
-        .records()
+        .authorization_records(&attempts)
         .await?
-        .into_values()
+        .into_iter()
         .filter_map(|(binding, acknowledged)| {
             let CompletionBinding::Authorization(binding) = binding else {
                 return None;
@@ -294,6 +310,7 @@ mod tests {
 
     fn completion_log(store: SharedStore) -> CompletionLog {
         CompletionLog {
+            native: None,
             writable: RunWritable::new(store, "auth-run".into(), Some(super::super::NAMESPACE)),
         }
     }

@@ -1,11 +1,10 @@
 //! Private completed-body receipts, separate from a workflow step's final completion ACK.
 
 use adam_protocol::JsonValue;
-use adam_workflow::{RunWritable, StepCtx, StepStatus};
+use adam_workflow::{JournalValueRef, RunWritable, StepCtx, StepStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::turn_step_types::DurableStepResult;
 use crate::error::{SessionError, SessionResult};
 
 const NAMESPACE: &str = "eve.internal.turn-step-completion.v1";
@@ -23,13 +22,17 @@ struct Record {
     step_id: String,
     input_sha256: String,
     attempt: u32,
-    value: JsonValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value_ref: Option<JournalValueRef>,
 }
 
 pub(crate) struct TurnStepCheckpoint {
     step: StepCtx,
     writable: RunWritable,
     input_sha256: String,
+    native_input: Option<JournalValueRef>,
 }
 
 impl TurnStepCheckpoint {
@@ -48,7 +51,13 @@ impl TurnStepCheckpoint {
         {
             return Err(invalid());
         }
+        let native_input = if super::turn_step_codec::has_native_input(input) {
+            Some(super::native_step_effect::open(step, input).await?)
+        } else {
+            None
+        };
         Ok(Self {
+            native_input,
             step: step.clone(),
             writable: step.writable(Some(&format!("{NAMESPACE}.{}", step.step_id)))?,
             input_sha256: format!("{:x}", Sha256::digest(serde_json::to_vec(input)?)),
@@ -65,8 +74,32 @@ impl TurnStepCheckpoint {
         )
     }
 
+    pub(crate) async fn interrupt_prior_evaluations(&self) -> SessionResult<()> {
+        if let Some(input) = &self.native_input {
+            super::native_step_effect::interrupt_prior(&self.step, input).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn begin_evaluation(&self) -> SessionResult<()> {
+        if let Some(input) = &self.native_input {
+            super::native_step_effect::begin(&self.step, input).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn load_complete(&self) -> SessionResult<Option<JsonValue>> {
+        if let Some(input) = &self.native_input {
+            return super::native_step_effect::load(
+                &self.step,
+                &self.step.step_id,
+                self.step.attempt,
+                input,
+            )
+            .await;
+        }
         read_verified(
+            &self.step,
             &self.writable,
             &self.step.run_id,
             &self.step.step_id,
@@ -104,9 +137,23 @@ impl TurnStepCheckpoint {
         {
             return Err(invalid());
         }
+        if super::turn_step_codec::has_native_input(original_input) {
+            let owner = step
+                .owner
+                .as_ref()
+                .ok_or(adam_workflow::WorldError::ExecutionOwnershipLost)?;
+            let reference = step
+                .engine()
+                .store()
+                .put_journal_value_owned(&step.run_id, original_input.clone(), owner)
+                .await?;
+            return super::native_step_effect::load(step, failed_id, native.attempt, &reference)
+                .await;
+        }
         let writable = step.writable(Some(&format!("{NAMESPACE}.{failed_id}")))?;
         let input_sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(original_input)?));
         read_verified(
+            step,
             &writable,
             &step.run_id,
             failed_id,
@@ -117,6 +164,9 @@ impl TurnStepCheckpoint {
     }
 
     pub(crate) async fn save_complete(&self, value: JsonValue) -> SessionResult<()> {
+        if let Some(input) = &self.native_input {
+            return super::native_step_effect::save(&self.step, input, value).await;
+        }
         if let Some(prior) = self.load_complete().await? {
             return if prior == value {
                 Ok(())
@@ -124,13 +174,26 @@ impl TurnStepCheckpoint {
                 Err(invalid())
             };
         }
+        validate_value(&value, &self.step.run_id)?;
+        let owner = self
+            .step
+            .owner
+            .as_ref()
+            .ok_or(adam_workflow::WorldError::ExecutionOwnershipLost)?;
+        let reference = self
+            .step
+            .engine()
+            .store()
+            .put_journal_value_owned(&self.step.run_id, value.clone(), owner)
+            .await?;
         let record = Record {
-            version: 1,
+            version: 2,
             run_id: self.step.run_id.clone(),
             step_id: self.step.step_id.clone(),
             input_sha256: self.input_sha256.clone(),
             attempt: self.step.attempt,
-            value,
+            value: None,
+            value_ref: Some(reference),
         };
         self.validate(&record)?;
         let append = self
@@ -145,7 +208,7 @@ impl TurnStepCheckpoint {
         }
         // A committed append may lose its ACK. Reconcile the exact immutable result under
         // the same native fence; never rerun the body to discover whether its effects ran.
-        if self.load_complete().await?.as_ref() != Some(&record.value) {
+        if self.load_complete().await?.as_ref() != Some(&value) {
             return Err(invalid());
         }
         Ok(())
@@ -159,8 +222,10 @@ fn validate_record(
     input_sha256: &str,
     max_attempt: u32,
 ) -> SessionResult<()> {
-    if record.version != 1
-        || record.run_id != run_id
+    if !matches!(
+        (record.version, &record.value, &record.value_ref),
+        (1, Some(_), None) | (2, None, Some(_))
+    ) || record.run_id != run_id
         || record.step_id != step_id
         || record.input_sha256 != input_sha256
         || record.attempt == 0
@@ -168,15 +233,18 @@ fn validate_record(
     {
         return Err(invalid());
     }
-    let result: DurableStepResult =
-        serde_json::from_value(record.value.clone()).map_err(|_| invalid())?;
-    if result.fields.session_state.session_id != run_id {
-        return Err(invalid());
+    if let Some(reference) = &record.value_ref {
+        reference.identity()?;
     }
     Ok(())
 }
 
+fn validate_value(value: &JsonValue, run_id: &str) -> SessionResult<()> {
+    super::turn_step_codec::validate_result(value, run_id)
+}
+
 async fn read_verified(
+    step: &StepCtx,
     writable: &RunWritable,
     run_id: &str,
     step_id: &str,
@@ -207,10 +275,21 @@ async fn read_verified(
         for bytes in page.chunks {
             let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
             validate_record(&record, run_id, step_id, input_sha256, max_attempt)?;
-            if value.as_ref().is_some_and(|prior| prior != &record.value) {
+            let resolved = match (record.value, record.value_ref) {
+                (Some(value), None) => value,
+                (None, Some(reference)) => {
+                    step.engine()
+                        .store()
+                        .get_journal_value(run_id, &reference)
+                        .await?
+                }
+                _ => return Err(invalid()),
+            };
+            validate_value(&resolved, run_id)?;
+            if value.as_ref().is_some_and(|prior| prior != &resolved) {
                 return Err(invalid());
             }
-            value = Some(record.value);
+            value = Some(resolved);
         }
     }
     writable.write_many(Vec::new()).await?;

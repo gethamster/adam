@@ -48,6 +48,7 @@ pub struct AttemptUsage {
     owner: Arc<UsageOwner>,
     state: Arc<Mutex<Observation>>,
     publisher: Option<Arc<dyn crate::usage_handoff::SessionDeliveryDecisionSink>>,
+    checkpointer: Option<crate::usage_handoff::UsageCheckpointHandle>,
 }
 
 #[derive(Default)]
@@ -95,6 +96,7 @@ impl AttemptUsage {
                 ..Default::default()
             })),
             publisher: crate::usage_handoff::current_session_delivery_sink(),
+            checkpointer: crate::usage_handoff::current_checkpoint_handle(),
         }
     }
 
@@ -172,7 +174,15 @@ impl AttemptUsage {
                 publisher.begin_model_attempt(self).await?;
             }
         }
+        self.checkpoint_usage().await?;
         self.mark_provider_admitted();
+        Ok(())
+    }
+
+    pub(crate) async fn checkpoint_usage(&self) -> crate::HarnessResult<()> {
+        if let Some(checkpointer) = &self.checkpointer {
+            checkpointer.checkpoint().await?;
+        }
         Ok(())
     }
 
@@ -360,8 +370,19 @@ impl AttemptUsage {
         &self,
         ordinal: u32,
     ) -> Option<crate::usage_handoff::ObservedUsage> {
+        self.usage_value(ordinal, true)
+    }
+
+    pub(crate) fn checkpoint_value(
+        &self,
+        ordinal: u32,
+    ) -> Option<crate::usage_handoff::ObservedUsage> {
+        self.usage_value(ordinal, false)
+    }
+
+    fn usage_value(&self, ordinal: u32, seal: bool) -> Option<crate::usage_handoff::ObservedUsage> {
         let mut state = self.state.lock();
-        state.sealed = true;
+        state.sealed |= seal;
         state.latest.map(|delta| {
             let (target, summary_ordinal) = match self.owner.as_ref() {
                 UsageOwner::Turn(owner) => (
@@ -557,6 +578,7 @@ impl SummaryUsage {
                     }),
                     state: Arc::default(),
                     publisher: None,
+                    checkpointer: crate::usage_handoff::current_checkpoint_handle(),
                 };
                 crate::usage_handoff::reserve(&observation)?;
                 Ok(observation)

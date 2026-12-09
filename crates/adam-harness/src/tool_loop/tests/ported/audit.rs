@@ -330,7 +330,8 @@ async fn uses_one_projected_history_view_for_step_consumers_while_preserving_raw
         { "content": "first", "kind": "user", "role": "user" },
         { "content": "HIDE_FROM_CONSUMERS", "kind": "user", "role": "user" },
         { "content": "second", "role": "assistant" },
-    ]));
+    ]))
+    .into();
 
     let result = adam_context::scoped(
         context_with(|_| {}),
@@ -378,7 +379,8 @@ async fn removes_blank_text_blocks_from_persisted_history_before_the_provider_ca
             ],
             "role": "assistant",
         },
-    ]));
+    ]))
+    .into();
 
     ok_harness(RunMode::Conversation, &model)
         .run_step(session, Some(user_input("Continue")))
@@ -641,7 +643,8 @@ async fn keeps_a_no_input_resume_provider_valid_when_a_parked_handle_is_announce
             }],
             "role": "tool",
         },
-    ]));
+    ]))
+    .into();
     session.state = handles_state(vec![parked_handle("child answered")]);
 
     let result = ok_harness(RunMode::Conversation, &model)
@@ -1813,7 +1816,7 @@ async fn commits_dynamic_user_instructions_before_the_current_delivery_in_model_
     }));
     let mut session = test_session();
     session.agent.system = "You are a test assistant.".into();
-    session.history = vec![ModelMessage::user_text("Static context."), hidden];
+    session.history = vec![ModelMessage::user_text("Static context."), hidden].into();
 
     let result = adam_context::scoped(
         context_with(|_| {}),
@@ -1899,7 +1902,7 @@ async fn passes_deferred_input_and_history_to_turn_resolvers_while_a_session_lim
     }));
     let harness = ToolLoopHarness::new(config);
     let mut session = create_limit_reached_session();
-    session.history = vec![hidden];
+    session.history = vec![hidden].into();
 
     let first = adam_context::scoped(
         test_context(),
@@ -2227,7 +2230,8 @@ async fn compaction_appends_a_framework_continuation_when_recent_window_trails_w
     session.history = vec![
         ModelMessage::user_text("old question"),
         ModelMessage::assistant_text("old answer ".repeat(400)),
-    ];
+    ]
+    .into();
 
     let first = harness
         .run_step(session, Some(user_input("add stuff")))
@@ -2405,7 +2409,8 @@ async fn persists_framework_context_across_durable_steps() {
                 } else {
                     "Previous answer".into()
                 }),
-            ];
+            ]
+            .into();
             if scenario == "compaction" {
                 // Leave room for current framework instructions while the deliberately long
                 // retained history still requires the real summarizer.

@@ -21,6 +21,9 @@ use crate::materialize::{
 use crate::model::*;
 use crate::store::*;
 
+#[path = "memory_session_cursor.rs"]
+mod session_cursor_store;
+
 #[cfg(test)]
 #[path = "zero_retention_tests.rs"]
 mod zero_retention_tests;
@@ -44,6 +47,8 @@ struct RunRecord {
 
 #[derive(Default)]
 struct State {
+    publication_keys: HashMap<(String, PublicationKey), u64>,
+    sessions: HashMap<String, session_cursor_store::SessionMemory>,
     runs: IndexMap<String, RunRecord>,
     hooks: HashMap<String, Hook>,
     streams: HashMap<(String, String), StreamRecord>,
@@ -513,6 +518,8 @@ fn purge_run_payloads(state: &mut State, run_id: &str, now: DateTime<Utc>) {
         state.hooks.remove(&id);
     }
     state.streams.retain(|(id, _), _| id != run_id);
+    state.sessions.remove(run_id);
+    state.publication_keys.retain(|(run, _), _| run != run_id);
 }
 
 impl MemoryStore {
@@ -623,6 +630,14 @@ impl MemoryStore {
                 let mut session_notices = Vec::new();
                 if let Some(prepared) = prepared_session {
                     for (key, stream) in prepared.streams {
+                        if key.1 == PUBLICATION_RECEIPTS_STREAM {
+                            let index = stream.chunks.len() as i64 - 1;
+                            if let Some(session) = state.sessions.get_mut(&key.0)
+                                && session.projection_tail == Some(index - 1)
+                            {
+                                session.projection_tail = Some(index);
+                            }
+                        }
                         state.streams.insert(key, stream);
                     }
                     session_notices = prepared.notices;
@@ -756,12 +771,220 @@ impl MemoryStore {
 }
 
 impl WorldStore for MemoryStore {
+    fn session_call_names_imported<'a>(&'a self, run: &'a str) -> BoxFuture<'a, StoreResult<bool>> {
+        Box::pin(async move {
+            Ok(self
+                .state
+                .lock()
+                .sessions
+                .get(run)
+                .is_some_and(|s| s.call_names_imported))
+        })
+    }
+    fn reserve_session_call_name_owned<'a>(
+        &'a self,
+        run: &'a str,
+        known: Vec<String>,
+        raw: Option<String>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+        Box::pin(async move { self.reserve_call_name(run, known, raw, owner) })
+    }
+    fn supports_session_cursor(&self) -> bool {
+        true
+    }
+    fn load_session_cursor<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionCursor>>> {
+        Box::pin(async move { Ok(self.session_cursor_read(run_id)) })
+    }
+    fn load_session_effect<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a crate::SessionEffectKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectRecord>>> {
+        Box::pin(async move { self.session_effect_read(run_id, key) })
+    }
+    fn pending_session_effects<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: Option<&'a crate::SessionEffectKey>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectRecord>>> {
+        Box::pin(async move { self.session_effects_pending(run_id, after, limit) })
+    }
+    fn session_cursor_receipts<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionCursorReceipt>>> {
+        Box::pin(async move { self.session_cursor_audit(run_id, after, limit) })
+    }
+    fn commit_session_cursor_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        commit: crate::SessionCursorCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionCursorReceipt>> {
+        Box::pin(async move { self.session_cursor_commit(run_id, commit, owner) })
+    }
+
+    fn commit_session_effects_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        commit: crate::SessionEffectCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionEffectReceipt>> {
+        Box::pin(async move { self.session_effect_commit(run_id, commit, owner) })
+    }
+    fn load_session_effect_receipt<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectReceipt>>> {
+        Box::pin(async move { Ok(self.session_effect_receipt(run_id, key)) })
+    }
+    fn session_effect_receipts<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectReceipt>>> {
+        Box::pin(async move { self.session_effect_audit(run_id, after, limit) })
+    }
+
     fn supports_atomic_start_hook(&self) -> bool {
         true
     }
 
+    fn session_projection_tail<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<i64>>> {
+        Box::pin(async move {
+            Ok(self
+                .state
+                .lock()
+                .sessions
+                .get(run_id)
+                .and_then(|s| s.projection_tail))
+        })
+    }
+    fn session_projection_entry<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<SessionProjectionEntry>>> {
+        Box::pin(async move {
+            Ok(self
+                .state
+                .lock()
+                .sessions
+                .get(run_id)
+                .and_then(|s| s.projection.get(&(group.into(), key.into())).cloned()))
+        })
+    }
+    fn session_projection_entries<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        partition: Option<&'a str>,
+        active_only: bool,
+        after: Option<&'a str>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionProjectionEntry>>> {
+        Box::pin(async move {
+            if !(1..=500).contains(&limit) {
+                return Err(WorldError::InvalidRequest(
+                    "Session page size must be between 1 and 500".into(),
+                ));
+            }
+            let state = self.state.lock();
+            let Some(session) = state.sessions.get(run_id) else {
+                return Ok(Vec::new());
+            };
+            let after = after.unwrap_or("");
+            let entries = if let Some(partition) = partition {
+                session
+                    .projection_partitions
+                    .range((group.to_owned(), partition.to_owned(), after.to_owned())..)
+                    .take_while(|(g, p, _)| g == group && p == partition)
+                    .filter(|(_, _, key)| key.as_str() > after)
+                    .filter_map(|(g, _, key)| session.projection.get(&(g.clone(), key.clone())))
+                    .filter(|e| !active_only || e.active)
+                    .take(limit)
+                    .cloned()
+                    .collect()
+            } else if active_only {
+                session
+                    .projection_active
+                    .range((group.to_owned(), after.to_owned())..)
+                    .take_while(|(g, _)| g == group)
+                    .filter(|(_, key)| key.as_str() > after)
+                    .filter_map(|key| session.projection.get(key))
+                    .take(limit)
+                    .cloned()
+                    .collect()
+            } else {
+                session
+                    .projection
+                    .range((group.to_owned(), after.to_owned())..)
+                    .take_while(|((g, _), _)| g == group)
+                    .filter(|((_, key), _)| key.as_str() > after)
+                    .map(|(_, entry)| entry.clone())
+                    .take(limit)
+                    .collect()
+            };
+            Ok(entries)
+        })
+    }
+
     fn supports_atomic_publication(&self) -> bool {
         true
+    }
+
+    fn session_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a PublicationKey,
+    ) -> BoxFuture<'a, StoreResult<Option<PublicationRecord>>> {
+        Box::pin(async move {
+            let record = {
+                let state = self.state.lock();
+                let run = state
+                    .runs
+                    .get(run_id)
+                    .ok_or_else(|| WorldError::RunNotFound(run_id.into()))?;
+                if run.run.expired_at.is_some() {
+                    return Err(WorldError::RunExpired(run_id.into()));
+                }
+                let Some(index) = state
+                    .publication_keys
+                    .get(&(run_id.to_owned(), key.clone()))
+                else {
+                    return Ok(None);
+                };
+                let bytes = state
+                    .streams
+                    .get(&(run_id.to_owned(), PUBLICATION_RECEIPTS_STREAM.into()))
+                    .and_then(|stream| stream.chunks.get(*index as usize))
+                    .ok_or_else(|| {
+                        WorldError::Storage("Session publication index is missing".into())
+                    })?;
+                let record = PublicationRecord::decode(bytes, *index)?;
+                if record.key != *key {
+                    return Err(WorldError::Storage(
+                        "Session publication index differs".into(),
+                    ));
+                }
+                record
+            };
+            verify_publication_ranges(self, run_id, &record).await?;
+            Ok(Some(record))
+        })
     }
 
     fn publish_owned<'a>(
@@ -846,7 +1069,26 @@ impl WorldStore for MemoryStore {
                     ranges,
                 };
                 let bytes = PublicationRecord::new(&request, receipt.clone()).encode()?;
+                let current = session_cursor_store::prepare_execution_projection(
+                    &state,
+                    run_id,
+                    &request,
+                    count as i64,
+                )?;
+
                 ensure_owner(&state, run_id, owner, None, self.clock.now())?;
+                if let Some(current) = current {
+                    session_cursor_store::apply_execution_projection(
+                        &mut state,
+                        run_id,
+                        current,
+                        count as i64,
+                    );
+                }
+                state.publication_keys.insert(
+                    (run_id.to_owned(), request.key.clone()),
+                    receipt.receipt_index,
+                );
                 let mut notices = Vec::new();
                 for (append, range) in request.appends.into_iter().zip(&receipt.ranges) {
                     let stream = state

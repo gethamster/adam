@@ -325,7 +325,7 @@ async fn passes_projected_history_and_incoming_input_to_turn_started_on_every_tu
     }));
     let harness = ToolLoopHarness::new(config);
     let mut session = test_session();
-    session.history = vec![hidden];
+    session.history = vec![hidden].into();
 
     let first = harness
         .run_step(session, Some(user_input("Hello")))

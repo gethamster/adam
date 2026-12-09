@@ -10,7 +10,7 @@ use adam_context::emission_state::{HarnessEmissionState, get_harness_emission_st
 use adam_definitions::sandbox::SandboxBackendSessionState;
 use adam_harness::proxy_input_requests::has_proxy_input_requests;
 use adam_harness::types::{HarnessSession, SessionLimits, SessionStateMap};
-use adam_protocol::{JsonObject, ModelMessage};
+use adam_protocol::JsonObject;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{SessionError, SessionResult};
@@ -48,7 +48,7 @@ pub struct DurableSession {
     pub root_session_id: Option<String>,
     pub continuation_token: String,
     #[serde(default)]
-    pub history: Vec<ModelMessage>,
+    pub history: adam_harness::session_history::SessionHistory,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<SessionLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,7 +275,8 @@ mod tests {
                 kind: Some(adam_protocol::UserMessageKind::User),
                 metadata: None,
                 provider_options: None,
-            }],
+            }]
+            .into(),
             session_id: "session".into(),
             ..HarnessSession::default()
         };

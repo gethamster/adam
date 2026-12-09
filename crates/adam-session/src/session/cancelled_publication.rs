@@ -1,6 +1,6 @@
 //! Current retirement follows actual native cancellation settlement, never its control receipt.
 use super::delivery_publication::{fact, publish as publish_facts, step_error};
-use super::delivery_state::{DeliveryState, invalid, relay_owner_turn, verify_completed};
+use super::delivery_state::{DeliveryState, invalid, relay_owner_turn};
 use crate::durable_session_store::{DurableSessionState, read_durable_session};
 use crate::error::SessionResult;
 use adam_protocol::JsonValue;
@@ -17,7 +17,7 @@ pub(crate) async fn publish(
                 let source: SessionCompletedSource = serde_json::from_value(input.clone())?;
                 let state = DeliveryState::load(step.engine.store(), &step.run_id)
                     .await?.ok_or_else(invalid)?;
-                verify_completed(&step.run_id, &source, &state.steps, &state.events)?;
+                state.verify_completed(&source)?;
                 if !state.steps.iter().any(|s| s.step_id == source.step_id && s.step_name == "settleCancelledTurn") {
                     return Err(invalid());
                 }

@@ -33,6 +33,7 @@ fn completed(state: &DeliveryState, id: &str) -> SessionResult<SessionCompletedS
         .find(|s| s.step_id == id && s.status == StepStatus::Completed)
         .ok_or_else(invalid)?;
     Ok(SessionCompletedSource {
+        proof: None,
         step_id: step.step_id.clone(),
         input: step.input.clone(),
         output: step.output.clone().unwrap_or(JsonValue::Null),
@@ -47,6 +48,11 @@ fn dispatched_requester(
     snapshot: &crate::durable_session_store::DurableSessionState,
     call_id: &str,
 ) -> SessionResult<Option<adam_protocol::SessionAuthContext>> {
+    if let Some(requester) =
+        super::super::turn_step_codec::recorded_requester(&source.output, call_id)?
+    {
+        return Ok(requester);
+    }
     if let Some(requester) = adam_harness::approval_tool_bindings::approved_call_requester(
         snapshot.session_state(),
         &snapshot.session().history,
@@ -73,8 +79,9 @@ fn verify_start(
         .iter()
         .find(|s| s.step_id == source.step_id)
         .ok_or_else(invalid)?;
-    let snapshot: crate::durable_session_store::DurableSessionState =
-        serde_json::from_value(source.output["sessionState"].clone())?;
+    let snapshot = super::super::turn_step_codec::result_metadata(&source.output)?
+        .fields
+        .session_state;
     let batch =
         adam_harness::coordination::get_pending_coordination_batch(snapshot.session_state())
             .ok_or_else(invalid)?;
@@ -188,7 +195,7 @@ pub(super) fn fold(
                 return Err(invalid());
             };
             verify_start(state, row, source, input)?;
-            let before = state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?;
+            let before = usize::try_from(record.receipt.receipt_index).map_err(|_| invalid())?;
             if (*binding.input()) != json!({"callId":call_id,"input":input})
                 || facts != start_facts(state, row, before)?
             {
@@ -275,7 +282,7 @@ pub(crate) async fn publish_started(
                         &row.clearance_owner.as_ref().ok_or_else(invalid)?.step_id,
                     )?;
                     verify_start(&state, row, &source, &input)?;
-                    let facts = start_facts(&state, row, state.records.len())?;
+                    let facts = start_facts(&state, row, state.next_receipt())?;
                     let mut delta = SessionTerminalDelta::default();
                     for fact in &facts {
                         if fact["type"] == "interaction.settled" {
@@ -382,6 +389,7 @@ async fn read_terminal(
         return Err(invalid());
     };
     let source = SessionCompletedSource {
+        proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
         output: marker.output.clone().ok_or_else(invalid)?,
@@ -444,6 +452,7 @@ pub(crate) async fn publish_ended(
     }
     let start: SessionCompletedSource = serde_json::from_value(output["start"].clone())?;
     let source = SessionCompletedSource {
+        proof: None,
         step_id,
         input: payload,
         output,

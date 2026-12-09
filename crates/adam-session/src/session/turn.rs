@@ -18,6 +18,7 @@ use adam_protocol::{
 use adam_tasks::workflow_tool_runs::is_inbox_tool_result_from_recorded_workflow_tool_run;
 use adam_workflow::WorkflowCtx;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
 use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery, SessionStateTransition};
 use crate::coordination_dispatch_step::dispatch_coordination;
@@ -52,6 +53,8 @@ const SESSION_TITLE_CONTEXT_KEY: &str = "eve.sessionTitle";
 
 /// Stable diagnostic for a turn step that failed before committing its checkpoint.
 const TURN_STEP_FAILURE_ID: &str = "session-turn-step-failed";
+
+type CompletedTurnValue = Arc<Mutex<Option<(JsonValue, DurableStepResult)>>>;
 
 fn turn_step_failure(
     error: &SessionError,
@@ -115,6 +118,7 @@ fn retained_result_failure(error: &SessionError) -> adam_workflow::StepError {
 
 // Run this phase after the harness future has returned. Keeping its large result across
 // publication and handoff awaits here avoids adding that state beneath harness callbacks.
+#[allow(clippy::too_many_arguments)]
 fn finish_turn_step_result<'a>(
     step: &'a adam_workflow::StepCtx,
     handoff: &'a crate::usage_handoff::UsageHandoff,
@@ -124,6 +128,8 @@ fn finish_turn_step_result<'a>(
     publication: Option<&'a super::delivery_publication::DeliveryCapture>,
     prior_title: Option<JsonValue>,
     mut result: SessionResult<DurableStepResult>,
+    native_result: bool,
+    result_cache: CompletedTurnValue,
 ) -> futures::future::BoxFuture<'a, Result<JsonValue, adam_workflow::StepError>> {
     Box::pin(async move {
         if result.is_ok()
@@ -206,17 +212,20 @@ fn finish_turn_step_result<'a>(
                 );
             }
         }
-        let value = serde_json::to_value(result)
-            .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+        let value = super::turn_step_codec::encode_result(step, &result, native_result)
+            .await
+            .map_err(|error| retained_result_failure(&error))?;
         checkpoint
             .save_complete(value.clone())
             .await
             .map_err(|error| retained_result_failure(&error))?;
+        *result_cache.lock() = Some((value.clone(), result));
         Ok(value)
     })
 }
 
 /// What an in-flight wait observed.
+#[derive(Clone, Serialize, Deserialize)]
 enum RuntimeEvent {
     RuntimeActionResult(Vec<RuntimeActionResult>),
     Workflow(WorkflowToolRunMessage),
@@ -276,7 +285,7 @@ impl SessionExecution {
                 .or(contextual_owner)
         }
         .flatten();
-        let turn = ActiveTurn::new(
+        let turn = Arc::new(ActiveTurn::new(
             &self.inbox,
             cursor,
             caller_call_id,
@@ -285,7 +294,7 @@ impl SessionExecution {
             payload
                 .as_ref()
                 .is_some_and(|payload| payload.control.is_some()),
-        );
+        ));
         let outcome = self.run_turn_steps(&turn, cursor, queue, payload).await?;
         // A clear accepted during a runtime wait may have cancelled the waiter before the
         // queue was drained. Admit it before outer cancellation settlement retires routes.
@@ -293,15 +302,42 @@ impl SessionExecution {
         Ok(outcome)
     }
 
+    pub(crate) async fn resume_turn(
+        &self,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+        saved: TurnCheckpoint,
+        payload: Option<TurnStepPayload>,
+    ) -> SessionResult<TurnOutcome> {
+        let turn = Arc::new(ActiveTurn::from_checkpoint(
+            &self.inbox,
+            cursor,
+            queue,
+            saved,
+        )?);
+        let outcome = self.run_turn_steps(&turn, cursor, queue, payload).await?;
+        self.admit_boundary(&turn, cursor, queue).await?;
+        Ok(outcome)
+    }
+
     async fn run_turn_steps(
         &self,
-        turn: &ActiveTurn,
+        turn: &Arc<ActiveTurn>,
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
         payload: Option<TurnStepPayload>,
     ) -> SessionResult<TurnOutcome> {
         let mut next_step_input = payload;
         loop {
+            super::continuation::checkpoint_turn(
+                &self.ctx,
+                cursor,
+                queue,
+                &self.inbox,
+                turn.clone(),
+                next_step_input.clone(),
+            )
+            .await?;
             let before_step_context = cursor.serialized_context().clone();
             let step_input = cursor.create_step_input(
                 next_step_input.clone(),
@@ -616,75 +652,77 @@ impl SessionExecution {
 
     /// Human input waits inside its actual owner. The existing queue retains foreign/early text
     /// and the existing routing path publishes hooks before any descendant answer transport.
-    async fn wait_for_held_input(
-        &self,
-        turn: &ActiveTurn,
-        cursor: &mut SessionStateCursor,
-        queue: &mut SessionInputQueue,
-    ) -> SessionResult<Option<TurnStepPayload>> {
-        loop {
-            if turn.abort.is_cancelled() {
-                return Ok(None);
-            }
-            self.admit_boundary(turn, cursor, queue).await?;
-            self.route_admitted_to_children(turn, cursor, queue).await?;
-            if turn.abort.is_cancelled() {
-                return Ok(None);
-            }
-            queue.bind_current_hold(&adam_harness::types::HarnessSession {
-                session_id: cursor.session_state().session_id.clone(),
-                state: cursor.session_state().session().state.clone(),
-                ..Default::default()
-            });
-            if let Some(payloads) = queue.take_bound_authorizations() {
-                return Ok(Some(TurnStepPayload::delivery(
-                    adam_protocol::DeliverHookPayload {
-                        payloads,
-                        ..Default::default()
-                    },
-                )));
-            }
-            if let Some(input) = self.take_steering(turn, cursor, queue).await? {
-                return Ok(Some(input));
-            }
-            // Unlike a coordination wait, a new local answer itself wakes this loop. Do not
-            // wait for a workflow result after admitting a delivery that can answer the hold.
-            let event = turn.runtime_events.lock().pop();
-            let Some(event) = event else {
-                let Some(payload) = self.inbox.next_received().await? else {
-                    return Err(SessionError::message(
-                        "Session inbox closed before the held question settled.",
-                    ));
-                };
-                self.admit(turn, cursor, queue, &payload).await?;
-                continue;
-            };
-            match event {
-                RuntimeEvent::Cancelled => return Ok(None),
-                RuntimeEvent::InputRouted => {}
-                RuntimeEvent::RuntimeActionResult(incoming) => {
-                    let accepted = self.accept_runtime_results(cursor.session_state(), incoming);
-                    if accepted.is_empty() {
-                        continue;
-                    }
-                    let accepted_at = self.ctx.now().timestamp_millis();
-                    return Ok(Some(TurnStepPayload {
-                        runtime_results: Some(RuntimeActionResultStepInput {
-                            accepted_at_ms_by_call_id: Some(
-                                accepted
-                                    .iter()
-                                    .map(|result| (result.call_id().to_owned(), accepted_at))
-                                    .collect(),
-                            ),
-                            results: accepted,
-                        }),
-                        ..Default::default()
-                    }));
+    fn wait_for_held_input<'a>(
+        &'a self,
+        turn: &'a ActiveTurn,
+        cursor: &'a mut SessionStateCursor,
+        queue: &'a mut SessionInputQueue,
+    ) -> futures::future::BoxFuture<'a, SessionResult<Option<TurnStepPayload>>> {
+        // Admission/routing are large futures. Keep them outside the enclosing turn's
+        // stack frame, including unoptimized development builds with ordinary thread stacks.
+        Box::pin(async move {
+            loop {
+                if turn.abort.is_cancelled() {
+                    return Ok(None);
                 }
-                RuntimeEvent::Workflow(message) => {
-                    match self
-                        .handle_active_workflow_message(cursor, &message, turn)
-                        .await?
+                Box::pin(self.admit_boundary(turn, cursor, queue)).await?;
+                Box::pin(self.route_admitted_to_children(turn, cursor, queue)).await?;
+                if turn.abort.is_cancelled() {
+                    return Ok(None);
+                }
+                queue.bind_current_hold(&adam_harness::types::HarnessSession {
+                    session_id: cursor.session_state().session_id.clone(),
+                    state: cursor.session_state().session().state.clone(),
+                    ..Default::default()
+                });
+                if let Some(payloads) = queue.take_bound_authorizations() {
+                    return Ok(Some(TurnStepPayload::delivery(
+                        adam_protocol::DeliverHookPayload {
+                            payloads,
+                            ..Default::default()
+                        },
+                    )));
+                }
+                if let Some(input) = Box::pin(self.take_steering(turn, cursor, queue)).await? {
+                    return Ok(Some(input));
+                }
+                // Unlike a coordination wait, a new local answer itself wakes this loop. Do not
+                // wait for a workflow result after admitting a delivery that can answer the hold.
+                let event = turn.runtime_events.lock().pop();
+                let Some(event) = event else {
+                    let Some(payload) = self.inbox.next_received().await? else {
+                        return Err(SessionError::message(
+                            "Session inbox closed before the held question settled.",
+                        ));
+                    };
+                    Box::pin(self.admit(turn, cursor, queue, &payload)).await?;
+                    continue;
+                };
+                match event {
+                    RuntimeEvent::Cancelled => return Ok(None),
+                    RuntimeEvent::InputRouted => {}
+                    RuntimeEvent::RuntimeActionResult(incoming) => {
+                        let accepted =
+                            self.accept_runtime_results(cursor.session_state(), incoming);
+                        if accepted.is_empty() {
+                            continue;
+                        }
+                        let accepted_at = self.ctx.now().timestamp_millis();
+                        return Ok(Some(TurnStepPayload {
+                            runtime_results: Some(RuntimeActionResultStepInput {
+                                accepted_at_ms_by_call_id: Some(
+                                    accepted
+                                        .iter()
+                                        .map(|result| (result.call_id().to_owned(), accepted_at))
+                                        .collect(),
+                                ),
+                                results: accepted,
+                            }),
+                            ..Default::default()
+                        }));
+                    }
+                    RuntimeEvent::Workflow(message) => {
+                        match Box::pin(self.handle_active_workflow_message(cursor, &message, turn)).await?
                     {
                         crate::session_workflow_tool_run::WorkflowMessageOutcome::None => {}
                         crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
@@ -709,9 +747,10 @@ impl SessionExecution {
                             }));
                         }
                     }
+                    }
                 }
             }
-        }
+        })
     }
 
     /// Runs one durable turn step.
@@ -732,19 +771,25 @@ impl SessionExecution {
     > {
         Box::pin(async move {
             let journal = TurnStepJournalInput::from(&input);
-            let payload = serde_json::to_value(&journal)?;
+            let payload = super::turn_step_codec::encode_input(&self.ctx, &input)?;
             let deps = self.deps.clone();
             let abort = input.abort.clone();
             let steering = input.steering.clone();
             let workflow_ctx = self.ctx.clone();
             let session_id = self.session_id.clone();
             let source_input = payload.clone();
+            let expected_input = payload.clone();
+            let result_cache: CompletedTurnValue = Arc::new(Mutex::new(None));
+            let step_result_cache = result_cache.clone();
             let pending_step = self.ctx.step("turnStep", payload, move |step, payload| {
                 let deps = deps.clone();
                 let abort = abort.clone();
                 let steering = steering.clone();
                 let workflow_ctx = workflow_ctx.clone();
                 let session_id = session_id.clone();
+                let mut journal = journal.clone();
+                let expected_input = expected_input.clone();
+                let result_cache = step_result_cache.clone();
                 async move {
                     let deps = TurnStepDependencies {
                         tool_channel_engine: Some(step.engine().clone()),
@@ -758,8 +803,9 @@ impl SessionExecution {
                         ),
                         ..deps
                     };
-                    let mut journal: TurnStepJournalInput = serde_json::from_value(payload.clone())
-                        .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    if payload != expected_input {
+                        return Err(adam_workflow::StepError::fatal("The saved turn input changed before execution."));
+                    }
                     let checkpoint =
                         super::turn_step_checkpoint::TurnStepCheckpoint::open(&step, &payload)
                             .await
@@ -771,22 +817,34 @@ impl SessionExecution {
                     {
                         return Ok(value);
                     }
-                    let handoff = crate::usage_handoff::UsageHandoff::open(
+                    let handoff_result = crate::usage_handoff::UsageHandoff::open(
                         &workflow_ctx,
                         &step,
                         &payload,
                         &journal.session_state.session_id,
                     )
-                    .await
-                    .map_err(|error| {
+                    .await;
+                    if handoff_result.as_ref().is_err_and(|error| error.is_effect_outcome_unknown()) {
+                        checkpoint.interrupt_prior_evaluations().await
+                            .map_err(|error| retained_result_failure(&error))?;
+                    }
+                    let handoff = handoff_result.map_err(|error| {
                         if error.is_execution_ownership_lost() {
                             adam_workflow::StepError::OwnershipLost
+                        } else if matches!(error, SessionError::EffectOutcomeUnknown) {
+                            adam_workflow::StepError::FatalStructured(
+                                adam_workflow::StructuredError::new(error.to_string())
+                                    .with_code("SESSION_EFFECT_OUTCOME_UNKNOWN")
+                                    .with_name("SESSION_EFFECT_OUTCOME_UNKNOWN")
+                            )
                         } else {
                             adam_workflow::StepError::fatal(
                                 "The prior Session usage handoff could not be verified.",
                             )
                         }
                     })?;
+                    checkpoint.begin_evaluation().await
+                        .map_err(|error| retained_result_failure(&error))?;
                     let publication = super::delivery_publication::DeliveryCapture::prepare(
                         &step,
                         &payload,
@@ -874,6 +932,8 @@ impl SessionExecution {
                         publication.as_ref(),
                         prior_title,
                         result,
+                        super::turn_step_codec::has_native_input(&payload),
+                        result_cache,
                     )
                     .await
                 }
@@ -881,11 +941,29 @@ impl SessionExecution {
             let source_step_id = pending_step.step_id().to_owned();
             let value = self.inbox.with_pump(pending_step).await?;
             let source = adam_workflow::store::SessionCompletedSource {
+                proof: None,
                 step_id: source_step_id,
                 input: source_input,
                 output: value.clone(),
             };
-            Ok((serde_json::from_value(value)?, source))
+            let warm = result_cache
+                .lock()
+                .take()
+                .filter(|(wire, _)| wire == &value);
+            let result = if let Some((_, result)) = warm {
+                result
+            } else if self.ctx.supports_session_continuations() {
+                self.ctx
+                    .read_session_state(move |store, run_id| async move {
+                        super::turn_step_codec::decode_result(store.as_ref(), &run_id, value)
+                            .await
+                            .map_err(|error| adam_workflow::WorldError::Storage(error.to_string()))
+                    })
+                    .await?
+            } else {
+                serde_json::from_value(value)?
+            };
+            Ok((result, source))
         })
     }
 
@@ -1397,7 +1475,7 @@ pub fn resolve_runtime_action_results_for_call_ids(
 /// the answer it is blocked on. The pump signals cancellation and eligible steering immediately:
 /// cancellation aborts the turn, while steering only interrupts generation before assistant
 /// output or local tool execution.
-struct ActiveTurn {
+pub(crate) struct ActiveTurn {
     abort: CancelToken,
     steering: Mutex<CancelToken>,
     admitted: Mutex<BTreeSet<u64>>,
@@ -1413,7 +1491,70 @@ struct ActiveTurn {
     _deliveries: Mutex<Option<InboxSubscription>>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TurnCheckpoint {
+    aborted: bool,
+    steering_cancelled: bool,
+    admitted: BTreeSet<u64>,
+    routed_to_children: BTreeSet<u64>,
+    runtime_events: Vec<RuntimeEvent>,
+    expected_turn_id: String,
+    maintenance: bool,
+    caller_call_id: Option<String>,
+    owner: Option<SessionAuthContext>,
+    has_proxy_input_requests: bool,
+}
+
 impl ActiveTurn {
+    pub(crate) fn checkpoint(&self) -> TurnCheckpoint {
+        TurnCheckpoint {
+            aborted: self.abort.is_cancelled(),
+            steering_cancelled: self.steering.lock().is_cancelled(),
+            admitted: self.admitted.lock().clone(),
+            routed_to_children: self.routed_to_children.lock().clone(),
+            runtime_events: self.runtime_events.lock().clone(),
+            expected_turn_id: self.expected_turn_id.clone(),
+            maintenance: self.maintenance,
+            caller_call_id: self.caller_call_id.clone(),
+            owner: self.owner.clone(),
+            has_proxy_input_requests: self.has_proxy_input_requests,
+        }
+    }
+
+    fn from_checkpoint(
+        inbox: &SessionInbox,
+        cursor: &SessionStateCursor,
+        queue: &SessionInputQueue,
+        saved: TurnCheckpoint,
+    ) -> SessionResult<Self> {
+        if saved.expected_turn_id != active_turn_id(&cursor.session_state().emission_state)
+            || saved.has_proxy_input_requests != cursor.session_state().has_proxy_input_requests
+        {
+            return Err(SessionError::message(
+                "The saved active turn does not match this conversation.",
+            ));
+        }
+        let turn = Self::new(
+            inbox,
+            cursor,
+            saved.caller_call_id,
+            saved.owner,
+            queue.admitted_keys(),
+            saved.maintenance,
+        );
+        if saved.aborted {
+            turn.abort.cancel();
+        }
+        if saved.steering_cancelled {
+            turn.steering.lock().cancel();
+        }
+        *turn.admitted.lock() = saved.admitted;
+        *turn.routed_to_children.lock() = saved.routed_to_children;
+        *turn.runtime_events.lock() = saved.runtime_events;
+        Ok(turn)
+    }
+
     fn new(
         inbox: &SessionInbox,
         cursor: &SessionStateCursor,

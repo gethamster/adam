@@ -68,7 +68,7 @@ async fn retains_completed_compaction_when_the_next_model_call_fails() {
         },
     );
     let mut session = test_session();
-    session.history = vec![user(SKILLS_ANNOUNCEMENT)];
+    session.history = vec![user(SKILLS_ANNOUNCEMENT)].into();
     let session = over_threshold(session);
     let model = summarizing_model(1, 7);
     let harness = ok_harness(RunMode::Conversation, &model);
@@ -236,7 +236,7 @@ async fn reannounces_unchanged_context_after_automatic_compaction_replaces_histo
 async fn keeps_ephemeral_client_context_out_of_compaction_and_its_token_baseline() {
     let model = summarizing_model(0, 321);
     let mut session = test_session();
-    session.history = vec![user("earlier")];
+    session.history = vec![user("earlier")].into();
     let session = over_threshold(session);
 
     let result = ok_harness(RunMode::Conversation, &model)

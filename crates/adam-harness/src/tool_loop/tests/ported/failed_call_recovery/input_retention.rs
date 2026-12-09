@@ -131,7 +131,7 @@ async fn input_retention_refusal_rewrites_only_owned_turn_input_and_preserves_pr
         let mut session = test_session();
         session.history = messages(
             json!([{"role":"user","kind":"user","content":"Prior input must remain","metadata":{"eve.turn":"turn_0","eve.harness.admittedInput":"00000000-0000-0000-0000-000000000000"}}]),
-        );
+        ).into();
         let prior = session.history[0].clone();
         let configuration = || {
             scripted_config(
@@ -272,7 +272,8 @@ async fn input_retention_refusal_after_real_compaction_keeps_private_provenance_
     session.history = vec![
         ModelMessage::user_text("Keep the previous turn"),
         ModelMessage::assistant_text("Previous answer"),
-    ];
+    ]
+    .into();
     session.compaction.recent_window_size = 1;
     session.compaction.threshold = 100_000;
     session.compaction.last_known_input_tokens = Some(150_000);

@@ -1540,7 +1540,7 @@ async fn resume_authorization_turn(
                             memory_projector(&input.messages, input.state.as_ref())
                         },
                     )),
-                    history: session.history.clone(),
+                    history: session.history.to_vec(),
                     input: turn_input.clone(),
                     state: session.state.clone(),
                 },

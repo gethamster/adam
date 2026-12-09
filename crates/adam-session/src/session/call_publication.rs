@@ -33,8 +33,9 @@ impl From<CompletedCallReplay> for crate::error::SessionError {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct CallRow {
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CallRow {
     pub(super) request: RuntimeActionRequest,
     pub(super) turn: String,
     pub(super) native_turn: String,
@@ -104,7 +105,7 @@ fn interaction(
     before: usize,
 ) -> SessionResult<String> {
     let mut pending = BTreeMap::new();
-    for record in state.records.iter().take(before) {
+    for record in state.records_before(before) {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -136,7 +137,7 @@ pub(super) fn approval_was_settled(
     id: &str,
     before: usize,
 ) -> SessionResult<bool> {
-    for record in state.records.iter().take(before) {
+    for record in state.records_before(before) {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -156,7 +157,7 @@ fn prior_approval_decision(
     before: usize,
 ) -> SessionResult<Option<Box<SessionDeliveryDecision>>> {
     let mut found = None;
-    for record in state.records.iter().take(before) {
+    for record in state.records_before(before) {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -192,6 +193,50 @@ fn prior_approval_decision(
     }
     Ok(found)
 }
+async fn indexed_approval_decision(
+    state: &DeliveryState,
+    store: &adam_workflow::SharedStore,
+    id: &str,
+) -> SessionResult<Option<Box<SessionDeliveryDecision>>> {
+    if let Some(decision) = prior_approval_decision(state, id, state.next_receipt())? {
+        return Ok(Some(decision));
+    }
+    let run = &state.terminal.session_run_id;
+    let Some((entry, value)) = crate::session::delivery_state::current_working_set::entry(
+        store,
+        run,
+        "approval-decision-source",
+        id,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if entry.active || entry.partition != id {
+        return Err(invalid());
+    }
+    let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
+    let selected = DeliveryState::load_selected(store, run, &[key.step_id.clone()], false)
+        .await?
+        .ok_or_else(invalid)?;
+    let receipt = selected
+        .records
+        .iter()
+        .find_map(|record| match record {
+            SessionJournalRecord::Publication(record) if record.key == key => Some(&record.receipt),
+            _ => None,
+        })
+        .ok_or_else(invalid)?;
+    if !selected.steps.iter().any(|step| {
+        step.step_id == key.step_id
+            && step.status == adam_workflow::StepStatus::Completed
+            && step.attempt == receipt.committed_attempt
+    }) {
+        return Err(invalid());
+    }
+    prior_approval_decision(&selected, id, state.next_receipt())
+}
+
 pub(super) fn approved(row: &CallRow, id: &str) -> SessionResult<JsonValue> {
     fact(
         "interaction.settled",
@@ -270,216 +315,406 @@ fn closures(
     selected.sort_by_key(|(_, r)| std::cmp::Reverse(r.order));
     selected.into_iter().map(|(id, _)| id.clone()).collect()
 }
-pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
-    let mut rows = BTreeMap::<String, CallRow>::new();
+pub(super) fn rows(
+    state: &DeliveryState,
+) -> SessionResult<std::sync::Arc<BTreeMap<String, CallRow>>> {
+    match &state.call_rows {
+        Some(rows) => Ok(rows.clone()),
+        None => fold_rows(state).map(std::sync::Arc::new),
+    }
+}
+fn fold_rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
+    let mut rows = BTreeMap::new();
     let mut closed = BTreeSet::new();
-    for (order, entry) in state.records.iter().enumerate() {
-        let SessionJournalRecord::Publication(record) = entry else {
-            continue;
-        };
-        let binding = state.source_binding(record)?;
-        let facts = current_facts(record)?;
-        let calls: Vec<_> = facts
-            .iter()
-            .filter(|f| f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
-            .cloned()
-            .collect();
-        if let SourceDetail::NativeCall {
-            transition,
-            decision,
-        } = &binding.detail
-        {
-            let owner = publication_owner(state, &binding, record)?;
-            let mut expected = Vec::new();
-            if let NativeCallTransition::BackgroundCleared {
-                request,
-                clearance: kind,
-            }
-            | NativeCallTransition::WorkflowCleared {
-                request,
-                clearance: kind,
-                ..
-            } = transition.as_ref()
-            {
-                if let NativeCallTransition::WorkflowCleared { workflow, .. } = transition.as_ref()
-                    && rows
-                        .get(request.call_id())
-                        .and_then(|r| r.blocking.as_ref())
-                        != Some(workflow)
-                {
-                    return Err(invalid());
-                }
-                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
-                if row.request != *request
-                    || match transition.as_ref() {
-                        NativeCallTransition::BackgroundCleared { .. } => {
-                            row.background.is_none() || row.blocking.is_some()
-                        }
-                        NativeCallTransition::WorkflowCleared { .. } => {
-                            row.blocking.is_none() || row.background.is_some()
-                        }
-                        _ => true,
-                    }
-                    || row.started
-                    || row.outcome.is_some()
-                    || row.cleared.is_some()
-                    || closed.contains(&row.turn)
-                    || !facts.is_empty()
-                    || !record.appends.is_empty()
-                {
-                    return Err(invalid());
-                }
-                clearance(state, row, *kind, decision.as_deref(), order)?;
-                row.cleared = Some((*kind, decision.clone()));
-                row.clearance_owner = Some(owner.clone());
-                continue;
-            }
-            if !atomic_model_line(record) {
-                return Err(invalid());
-            }
-            let call_fact = match transition.as_ref() {
-                NativeCallTransition::BackgroundCleared { .. }
-                | NativeCallTransition::WorkflowCleared { .. } => return Err(invalid()),
-                NativeCallTransition::Requested {
-                    model,
-                    request,
-                    background,
-                    blocking,
-                } => {
-                    name(request)?;
-                    if background.is_some() && blocking.is_some() {
-                        return Err(invalid());
-                    }
-                    let turn = owning_turn(state, model, &owner, order)?;
-                    if rows.contains_key(request.call_id())
-                        || closed.contains(&turn)
-                        || decision.is_some()
-                    {
-                        return Err(invalid());
-                    }
-                    let row = CallRow {
-                        request: request.clone(),
-                        turn,
-                        native_turn: model.turn_id.clone(),
-                        run: model.attempt_id.clone(),
-                        started: false,
-                        background: background.clone(),
-                        blocking: blocking.clone(),
-                        workflow_input: None,
-                        clearance_owner: None,
-                        task_id: None,
-                        task_run_id: None,
-                        cleared: None,
-                        outcome: None,
-                        order,
-                    };
-                    let fact = requested(&row)?;
-                    rows.insert(request.call_id().into(), row);
-                    fact
-                }
-                NativeCallTransition::Started {
-                    request,
-                    clearance: kind,
-                } => {
-                    let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
-                    if row.request != *request
-                        || row.started
-                        || row.background.is_some()
-                        || row.blocking.is_some()
-                        || row.task_id.is_some()
-                        || row.outcome.is_some()
-                        || closed.contains(&row.turn)
-                    {
-                        return Err(invalid());
-                    }
-                    let proof = clearance(state, row, *kind, decision.as_deref(), order)?;
-                    let mut data = json!({"callId":request.call_id()});
-                    if let Some(proof) = proof {
-                        if let Some(id) = proof["interactionId"].as_str()
-                            && !approval_was_settled(state, id, order)?
-                        {
-                            expected.push(approved(row, id)?);
-                        }
-                        data["clearedBy"] = proof;
-                    }
-                    row.started = true;
-                    fact("call.started", row, data)?
-                }
-                NativeCallTransition::Declined {
-                    request,
-                    settlement,
-                } => {
-                    let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
-                    let id = interaction(state, request.call_id(), &row.turn, order)?;
-                    if row.request != *request || row.outcome.is_some() || closed.contains(&row.turn)
-                        || settlement.request_id != id || settlement.outcome != adam_harness::approval_candidates::ApprovalSettlementOutcome::Cancelled || decision.is_some() { return Err(invalid()); }
-                    expected.push(fact(
-                        "interaction.settled",
-                        row,
-                        json!({"interactionId":id,"outcome":"cancelled"}),
-                    )?);
-                    row.outcome = Some(NativeCallOutcome::Rejected);
-                    settled(row, NativeCallOutcome::Rejected)?
-                }
-                NativeCallTransition::Settled { request, outcome } => {
-                    let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
-                    if row.request != *request
-                        || row.outcome.is_some()
-                        || closed.contains(&row.turn)
-                        || decision.is_some()
-                        || (!row.started && *outcome != NativeCallOutcome::Rejected)
-                    {
-                        return Err(invalid());
-                    }
-                    row.outcome = Some(*outcome);
-                    settled(row, *outcome)?
-                }
-            };
-            expected.push(call_fact);
-            if facts != expected {
-                return Err(invalid());
-            }
-        } else if matches!(
-            &binding.detail,
-            SourceDetail::WorkflowStarted { .. } | SourceDetail::WorkflowEnded { .. }
-        ) {
-            super::workflow_call_publication::fold(state, &binding, record, &facts, &mut rows)?;
-        } else if matches!(
-            binding.detail,
-            SourceDetail::TaskStarted { .. } | SourceDetail::TaskEnded { .. }
-        ) {
-            super::task_publication::fold(state, &binding, record, &facts, &mut rows)?;
-        } else if matches!(binding.detail, SourceDetail::NativeWorkflowChild) {
-            super::workflow_child_publication::validate(state, &binding, record, &facts)?;
-        } else {
-            let mut expected = Vec::new();
-            for ending in &facts {
-                for id in closures(&rows, ending, &BTreeSet::new()) {
-                    let row = rows.get_mut(&id).ok_or_else(invalid)?;
-                    let disposition = closure_outcome(ending);
-                    expected.push(settled(row, disposition)?);
-                    row.outcome = Some(disposition);
-                }
-                expected.extend(super::workflow_child_publication::retired_calls(
-                    state, ending, order,
-                )?);
-            }
-            if calls != expected {
-                return Err(invalid());
-            }
-        }
-        for f in facts {
-            if f["type"] == "turn.settled"
-                && let Some(turn) = f["data"]["turnId"].as_str()
-            {
-                closed.insert(turn.to_owned());
-            }
-        }
+    for record in state.records.iter() {
+        let order = crate::session::delivery_state::journal_position(record);
+        apply_record(state, &mut rows, &mut closed, order, record)?;
     }
     Ok(rows)
 }
-pub(super) fn validate(state: &DeliveryState) -> SessionResult<()> {
-    rows(state).map(|_| ())
+fn apply_record(
+    state: &DeliveryState,
+    rows: &mut BTreeMap<String, CallRow>,
+    closed: &mut BTreeSet<String>,
+    order: usize,
+    record: &SessionJournalRecord,
+) -> SessionResult<()> {
+    let SessionJournalRecord::Publication(record) = record else {
+        return Ok(());
+    };
+    let binding = state.source_binding(record)?;
+    let facts = current_facts(record)?;
+    let calls: Vec<_> = facts
+        .iter()
+        .filter(|f| f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
+        .cloned()
+        .collect();
+    if let SourceDetail::NativeCall {
+        transition,
+        decision,
+    } = &binding.detail
+    {
+        let owner = publication_owner(state, &binding, record)?;
+        let mut expected = Vec::new();
+        if let NativeCallTransition::BackgroundCleared {
+            request,
+            clearance: kind,
+        }
+        | NativeCallTransition::WorkflowCleared {
+            request,
+            clearance: kind,
+            ..
+        } = transition.as_ref()
+        {
+            if let NativeCallTransition::WorkflowCleared { workflow, .. } = transition.as_ref()
+                && rows
+                    .get(request.call_id())
+                    .and_then(|r| r.blocking.as_ref())
+                    != Some(workflow)
+            {
+                return Err(invalid());
+            }
+            let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+            if row.request != *request
+                || match transition.as_ref() {
+                    NativeCallTransition::BackgroundCleared { .. } => {
+                        row.background.is_none() || row.blocking.is_some()
+                    }
+                    NativeCallTransition::WorkflowCleared { .. } => {
+                        row.blocking.is_none() || row.background.is_some()
+                    }
+                    _ => true,
+                }
+                || row.started
+                || row.outcome.is_some()
+                || row.cleared.is_some()
+                || closed.contains(&row.turn)
+                || !facts.is_empty()
+                || !record.appends.is_empty()
+            {
+                return Err(invalid());
+            }
+            clearance(state, row, *kind, decision.as_deref(), order)?;
+            row.cleared = Some((*kind, decision.clone()));
+            row.clearance_owner = Some(owner.clone());
+            return Ok(());
+        }
+        if !atomic_model_line(record) {
+            return Err(invalid());
+        }
+        let call_fact = match transition.as_ref() {
+            NativeCallTransition::BackgroundCleared { .. }
+            | NativeCallTransition::WorkflowCleared { .. } => return Err(invalid()),
+            NativeCallTransition::Requested {
+                model,
+                request,
+                background,
+                blocking,
+            } => {
+                name(request)?;
+                if background.is_some() && blocking.is_some() {
+                    return Err(invalid());
+                }
+                let turn = owning_turn(state, model, &owner, order)?;
+                if rows.contains_key(request.call_id())
+                    || closed.contains(&turn)
+                    || decision.is_some()
+                {
+                    return Err(invalid());
+                }
+                let row = CallRow {
+                    request: request.clone(),
+                    turn,
+                    native_turn: model.turn_id.clone(),
+                    run: model.attempt_id.clone(),
+                    started: false,
+                    background: background.clone(),
+                    blocking: blocking.clone(),
+                    workflow_input: None,
+                    clearance_owner: None,
+                    task_id: None,
+                    task_run_id: None,
+                    cleared: None,
+                    outcome: None,
+                    order,
+                };
+                let fact = requested(&row)?;
+                rows.insert(request.call_id().into(), row);
+                fact
+            }
+            NativeCallTransition::Started {
+                request,
+                clearance: kind,
+            } => {
+                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+                if row.request != *request
+                    || row.started
+                    || row.background.is_some()
+                    || row.blocking.is_some()
+                    || row.task_id.is_some()
+                    || row.outcome.is_some()
+                    || closed.contains(&row.turn)
+                {
+                    return Err(invalid());
+                }
+                let proof = clearance(state, row, *kind, decision.as_deref(), order)?;
+                let mut data = json!({"callId":request.call_id()});
+                if let Some(proof) = proof {
+                    if let Some(id) = proof["interactionId"].as_str()
+                        && !approval_was_settled(state, id, order)?
+                    {
+                        expected.push(approved(row, id)?);
+                    }
+                    data["clearedBy"] = proof;
+                }
+                row.started = true;
+                fact("call.started", row, data)?
+            }
+            NativeCallTransition::Declined {
+                request,
+                settlement,
+            } => {
+                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+                let id = interaction(state, request.call_id(), &row.turn, order)?;
+                if row.request != *request
+                    || row.outcome.is_some()
+                    || closed.contains(&row.turn)
+                    || settlement.request_id != id
+                    || settlement.outcome
+                        != adam_harness::approval_candidates::ApprovalSettlementOutcome::Cancelled
+                    || decision.is_some()
+                {
+                    return Err(invalid());
+                }
+                expected.push(fact(
+                    "interaction.settled",
+                    row,
+                    json!({"interactionId":id,"outcome":"cancelled"}),
+                )?);
+                row.outcome = Some(NativeCallOutcome::Rejected);
+                settled(row, NativeCallOutcome::Rejected)?
+            }
+            NativeCallTransition::Settled { request, outcome } => {
+                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+                if row.request != *request
+                    || row.outcome.is_some()
+                    || closed.contains(&row.turn)
+                    || decision.is_some()
+                    || (!row.started && *outcome != NativeCallOutcome::Rejected)
+                {
+                    return Err(invalid());
+                }
+                row.outcome = Some(*outcome);
+                settled(row, *outcome)?
+            }
+        };
+        expected.push(call_fact);
+        if facts != expected {
+            return Err(invalid());
+        }
+    } else if matches!(
+        &binding.detail,
+        SourceDetail::WorkflowStarted { .. } | SourceDetail::WorkflowEnded { .. }
+    ) {
+        super::workflow_call_publication::fold(state, &binding, record, &facts, rows)?;
+    } else if matches!(
+        binding.detail,
+        SourceDetail::TaskStarted { .. } | SourceDetail::TaskEnded { .. }
+    ) {
+        super::task_publication::fold(state, &binding, record, &facts, rows)?;
+    } else if matches!(binding.detail, SourceDetail::NativeWorkflowChild) {
+        super::workflow_child_publication::validate(state, &binding, record, &facts)?;
+    } else {
+        let mut expected = Vec::new();
+        for ending in &facts {
+            for id in closures(&rows, ending, &BTreeSet::new()) {
+                let row = rows.get_mut(&id).ok_or_else(invalid)?;
+                let disposition = closure_outcome(ending);
+                expected.push(settled(row, disposition)?);
+                row.outcome = Some(disposition);
+            }
+            expected.extend(super::workflow_child_publication::retired_calls(
+                state, ending, order,
+            )?);
+        }
+        if calls != expected {
+            return Err(invalid());
+        }
+    }
+    for f in facts {
+        if f["type"] == "turn.settled"
+            && let Some(turn) = f["data"]["turnId"].as_str()
+        {
+            closed.insert(turn.to_owned());
+        }
+    }
+    Ok(())
+}
+pub(super) fn validate(state: &mut DeliveryState) -> SessionResult<()> {
+    state.call_rows = Some(std::sync::Arc::new(fold_rows(state)?));
+    Ok(())
+}
+
+/// Only a view explicitly initialized by the owning publisher may replace legacy verification.
+/// A model-only projection from an earlier writer is not evidence that no calls exist.
+pub(crate) async fn load_current(
+    state: &mut DeliveryState,
+    store: &adam_workflow::SharedStore,
+) -> SessionResult<bool> {
+    let run = &state.terminal.session_run_id;
+    let tail = state.terminal.private_tail;
+    if store.session_projection_tail(run).await? != Some(tail) {
+        return Ok(false);
+    }
+    let Some(marker) = store
+        .session_projection_entry(run, "view", "calls-v2")
+        .await?
+    else {
+        return Ok(false);
+    };
+    if marker.group != "view"
+        || marker.key != "calls-v2"
+        || marker.active
+        || !marker.partition.is_empty()
+        || store.get_journal_value(run, &marker.value).await? != json!(2)
+    {
+        return Err(invalid());
+    }
+    let mut rows = BTreeMap::new();
+    let partitions = state
+        .model_rows
+        .as_ref()
+        .ok_or_else(invalid)?
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    for (entry, value) in crate::session::delivery_state::current_working_set::entries(
+        store,
+        run,
+        "call",
+        &partitions,
+    )
+    .await?
+    {
+        let row: CallRow = serde_json::from_value(value)?;
+        if row.request.call_id() != entry.key
+            || row.run != entry.partition
+            || entry.active != row.outcome.is_none()
+        {
+            return Err(invalid());
+        }
+        rows.insert(entry.key, row);
+    }
+    if store.session_projection_tail(run).await? != Some(tail) {
+        return Ok(false);
+    }
+    state.call_rows = Some(std::sync::Arc::new(rows));
+    state.current_calls = true;
+    Ok(true)
+}
+
+/// Advance only calls mentioned by this publication and unfinished calls it may close.
+/// The receipt, public bytes and these entries commit in the same store transaction.
+pub(super) async fn current_updates(
+    state: &DeliveryState,
+    step: &adam_workflow::StepCtx,
+    record: &adam_workflow::store::PublicationRecord,
+) -> SessionResult<Vec<adam_workflow::store::SessionProjectionEntry>> {
+    use adam_workflow::store::SessionProjectionEntry;
+    let mut prior = (*rows(state)?).clone();
+    let binding = state.source_binding(record)?;
+    let facts = current_facts(record)?;
+    let mut selected = BTreeSet::new();
+    if let SourceDetail::NativeCall { transition, .. } = &binding.detail {
+        let request = match transition.as_ref() {
+            NativeCallTransition::Requested { request, .. }
+            | NativeCallTransition::Started { request, .. }
+            | NativeCallTransition::Settled { request, .. }
+            | NativeCallTransition::Declined { request, .. }
+            | NativeCallTransition::BackgroundCleared { request, .. }
+            | NativeCallTransition::WorkflowCleared { request, .. } => request,
+        };
+        selected.insert(request.call_id().to_owned());
+    }
+    for fact in &facts {
+        if let Some(id) = fact["data"]["callId"].as_str() {
+            selected.insert(id.to_owned());
+        }
+    }
+    let import = !state.current_calls;
+    if !import {
+        for id in &selected {
+            if !prior.contains_key(id)
+                && let Some((entry, value)) =
+                    crate::session::delivery_state::current_working_set::entry(
+                        step.engine().store(),
+                        &step.run_id,
+                        "call",
+                        id,
+                    )
+                    .await?
+            {
+                let row: CallRow = serde_json::from_value(value)?;
+                if row.request.call_id() != *id
+                    || row.run != entry.partition
+                    || entry.active != row.outcome.is_none()
+                {
+                    return Err(invalid());
+                }
+                prior.insert(id.clone(), row);
+            }
+        }
+    }
+    let mut current: BTreeMap<_, _> = prior
+        .iter()
+        .filter(|(id, row)| import || row.outcome.is_none() || selected.contains(*id))
+        .map(|(id, row)| (id.clone(), row.clone()))
+        .collect();
+    let mut closed = state
+        .model_turns
+        .as_ref()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|(_, closed)| **closed)
+        .map(|(id, _)| id.clone())
+        .collect();
+    apply_record(
+        state,
+        &mut current,
+        &mut closed,
+        usize::try_from(record.receipt.receipt_index).map_err(|_| invalid())?,
+        &SessionJournalRecord::Publication(record.clone()),
+    )?;
+    let owner = step.owner.as_ref().ok_or_else(invalid)?;
+    let store = step.engine().store();
+    let mut entries = Vec::new();
+    for (id, row) in current {
+        if import || prior.get(&id) != Some(&row) {
+            let value = store
+                .put_journal_value_owned(&step.run_id, serde_json::to_value(&row)?, owner)
+                .await?;
+            entries.push(SessionProjectionEntry {
+                group: "call".into(),
+                key: id,
+                partition: row.run.clone(),
+                active: row.outcome.is_none(),
+                value,
+            });
+        }
+    }
+    if import {
+        let value = store
+            .put_journal_value_owned(&step.run_id, json!(2), owner)
+            .await?;
+        entries.push(SessionProjectionEntry {
+            group: "view".into(),
+            key: "calls-v2".into(),
+            partition: String::new(),
+            active: false,
+            value,
+        });
+    }
+    Ok(entries)
 }
 pub(super) fn with_closures(
     state: &DeliveryState,
@@ -509,7 +744,7 @@ pub(super) fn with_closures(
         output.extend(super::workflow_child_publication::retired_calls(
             state,
             &ending,
-            state.records.len(),
+            state.next_receipt(),
         )?);
         output.push(ending);
     }
@@ -593,13 +828,20 @@ impl DeliveryCapture {
                 };
             }
             if *kind == NativeCallClearance::AcceptedResponse {
-                let id = interaction(&state, request.call_id(), &row.turn, state.records.len())?;
+                let id = interaction(&state, request.call_id(), &row.turn, state.next_receipt())?;
                 decision = self.0.decisions.lock().iter().rev().find(|d| d.request_id == id && matches!(d.outcome, SessionDeliveryDecisionOutcome::ApprovalSettled { outcome: adam_harness::approval_candidates::ApprovalSettlementOutcome::Allowed, .. })).cloned().map(Box::new);
                 if decision.is_none() {
-                    decision = prior_approval_decision(&state, &id, state.records.len())?;
+                    decision =
+                        indexed_approval_decision(&state, self.0.step.engine.store(), &id).await?;
                 }
             }
-            clearance(&state, row, *kind, decision.as_deref(), state.records.len())?;
+            clearance(
+                &state,
+                row,
+                *kind,
+                decision.as_deref(),
+                state.next_receipt(),
+            )?;
             publish_with_detail(
                 &self.0.step,
                 &self.0.input,
@@ -627,7 +869,7 @@ impl DeliveryCapture {
                 background,
                 blocking,
             } => {
-                let turn = owning_turn(&state, model, &owner, state.records.len())?;
+                let turn = owning_turn(&state, model, &owner, state.next_receipt())?;
                 if rows.contains_key(request.call_id()) {
                     return Err(invalid());
                 }
@@ -654,7 +896,7 @@ impl DeliveryCapture {
                     task_run_id: None,
                     cleared: None,
                     outcome: None,
-                    order: state.records.len(),
+                    order: state.next_receipt(),
                 })?
             }
             NativeCallTransition::Started {
@@ -683,18 +925,25 @@ impl DeliveryCapture {
                 }
                 if *kind == NativeCallClearance::AcceptedResponse {
                     let id =
-                        interaction(&state, request.call_id(), &row.turn, state.records.len())?;
+                        interaction(&state, request.call_id(), &row.turn, state.next_receipt())?;
                     decision = self.0.decisions.lock().iter().rev().find(|d| d.request_id == id && matches!(d.outcome, SessionDeliveryDecisionOutcome::ApprovalSettled { outcome: adam_harness::approval_candidates::ApprovalSettlementOutcome::Allowed, .. })).cloned().map(Box::new);
                     if decision.is_none() {
-                        decision = prior_approval_decision(&state, &id, state.records.len())?;
+                        decision =
+                            indexed_approval_decision(&state, self.0.step.engine.store(), &id)
+                                .await?;
                     }
                 }
-                let proof =
-                    clearance(&state, row, *kind, decision.as_deref(), state.records.len())?;
+                let proof = clearance(
+                    &state,
+                    row,
+                    *kind,
+                    decision.as_deref(),
+                    state.next_receipt(),
+                )?;
                 let mut data = json!({"callId":request.call_id()});
                 if let Some(proof) = proof {
                     if let Some(id) = proof["interactionId"].as_str()
-                        && !approval_was_settled(&state, id, state.records.len())?
+                        && !approval_was_settled(&state, id, state.next_receipt())?
                     {
                         let interaction = state
                             .terminal
@@ -736,7 +985,7 @@ impl DeliveryCapture {
                         Err(invalid())
                     };
                 }
-                let id = interaction(&state, request.call_id(), &row.turn, state.records.len())?;
+                let id = interaction(&state, request.call_id(), &row.turn, state.next_receipt())?;
                 if settlement.request_id != id {
                     return Err(invalid());
                 }

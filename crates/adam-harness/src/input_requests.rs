@@ -1,5 +1,6 @@
 //! Pending-input resolution at the start of a harness step (`harness/input-requests.ts`).
 
+use crate::session_history::SessionHistory;
 use adam_channel::resolve_text::resolve_text_to_response;
 use adam_protocol::{InputRequest, InputResponse, ModelMessage};
 
@@ -201,11 +202,12 @@ pub fn resolve_pending_input_with_text_policy(
     session: &HarnessSession,
     step_input: Option<&StepInput>,
 ) -> HarnessResult<ResolvePendingInputResult> {
+    let history = history.map(SessionHistory::from);
     resolve_pending_input_with_policies(
         input_text_policy,
         ApprovalWaitMessagePolicy::Withdraw,
         defer_messages_while_approvals_pending,
-        history,
+        history.as_ref(),
         resolve_approval_key,
         active_turn_id,
         internal_step,
@@ -219,7 +221,7 @@ pub(crate) fn resolve_pending_input_with_policies(
     input_text_policy: InputTextPolicy,
     approval_wait_message_policy: ApprovalWaitMessagePolicy,
     defer_messages_while_approvals_pending: bool,
-    history: Option<&[ModelMessage]>,
+    history: Option<&SessionHistory>,
     resolve_approval_key: Option<ResolveApprovalKeyFn<'_>>,
     active_turn_id: Option<&str>,
     internal_step: bool,
@@ -227,9 +229,7 @@ pub(crate) fn resolve_pending_input_with_policies(
     step_input: Option<&StepInput>,
 ) -> HarnessResult<ResolvePendingInputResult> {
     let allow_text_responses = input_text_policy.allows_responses(step_input);
-    let base_history: Vec<ModelMessage> = history
-        .map(|h| h.to_vec())
-        .unwrap_or_else(|| session.history.clone());
+    let base_history = history.cloned().unwrap_or_else(|| session.history.clone());
     // eve's `resolvePendingInput` reads the batches through the throwing accessor: a persisted
     // duplicate request id must surface, not resolve against an arbitrary batch.
     let batches = try_get_pending_input_batches(session.state.as_ref())?;
@@ -1037,7 +1037,7 @@ mod tests {
     fn create_harness_session() -> HarnessSession {
         HarnessSession {
             continuation_token: "test".into(),
-            history: vec![ModelMessage::user_text("previous")],
+            history: vec![ModelMessage::user_text("previous")].into(),
             session_id: "sess-test".into(),
             ..Default::default()
         }

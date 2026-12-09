@@ -44,7 +44,8 @@ fn base_session(history: Option<JsonValue>) -> HarnessSession {
     session.history = messages(
         history
             .unwrap_or_else(|| json!([{ "content": "Run pwd.", "kind": "user", "role": "user" }])),
-    );
+    )
+    .into();
     session
 }
 

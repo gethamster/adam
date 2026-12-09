@@ -149,7 +149,8 @@ mod tests {
                     provider_options: None,
                 }],
                 provider_options: None,
-            }],
+            }]
+            .into(),
             ..session()
         };
         let result = run_model_call_batch(Some(&steering), None, session(), 4, |input| {

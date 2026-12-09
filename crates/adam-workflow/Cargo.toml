@@ -7,6 +7,9 @@ rust-version.workspace = true
 license-file.workspace = true
 repository.workspace = true
 
+[features]
+test-seams = []
+
 [dependencies]
 adam-protocol.workspace = true
 serde.workspace = true

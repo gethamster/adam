@@ -1,5 +1,6 @@
 //! Pending task/control coordination (`harness/coordination.ts`).
 
+use crate::session_history::SessionHistory;
 use std::collections::HashSet;
 
 use adam_protocol::{
@@ -66,7 +67,7 @@ pub enum CoordinationOutcome {
 }
 
 pub struct ResolvePendingCoordinationResult {
-    pub messages: Vec<ModelMessage>,
+    pub messages: SessionHistory,
     pub outcome: CoordinationOutcome,
     pub session: HarnessSession,
 }
@@ -498,7 +499,7 @@ pub async fn resolve_pending_coordination(
     let next_session =
         crate::task_prompt_publication::publish_ready(&next_session, &batch, emit).await?;
     Ok(ResolvePendingCoordinationResult {
-        messages,
+        messages: messages.into(),
         outcome: CoordinationOutcome::Resolved,
         session: next_session,
     })
@@ -780,7 +781,7 @@ mod tests {
                 ..Default::default()
             },
             continuation_token: "http:test-session".into(),
-            history: vec![ModelMessage::user_text("delegate this")],
+            history: vec![ModelMessage::user_text("delegate this")].into(),
             session_id: "test-session".into(),
             ..Default::default()
         };

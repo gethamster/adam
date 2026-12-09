@@ -13,7 +13,9 @@ use adam_workflow::store::{
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-struct ModelRow {
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModelRow {
     source: NativeModelStartSource,
     owner_turn: String,
     owner: ProviderCallOwner,
@@ -117,147 +119,174 @@ fn replaced(
     selected.into_iter().map(|(id, _)| id.clone()).collect()
 }
 
-fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, ModelRow>> {
+fn rows(state: &DeliveryState) -> SessionResult<std::sync::Arc<BTreeMap<String, ModelRow>>> {
+    match &state.model_rows {
+        Some(rows) => Ok(rows.clone()),
+        None => fold_rows(state).map(std::sync::Arc::new),
+    }
+}
+
+fn fold_rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, ModelRow>> {
     let mut rows = BTreeMap::<String, ModelRow>::new();
     let mut turns = BTreeSet::new();
     let mut closed_turns = BTreeSet::new();
-    for (order, record) in state.records.iter().enumerate() {
-        let SessionJournalRecord::Publication(record) = record else {
-            continue;
-        };
-        let binding = state.source_binding(record)?;
-        let facts = current_facts(record)?;
-        for fact in &facts {
-            if fact["type"] == "turn.started"
-                && let Some(id) = fact["data"]["turnId"].as_str()
+    for record in state.records.iter() {
+        let order = crate::session::delivery_state::journal_position(record);
+        apply_record(
+            state,
+            &mut rows,
+            &mut turns,
+            &mut closed_turns,
+            order,
+            record,
+        )?;
+    }
+    Ok(rows)
+}
+
+fn apply_record(
+    state: &DeliveryState,
+    rows: &mut BTreeMap<String, ModelRow>,
+    turns: &mut BTreeSet<String>,
+    closed_turns: &mut BTreeSet<String>,
+    order: usize,
+    record: &SessionJournalRecord,
+) -> SessionResult<()> {
+    let SessionJournalRecord::Publication(record) = record else {
+        return Ok(());
+    };
+    let binding = state.source_binding(record)?;
+    let facts = current_facts(record)?;
+    for fact in &facts {
+        if fact["type"] == "turn.started"
+            && let Some(id) = fact["data"]["turnId"].as_str()
+        {
+            turns.insert(id.to_owned());
+        }
+    }
+    match &binding.detail {
+        SourceDetail::ModelStarted { model, owner_turn } => {
+            let owner = publication_owner(state, &binding, record)?;
+            if model.ordinal >= adam_harness::usage_handoff::MAX_CONTRIBUTIONS as u32
+                || model.model_id.is_empty()
+                || !turns.contains(owner_turn)
+                || closed_turns.contains(owner_turn)
+                || model.attempt_id
+                    != adam_harness::usage_handoff::model_attempt_id(
+                        &owner.run_id,
+                        &owner.step_id,
+                        owner.attempt,
+                        &model.turn_id,
+                        model.step_index,
+                        model.attempt_index,
+                    )
+                || rows.contains_key(&model.attempt_id)
+                || !atomic_model_line(record)
             {
-                turns.insert(id.to_owned());
+                return Err(invalid());
+            }
+            let mut expected = Vec::new();
+            for id in replaced(&rows, &owner, model) {
+                let old = rows.get_mut(&id).ok_or_else(invalid)?;
+                expected.push(settled(&old.source, &old.owner_turn, "abandoned")?);
+                old.settled = true;
+                old.outcome = Some("abandoned".into());
+            }
+            expected.extend(started(model, owner_turn)?);
+            if facts
+                .iter()
+                .filter(|f| !f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
+                .cloned()
+                .collect::<Vec<_>>()
+                != expected
+            {
+                return Err(invalid());
+            }
+            rows.insert(
+                model.attempt_id.clone(),
+                ModelRow {
+                    source: model.clone(),
+                    owner_turn: owner_turn.clone(),
+                    owner,
+                    settled: false,
+                    outcome: None,
+                    order,
+                },
+            );
+        }
+        SourceDetail::ModelTerminals { models } => {
+            let owner = publication_owner(state, &binding, record)?;
+            if models.is_empty() || !atomic_model_line(record) {
+                return Err(invalid());
+            }
+            let mut expected = Vec::new();
+            let mut ids = BTreeSet::new();
+            for model in models {
+                let row = rows.get_mut(&model.attempt_id).ok_or_else(invalid)?;
+                if !ids.insert(&model.attempt_id)
+                    || row.settled
+                    || row.owner.step_id != owner.step_id
+                    || row.owner.attempt > owner.attempt
+                    || row.source.turn_id != model.turn_id
+                    || row.source.step_index != model.step_index
+                    || row.source.attempt_index != model.attempt_index
+                    || row.source.ordinal != model.ordinal
+                {
+                    return Err(invalid());
+                }
+                expected.push(settled(
+                    &row.source,
+                    &row.owner_turn,
+                    outcome(model.outcome),
+                )?);
+                row.settled = true;
+                row.outcome = Some(outcome(model.outcome).into());
+            }
+            if facts
+                .iter()
+                .filter(|f| !f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
+                .cloned()
+                .collect::<Vec<_>>()
+                != expected
+            {
+                return Err(invalid());
             }
         }
-        match &binding.detail {
-            SourceDetail::ModelStarted { model, owner_turn } => {
-                let owner = publication_owner(state, &binding, record)?;
-                if model.ordinal >= adam_harness::usage_handoff::MAX_CONTRIBUTIONS as u32
-                    || model.model_id.is_empty()
-                    || !turns.contains(owner_turn)
-                    || closed_turns.contains(owner_turn)
-                    || model.attempt_id
-                        != adam_harness::usage_handoff::model_attempt_id(
-                            &owner.run_id,
-                            &owner.step_id,
-                            owner.attempt,
-                            &model.turn_id,
-                            model.step_index,
-                            model.attempt_index,
-                        )
-                    || rows.contains_key(&model.attempt_id)
-                    || !atomic_model_line(record)
+        _ => {
+            let ended: BTreeSet<_> = facts
+                .iter()
+                .filter(|f| f["type"] == "turn.settled")
+                .filter_map(|f| f["data"]["turnId"].as_str())
+                .collect();
+            for fact in &facts {
+                if !matches!(
+                    fact["type"].as_str(),
+                    Some("model.requested" | "model.started" | "model.settled")
+                ) {
+                    continue;
+                }
+                let row = rows
+                    .get_mut(fact["data"]["runId"].as_str().ok_or_else(invalid)?)
+                    .ok_or_else(invalid)?;
+                if row.settled
+                    || !ended.contains(row.owner_turn.as_str())
+                    || *fact != settled(&row.source, &row.owner_turn, "interrupted")?
                 {
                     return Err(invalid());
                 }
-                let mut expected = Vec::new();
-                for id in replaced(&rows, &owner, model) {
-                    let old = rows.get_mut(&id).ok_or_else(invalid)?;
-                    expected.push(settled(&old.source, &old.owner_turn, "abandoned")?);
-                    old.settled = true;
-                    old.outcome = Some("abandoned".into());
-                }
-                expected.extend(started(model, owner_turn)?);
-                if facts
-                    .iter()
-                    .filter(|f| !f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    != expected
-                {
-                    return Err(invalid());
-                }
-                rows.insert(
-                    model.attempt_id.clone(),
-                    ModelRow {
-                        source: model.clone(),
-                        owner_turn: owner_turn.clone(),
-                        owner,
-                        settled: false,
-                        outcome: None,
-                        order,
-                    },
-                );
-            }
-            SourceDetail::ModelTerminals { models } => {
-                let owner = publication_owner(state, &binding, record)?;
-                if models.is_empty() || !atomic_model_line(record) {
-                    return Err(invalid());
-                }
-                let mut expected = Vec::new();
-                let mut ids = BTreeSet::new();
-                for model in models {
-                    let row = rows.get_mut(&model.attempt_id).ok_or_else(invalid)?;
-                    if !ids.insert(&model.attempt_id)
-                        || row.settled
-                        || row.owner.step_id != owner.step_id
-                        || row.owner.attempt > owner.attempt
-                        || row.source.turn_id != model.turn_id
-                        || row.source.step_index != model.step_index
-                        || row.source.attempt_index != model.attempt_index
-                        || row.source.ordinal != model.ordinal
-                    {
-                        return Err(invalid());
-                    }
-                    expected.push(settled(
-                        &row.source,
-                        &row.owner_turn,
-                        outcome(model.outcome),
-                    )?);
-                    row.settled = true;
-                    row.outcome = Some(outcome(model.outcome).into());
-                }
-                if facts
-                    .iter()
-                    .filter(|f| !f["type"].as_str().is_some_and(|t| t.starts_with("call.")))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    != expected
-                {
-                    return Err(invalid());
-                }
-            }
-            _ => {
-                let ended: BTreeSet<_> = facts
-                    .iter()
-                    .filter(|f| f["type"] == "turn.settled")
-                    .filter_map(|f| f["data"]["turnId"].as_str())
-                    .collect();
-                for fact in &facts {
-                    if !matches!(
-                        fact["type"].as_str(),
-                        Some("model.requested" | "model.started" | "model.settled")
-                    ) {
-                        continue;
-                    }
-                    let row = rows
-                        .get_mut(fact["data"]["runId"].as_str().ok_or_else(invalid)?)
-                        .ok_or_else(invalid)?;
-                    if row.settled
-                        || !ended.contains(row.owner_turn.as_str())
-                        || *fact != settled(&row.source, &row.owner_turn, "interrupted")?
-                    {
-                        return Err(invalid());
-                    }
-                    row.settled = true;
-                    row.outcome = Some("interrupted".into());
-                }
-            }
-        }
-        for fact in &facts {
-            if fact["type"] == "turn.settled"
-                && let Some(id) = fact["data"]["turnId"].as_str()
-            {
-                closed_turns.insert(id.to_owned());
+                row.settled = true;
+                row.outcome = Some("interrupted".into());
             }
         }
     }
-    Ok(rows)
+    for fact in &facts {
+        if fact["type"] == "turn.settled"
+            && let Some(id) = fact["data"]["turnId"].as_str()
+        {
+            closed_turns.insert(id.to_owned());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn owning_turn(
@@ -266,31 +295,32 @@ pub(super) fn owning_turn(
     owner: &ProviderCallOwner,
     before: usize,
 ) -> SessionResult<String> {
-    // DeliveryState validates the model fold before any call fold. Join the exact private
-    // introduction here instead of replaying every model for each call in that same read.
-    let mut found = None;
-    for record in state.records.iter().take(before) {
-        let adam_workflow::store::SessionJournalRecord::Publication(record) = record else {
-            continue;
-        };
-        let binding = state.source_binding(record)?;
-        if let SourceDetail::ModelStarted { model, owner_turn } = &binding.detail
-            && model.attempt_id == source.attempt_id
-        {
-            if found.is_some()
-                || model != source
-                || publication_owner(state, &binding, record)? != *owner
-            {
-                return Err(invalid());
-            }
-            found = Some(owner_turn.clone());
-        }
+    // The validated introduction is indexed by its native attempt identity. A call must
+    // point backwards to that exact source and owner; it never scans prior call/model rows.
+    let rows = rows(state)?;
+    let row = rows.get(&source.attempt_id).ok_or_else(invalid)?;
+    if row.source != *source || row.owner != *owner || row.order >= before {
+        return Err(invalid());
     }
-    found.ok_or_else(invalid)
+    Ok(row.owner_turn.clone())
 }
 
-pub(super) fn validate(state: &DeliveryState) -> SessionResult<()> {
-    rows(state).map(|_| ())
+pub(super) fn validate(state: &mut DeliveryState) -> SessionResult<()> {
+    state.model_rows = Some(std::sync::Arc::new(fold_rows(state)?));
+    let mut turns = BTreeMap::new();
+    for record in state.records.iter() {
+        if let SessionJournalRecord::Publication(record) = record {
+            for fact in current_facts(record)? {
+                if matches!(fact["type"].as_str(), Some("turn.started" | "turn.settled"))
+                    && let Some(id) = fact["data"]["turnId"].as_str()
+                {
+                    turns.insert(id.to_owned(), fact["type"] == "turn.settled");
+                }
+            }
+        }
+    }
+    state.model_turns = Some(std::sync::Arc::new(turns));
+    Ok(())
 }
 
 pub(super) fn with_turn_closures(
@@ -550,4 +580,214 @@ impl DeliveryCapture {
         *ordinal += 1;
         Ok(())
     }
+}
+
+/// Read the transactionally maintained model view. A legacy/stale position uses the verified
+/// importer; entries from a concurrent publication are never mixed into an older snapshot.
+pub(crate) async fn load_current(
+    state: &mut DeliveryState,
+    store: &adam_workflow::SharedStore,
+) -> SessionResult<bool> {
+    let run = &state.terminal.session_run_id;
+    let tail = state.terminal.private_tail;
+    if store.session_projection_tail(run).await? != Some(tail) {
+        return Ok(false);
+    }
+    let mut models = BTreeMap::new();
+    let mut turns = BTreeMap::new();
+    let owners = state
+        .steps
+        .iter()
+        .filter(|step| step.status == adam_workflow::StepStatus::Running)
+        .map(|step| step.step_id.clone())
+        .collect::<Vec<_>>();
+    for group in ["model", "model-turn"] {
+        let partitions = if group == "model" {
+            owners.as_slice()
+        } else {
+            &[]
+        };
+        for (entry, value) in crate::session::delivery_state::current_working_set::entries(
+            store, run, group, partitions,
+        )
+        .await?
+        {
+            if group == "model" {
+                let row: ModelRow = serde_json::from_value(value)?;
+                if row.source.attempt_id != entry.key
+                    || row.owner.run_id != *run
+                    || row.owner.step_id != entry.partition
+                    || entry.active == row.settled
+                {
+                    return Err(invalid());
+                }
+                models.insert(entry.key, row);
+            } else {
+                let closed: bool = serde_json::from_value(value)?;
+                if entry.active == closed || !entry.partition.is_empty() {
+                    return Err(invalid());
+                }
+                turns.insert(entry.key, closed);
+            }
+        }
+    }
+    if store.session_projection_tail(run).await? != Some(tail) {
+        return Ok(false);
+    }
+    state.model_rows = Some(std::sync::Arc::new(models));
+    state.model_turns = Some(std::sync::Arc::new(turns));
+    state.current_models = true;
+    Ok(true)
+}
+
+/// Advance just the model identities and turn lifecycle entries touched by this publication.
+/// Import is the only path that writes the pre-existing view; subsequent commits write deltas.
+pub(super) async fn current_updates(
+    state: &DeliveryState,
+    step: &adam_workflow::StepCtx,
+    record: &PublicationRecord,
+) -> SessionResult<adam_workflow::store::SessionProjectionBatch> {
+    use adam_workflow::store::{SessionProjectionBatch, SessionProjectionEntry};
+    let mut prior = (*rows(state)?).clone();
+    let mut prior_turns = (**state.model_turns.as_ref().ok_or_else(invalid)?).clone();
+    let import = !state.current_models;
+    let mut selected = BTreeSet::new();
+    let mut selected_turns = BTreeSet::new();
+    let binding = state.source_binding(record)?;
+    let facts = current_facts(record)?;
+    match &binding.detail {
+        SourceDetail::ModelStarted { model, owner_turn } => {
+            selected.insert(model.attempt_id.clone());
+            selected_turns.insert(owner_turn.clone());
+            let owner = publication_owner(state, &binding, record)?;
+            selected.extend(replaced(&prior, &owner, model));
+        }
+        SourceDetail::ModelTerminals { models } => {
+            selected.extend(models.iter().map(|m| m.attempt_id.clone()));
+        }
+        _ => {}
+    }
+    for fact in &facts {
+        if fact["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("model."))
+            && let Some(id) = fact["data"]["runId"].as_str()
+        {
+            selected.insert(id.to_owned());
+        }
+        if matches!(fact["type"].as_str(), Some("turn.started" | "turn.settled"))
+            && let Some(id) = fact["data"]["turnId"].as_str()
+        {
+            selected_turns.insert(id.to_owned());
+        }
+    }
+    if !import {
+        for id in &selected {
+            if !prior.contains_key(id)
+                && let Some((entry, value)) =
+                    crate::session::delivery_state::current_working_set::entry(
+                        step.engine().store(),
+                        &step.run_id,
+                        "model",
+                        id,
+                    )
+                    .await?
+            {
+                let row: ModelRow = serde_json::from_value(value)?;
+                if row.source.attempt_id != *id
+                    || row.owner.run_id != step.run_id
+                    || row.owner.step_id != entry.partition
+                    || entry.active == row.settled
+                {
+                    return Err(invalid());
+                }
+                prior.insert(id.clone(), row);
+            }
+        }
+        for id in &selected_turns {
+            if !prior_turns.contains_key(id)
+                && let Some((entry, value)) =
+                    crate::session::delivery_state::current_working_set::entry(
+                        step.engine().store(),
+                        &step.run_id,
+                        "model-turn",
+                        id,
+                    )
+                    .await?
+            {
+                let closed: bool = serde_json::from_value(value)?;
+                if entry.active == closed || !entry.partition.is_empty() {
+                    return Err(invalid());
+                }
+                prior_turns.insert(id.clone(), closed);
+            }
+        }
+    }
+    let mut models: BTreeMap<_, _> = if import {
+        prior.clone()
+    } else {
+        selected
+            .iter()
+            .filter_map(|id| prior.get(id).map(|row| (id.clone(), row.clone())))
+            .collect()
+    };
+    let mut turns: BTreeSet<_> = if import {
+        prior_turns.keys().cloned().collect()
+    } else {
+        selected_turns
+            .iter()
+            .filter(|id| prior_turns.contains_key(*id))
+            .cloned()
+            .collect()
+    };
+    let mut closed: BTreeSet<_> = turns
+        .iter()
+        .filter(|id| prior_turns.get(*id) == Some(&true))
+        .cloned()
+        .collect();
+    apply_record(
+        state,
+        &mut models,
+        &mut turns,
+        &mut closed,
+        record.receipt.receipt_index as usize,
+        &SessionJournalRecord::Publication(record.clone()),
+    )?;
+    let owner = step.owner.as_ref().ok_or_else(invalid)?;
+    let store = step.engine().store();
+    let mut entries = Vec::new();
+    for (id, row) in models {
+        if import || prior.get(&id) != Some(&row) {
+            let value = store
+                .put_journal_value_owned(&step.run_id, serde_json::to_value(&row)?, owner)
+                .await?;
+            entries.push(SessionProjectionEntry {
+                group: "model".into(),
+                key: id,
+                partition: row.owner.step_id.clone(),
+                active: !row.settled,
+                value,
+            });
+        }
+    }
+    for id in turns {
+        let ended = closed.contains(&id);
+        if import || prior_turns.get(&id) != Some(&ended) {
+            let value = store
+                .put_journal_value_owned(&step.run_id, serde_json::to_value(ended)?, owner)
+                .await?;
+            entries.push(SessionProjectionEntry {
+                group: "model-turn".into(),
+                key: id,
+                partition: String::new(),
+                active: !ended,
+                value,
+            });
+        }
+    }
+    Ok(SessionProjectionBatch {
+        version: 2,
+        import,
+        entries,
+    })
 }

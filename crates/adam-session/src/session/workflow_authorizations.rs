@@ -63,6 +63,7 @@ pub(super) fn completed(state: &DeliveryState, id: &str) -> SessionResult<Sessio
         .find(|s| s.step_id == id && s.status == StepStatus::Completed)
         .ok_or_else(invalid)?;
     let source = SessionCompletedSource {
+        proof: None,
         step_id: s.step_id.clone(),
         input: s.input.clone(),
         output: s.output.clone().ok_or_else(invalid)?,
@@ -162,6 +163,7 @@ async fn observe(
         };
     };
     let source = SessionCompletedSource {
+        proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
         output: marker.output.clone().ok_or_else(invalid)?,
@@ -251,6 +253,7 @@ pub(crate) async fn publish(
         return Ok(());
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?

@@ -34,8 +34,13 @@ struct EventFailure {
 
 /// Wraps a store and fails the N-th `create_event` call.
 pub struct ChaosStore {
+    effect_ordinal: Option<u64>,
+    cursor_loss_at_revision: Option<u64>,
     inner: Arc<dyn WorldStore>,
     atomic_publication: bool,
+    native_session_cursor: bool,
+    after_effect_commit: Mutex<Option<AfterEffectCommit>>,
+    before_effect_commit: Mutex<Option<BeforeEffectCommit>>,
     calls: AtomicUsize,
     fail_at: AtomicUsize,
     before_commit: std::sync::atomic::AtomicBool,
@@ -50,6 +55,14 @@ pub struct ChaosStore {
 }
 
 /// Work another writer does just before one owned append, armed by [`ChaosStore::arm_before_event`].
+type AfterEffectCommit =
+    Box<dyn FnOnce(String, crate::SessionEffectReceipt) -> BoxFuture<'static, ()> + Send>;
+
+type BeforeEffectCommit = (
+    crate::SessionEffectPhase,
+    Box<dyn FnOnce(String, crate::SessionEffectCommit) -> BoxFuture<'static, ()> + Send>,
+);
+
 type BeforeEvent = (
     String,
     EventType,
@@ -59,8 +72,13 @@ type BeforeEvent = (
 impl ChaosStore {
     pub fn new(inner: Arc<dyn WorldStore>, fail_at_call: usize, mode: ChaosMode) -> Self {
         Self {
+            effect_ordinal: None,
+            cursor_loss_at_revision: None,
             inner,
             atomic_publication: true,
+            native_session_cursor: false,
+            after_effect_commit: Mutex::new(None),
+            before_effect_commit: Mutex::new(None),
             calls: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(fail_at_call),
             before_commit: std::sync::atomic::AtomicBool::new(mode == ChaosMode::BeforeCommit),
@@ -73,6 +91,58 @@ impl ChaosStore {
             event_fault: Mutex::new(None),
             before_event: Mutex::new(None),
         }
+    }
+
+    /// Opts a fixture into the actual native cursor/effect store contract.
+    /// Limits effect crash injection to one operation slot, excluding unrelated effects.
+    /// Relinquishes the owner after this cursor revision commits, before its acknowledgement.
+    /// A fresh engine can then resume from that exact boundary without waiting for lease expiry.
+    pub fn with_cursor_loss_at_revision(mut self, revision: u64) -> Self {
+        self.cursor_loss_at_revision = Some(revision);
+        self
+    }
+
+    pub fn with_effect_ordinal(mut self, ordinal: u64) -> Self {
+        self.effect_ordinal = Some(ordinal);
+        self
+    }
+
+    pub fn with_session_cursor(mut self) -> Self {
+        self.native_session_cursor = true;
+        self
+    }
+
+    /// Pauses after the next completed effect is durable but before its caller receives ACK.
+    /// A subprocess test can kill the owner here and reopen the real database independently.
+    pub fn arm_after_completed_effect(
+        &self,
+        action: impl FnOnce(String, crate::SessionEffectReceipt) -> BoxFuture<'static, ()>
+        + Send
+        + 'static,
+    ) {
+        *self.after_effect_commit.lock() = Some(Box::new(action));
+    }
+
+    /// Pauses before the completed effect is persisted, after external execution returned.
+    pub fn arm_before_completed_effect(
+        &self,
+        action: impl FnOnce(String, crate::SessionEffectCommit) -> BoxFuture<'static, ()>
+        + Send
+        + 'static,
+    ) {
+        *self.before_effect_commit.lock() =
+            Some((crate::SessionEffectPhase::Completed, Box::new(action)));
+    }
+
+    /// Pauses after preparation but before admission can authorize any external execution.
+    pub fn arm_before_admitted_effect(
+        &self,
+        action: impl FnOnce(String, crate::SessionEffectCommit) -> BoxFuture<'static, ()>
+        + Send
+        + 'static,
+    ) {
+        *self.before_effect_commit.lock() =
+            Some((crate::SessionEffectPhase::Admitted, Box::new(action)));
     }
 
     /// Runs `action` once, just before the run's next owned append of `event_type`, as another
@@ -277,12 +347,226 @@ fn stream_chunk_matches_event(name: &str, kind: &str, bytes: &[u8]) -> bool {
 }
 
 impl WorldStore for ChaosStore {
+    fn session_call_names_imported<'a>(&'a self, run: &'a str) -> BoxFuture<'a, StoreResult<bool>> {
+        self.inner.session_call_names_imported(run)
+    }
+    fn reserve_session_call_name_owned<'a>(
+        &'a self,
+        run: &'a str,
+        known: Vec<String>,
+        raw: Option<String>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+        self.inner
+            .reserve_session_call_name_owned(run, known, raw, owner)
+    }
+    fn supports_session_cursor(&self) -> bool {
+        self.native_session_cursor && self.inner.supports_session_cursor()
+    }
+    fn put_journal_value_owned<'a>(
+        &'a self,
+        run: &'a str,
+        value: JsonValue,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<JournalValueRef>> {
+        self.inner.put_journal_value_owned(run, value, owner)
+    }
+    fn get_journal_values<'a>(
+        &'a self,
+        run_id: &'a str,
+        references: &'a [crate::JournalValueRef],
+    ) -> BoxFuture<'a, StoreResult<Vec<adam_protocol::JsonValue>>> {
+        self.inner.get_journal_values(run_id, references)
+    }
+
+    fn get_journal_value<'a>(
+        &'a self,
+        run: &'a str,
+        reference: &'a JournalValueRef,
+    ) -> BoxFuture<'a, StoreResult<JsonValue>> {
+        self.inner.get_journal_value(run, reference)
+    }
+    fn load_session_cursor<'a>(
+        &'a self,
+        run: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionCursor>>> {
+        self.inner.load_session_cursor(run)
+    }
+    fn commit_session_cursor_owned<'a>(
+        &'a self,
+        run: &'a str,
+        commit: crate::SessionCursorCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionCursorReceipt>> {
+        Box::pin(async move {
+            let receipt = self
+                .inner
+                .commit_session_cursor_owned(run, commit, owner)
+                .await?;
+            if self.cursor_loss_at_revision == Some(receipt.cursor.revision) {
+                self.inner
+                    .release_lease(
+                        run,
+                        &owner.lease.worker_id,
+                        &owner.lease.generation,
+                        Some(chrono::Utc::now()),
+                        0,
+                    )
+                    .await?;
+                return Err(WorldError::ExecutionOwnershipLost);
+            }
+            Ok(receipt)
+        })
+    }
+    fn load_session_effect<'a>(
+        &'a self,
+        run: &'a str,
+        key: &'a crate::SessionEffectKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectRecord>>> {
+        self.inner.load_session_effect(run, key)
+    }
+    fn pending_session_effects<'a>(
+        &'a self,
+        run: &'a str,
+        after: Option<&'a crate::SessionEffectKey>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectRecord>>> {
+        self.inner.pending_session_effects(run, after, limit)
+    }
+    fn session_cursor_receipts<'a>(
+        &'a self,
+        run: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionCursorReceipt>>> {
+        self.inner.session_cursor_receipts(run, after, limit)
+    }
+    fn load_session_effect_receipt<'a>(
+        &'a self,
+        run: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectReceipt>>> {
+        self.inner.load_session_effect_receipt(run, key)
+    }
+    fn session_effect_receipts<'a>(
+        &'a self,
+        run: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectReceipt>>> {
+        self.inner.session_effect_receipts(run, after, limit)
+    }
+    fn commit_session_effects_owned<'a>(
+        &'a self,
+        run: &'a str,
+        commit: crate::SessionEffectCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionEffectReceipt>> {
+        Box::pin(async move {
+            let callback = {
+                let mut armed = self.before_effect_commit.lock();
+                if armed.as_ref().is_some_and(|(phase, _)| {
+                    commit.effects.iter().any(|effect| {
+                        effect.phase == *phase
+                            && self
+                                .effect_ordinal
+                                .is_none_or(|ordinal| effect.key.ordinal == ordinal)
+                    })
+                }) {
+                    armed.take().map(|(_, action)| action)
+                } else {
+                    None
+                }
+            };
+            if let Some(callback) = callback {
+                callback(run.to_owned(), commit.clone()).await;
+            }
+            let receipt = self
+                .inner
+                .commit_session_effects_owned(run, commit, owner)
+                .await?;
+            let callback = if receipt.commit.effects.iter().any(|effect| {
+                effect.phase == crate::SessionEffectPhase::Completed
+                    && self
+                        .effect_ordinal
+                        .is_none_or(|ordinal| effect.key.ordinal == ordinal)
+            }) {
+                self.after_effect_commit.lock().take()
+            } else {
+                None
+            };
+            if let Some(callback) = callback {
+                callback(run.to_owned(), receipt.clone()).await;
+            }
+            Ok(receipt)
+        })
+    }
+
     fn supports_atomic_start_hook(&self) -> bool {
         self.inner.supports_atomic_start_hook()
     }
 
+    fn session_projection_tail<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<i64>>> {
+        self.inner.session_projection_tail(run_id)
+    }
+    fn session_projection_entry<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::SessionProjectionEntry>>> {
+        self.inner.session_projection_entry(run_id, group, key)
+    }
+    fn session_projection_entries<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        partition: Option<&'a str>,
+        active_only: bool,
+        after: Option<&'a str>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::store::SessionProjectionEntry>>> {
+        self.inner
+            .session_projection_entries(run_id, group, partition, active_only, after, limit)
+    }
+
+    fn session_call_stream_coverage<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<bool>>> {
+        self.inner.session_call_stream_coverage(run_id)
+    }
+
     fn supports_atomic_publication(&self) -> bool {
         self.atomic_publication && self.inner.supports_atomic_publication()
+    }
+
+    fn session_delivery_view<'a>(
+        &'a self,
+        run_id: &'a str,
+        extra_steps: &'a [String],
+        include_completed: bool,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::SessionDeliveryView>>> {
+        self.inner
+            .session_delivery_view(run_id, extra_steps, include_completed)
+    }
+    fn session_step_sources_by_id<'a>(
+        &'a self,
+        run_id: &'a str,
+        ids: &'a [String],
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::store::SessionStepSource>>> {
+        self.inner.session_step_sources_by_id(run_id, ids)
+    }
+
+    fn session_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a crate::store::PublicationKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::PublicationRecord>>> {
+        self.inner.session_publication(run_id, key)
     }
 
     fn publish_owned<'a>(
@@ -710,8 +994,67 @@ impl WorldStore for RandomChaosStore {
         self.inner.supports_atomic_start_hook()
     }
 
+    fn session_projection_tail<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<i64>>> {
+        self.inner.session_projection_tail(run_id)
+    }
+    fn session_projection_entry<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::SessionProjectionEntry>>> {
+        self.inner.session_projection_entry(run_id, group, key)
+    }
+    fn session_projection_entries<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        partition: Option<&'a str>,
+        active_only: bool,
+        after: Option<&'a str>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::store::SessionProjectionEntry>>> {
+        self.inner
+            .session_projection_entries(run_id, group, partition, active_only, after, limit)
+    }
+
+    fn session_call_stream_coverage<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<bool>>> {
+        self.inner.session_call_stream_coverage(run_id)
+    }
+
     fn supports_atomic_publication(&self) -> bool {
         self.inner.supports_atomic_publication()
+    }
+
+    fn session_delivery_view<'a>(
+        &'a self,
+        run_id: &'a str,
+        extra_steps: &'a [String],
+        include_completed: bool,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::SessionDeliveryView>>> {
+        self.inner
+            .session_delivery_view(run_id, extra_steps, include_completed)
+    }
+    fn session_step_sources_by_id<'a>(
+        &'a self,
+        run_id: &'a str,
+        ids: &'a [String],
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::store::SessionStepSource>>> {
+        self.inner.session_step_sources_by_id(run_id, ids)
+    }
+
+    fn session_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a crate::store::PublicationKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::PublicationRecord>>> {
+        self.inner.session_publication(run_id, key)
     }
 
     fn publish_owned<'a>(

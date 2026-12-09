@@ -20,6 +20,11 @@ pub enum SessionError {
     /// A durable checkpoint this deployment cannot read.
     #[error("Unsupported session checkpoint. Start a new session on this deployment.")]
     UnsupportedCheckpoint,
+    /// An interrupted native effect has no verified result or complete usage evidence.
+    #[error(
+        "The interrupted request has no confirmed result or usage. Ask an administrator to check the interrupted request."
+    )]
+    EffectOutcomeUnknown,
     #[error("{0}")]
     Message(String),
     #[error(transparent)]
@@ -29,6 +34,30 @@ pub enum SessionError {
 impl SessionError {
     pub fn message(message: impl Into<String>) -> Self {
         SessionError::Message(message.into())
+    }
+
+    pub(crate) fn is_effect_outcome_unknown(&self) -> bool {
+        match self {
+            Self::EffectOutcomeUnknown => true,
+            Self::Other(error) => error
+                .downcast_ref::<adam_workflow::WorkflowError>()
+                .is_some_and(|error| {
+                    error.to_structured().code.as_deref() == Some("SESSION_EFFECT_OUTCOME_UNKNOWN")
+                }),
+            _ => false,
+        }
+    }
+
+    /// Preserve native classifications across the Session entry boundary. Message text cannot
+    /// mint a native error code or confer permission to retry an interrupted effect.
+    pub(crate) fn into_workflow_error(self) -> adam_workflow::WorkflowError {
+        match self {
+            Self::Other(error) => match error.downcast::<adam_workflow::WorkflowError>() {
+                Ok(error) => *error,
+                Err(error) => adam_workflow::WorkflowError::failed(error.to_string()),
+            },
+            error => adam_workflow::WorkflowError::failed(error.to_string()),
+        }
     }
 
     /// Transparent error wrappers can forward past the boxed native error itself.

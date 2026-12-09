@@ -85,10 +85,69 @@ struct Record {
     projected_models: Option<Vec<String>>,
 }
 
+impl Record {
+    fn from_snapshot(
+        step: &StepCtx,
+        input_sha256: &str,
+        manual_compaction: bool,
+        snapshot: adam_harness::usage_handoff::UsageSnapshot,
+    ) -> Self {
+        Record {
+            version: if manual_compaction {
+                MANUAL_COMPACTION_VERSION
+            } else {
+                VERSION
+            },
+            run_id: step.run_id.clone(),
+            session_id: step.run_id.clone(),
+            step_id: step.step_id.clone(),
+            input_sha256: input_sha256.to_owned(),
+            attempt: step.attempt,
+            reserved: snapshot.reserved,
+            observations: snapshot
+                .observations
+                .into_iter()
+                .map(|value| {
+                    let (turn_id, step_index, attempt_index, session_only) = match value.target {
+                        UsageTarget::Turn {
+                            turn_id,
+                            step_index,
+                            attempt_index,
+                        } => (Some(turn_id), Some(step_index), Some(attempt_index), false),
+                        UsageTarget::Session => (None, None, None, true),
+                    };
+                    Observation {
+                        ordinal: value.ordinal,
+                        turn_id,
+                        step_index,
+                        attempt_index,
+                        session_only,
+                        summary_ordinal: value.summary_ordinal,
+                        input_tokens: value.delta.input_tokens,
+                        output_tokens: value.delta.output_tokens,
+                        cache_read_tokens: value.delta.cache_read_tokens,
+                        cache_write_tokens: value.delta.cache_write_tokens,
+                        cost_usd: value.delta.cost_usd,
+                    }
+                })
+                .collect(),
+            models: Some(snapshot.models),
+            projected_models: Some(snapshot.projected_models),
+        }
+    }
+}
+
+#[path = "usage_attempt_checkpoint.rs"]
+mod attempt_checkpoint;
+
+#[path = "usage_native_evidence.rs"]
+mod native_evidence;
+
 /// Only the native Session owner creates a handoff, after verifying the actual stored step.
 pub(crate) struct UsageHandoff {
     step: StepCtx,
-    writable: RunWritable,
+    writable: Option<RunWritable>,
+    native_input: Option<adam_workflow::JournalValueRef>,
     input_sha256: String,
     capture: UsageHandoffCapture,
     prior: BTreeMap<u32, Record>,
@@ -124,12 +183,27 @@ impl UsageHandoff {
         {
             return Err(invalid());
         }
+        let native_input = if crate::session::turn_step_codec::has_native_input(input) {
+            let reference = crate::session::native_step_effect::open(step, input).await?;
+            crate::session::native_step_effect::verify_unadmitted_prior(step, &reference).await?;
+            crate::session::native_step_effect::prepare(step, &reference).await?;
+            Some(reference)
+        } else {
+            None
+        };
+        let native_retry = native_input.is_some();
         let input_sha256 = input_digest(input)?;
-        let writable =
-            step.bind_writable(&workflow.writable(Some(&format!("{NAMESPACE}.{}", step.step_id))))?;
+        let writable = if native_retry {
+            None
+        } else {
+            Some(step.bind_writable(
+                &workflow.writable(Some(&format!("{NAMESPACE}.{}", step.step_id))),
+            )?)
+        };
         let mut handoff = Self {
             step: step.clone(),
             writable,
+            native_input,
             input_sha256,
             capture: UsageHandoffCapture::new(session_id)?,
             prior: BTreeMap::new(),
@@ -138,14 +212,33 @@ impl UsageHandoff {
         let records = handoff.records().await?;
         // Reserve one immutable append before a provider can incur paid usage. The production
         // owner appends at most once per attempt; uncertain results are reread, never reappended.
-        if handoff.writable.tail_index().await? >= MAX_CHUNKS as i64 - 1 {
+        if let Some(writable) = &handoff.writable
+            && writable.tail_index().await? >= MAX_CHUNKS as i64 - 1
+        {
             return Err(invalid());
         }
         // StepStarted is committed before the body and the engine recovers by counting those
         // starts. A crash without a complete receipt is unknown, never an empty observation.
         for attempt in 1..step.attempt {
+            if native_retry {
+                // The authoritative effect record proved no execution was admitted. Missing
+                // usage is left absent, never synthesized into a zero-valued observation.
+                if records
+                    .get(&attempt)
+                    .is_some_and(|record| record.reserved != 0 || !record.observations.is_empty())
+                {
+                    return Err(invalid());
+                }
+                continue;
+            }
             if !records.contains_key(&attempt) {
-                return Err(invalid());
+                return Err(
+                    if crate::session::turn_step_codec::has_native_input(input) {
+                        SessionError::EffectOutcomeUnknown
+                    } else {
+                        invalid()
+                    },
+                );
             }
         }
         if records.contains_key(&step.attempt) {
@@ -181,6 +274,21 @@ impl UsageHandoff {
                 .with_compaction_opener(crate::session::compaction_identity::opener(
                     workflow, step, input,
                 )?);
+        let checkpointer = match &handoff.native_input {
+            Some(input) => native_evidence::checkpointer(
+                &handoff.step,
+                input,
+                &handoff.input_sha256,
+                handoff.manual_compaction,
+            ),
+            None => attempt_checkpoint::checkpointer(
+                &handoff.step,
+                &handoff.input_sha256,
+                handoff.manual_compaction,
+            )?,
+        };
+        handoff.capture = handoff.capture.with_checkpointer(checkpointer);
+        handoff.capture.checkpoint().await?;
         Ok(handoff)
     }
 
@@ -288,49 +396,17 @@ impl UsageHandoff {
     pub(crate) async fn persist_failure(&self) -> SessionResult<()> {
         self.ensure_current().await?;
         let snapshot = self.capture.snapshot();
-        let record = Record {
-            version: if self.manual_compaction {
-                MANUAL_COMPACTION_VERSION
-            } else {
-                VERSION
-            },
-            run_id: self.step.run_id.clone(),
-            session_id: self.step.run_id.clone(),
-            step_id: self.step.step_id.clone(),
-            input_sha256: self.input_sha256.clone(),
-            attempt: self.step.attempt,
-            reserved: snapshot.reserved,
-            observations: snapshot
-                .observations
-                .into_iter()
-                .map(|value| {
-                    let (turn_id, step_index, attempt_index, session_only) = match value.target {
-                        UsageTarget::Turn {
-                            turn_id,
-                            step_index,
-                            attempt_index,
-                        } => (Some(turn_id), Some(step_index), Some(attempt_index), false),
-                        UsageTarget::Session => (None, None, None, true),
-                    };
-                    Observation {
-                        ordinal: value.ordinal,
-                        turn_id,
-                        step_index,
-                        attempt_index,
-                        session_only,
-                        summary_ordinal: value.summary_ordinal,
-                        input_tokens: value.delta.input_tokens,
-                        output_tokens: value.delta.output_tokens,
-                        cache_read_tokens: value.delta.cache_read_tokens,
-                        cache_write_tokens: value.delta.cache_write_tokens,
-                        cost_usd: value.delta.cost_usd,
-                    }
-                })
-                .collect(),
-            models: Some(snapshot.models),
-            projected_models: Some(snapshot.projected_models),
-        };
+        let record = Record::from_snapshot(
+            &self.step,
+            &self.input_sha256,
+            self.manual_compaction,
+            snapshot,
+        );
         self.validate(&record)?;
+        if let Some(input) = &self.native_input {
+            return native_evidence::persist(&self.step, input, record, true).await;
+        }
+
         let bytes = serde_json::to_vec(&record)?;
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(invalid());
@@ -345,7 +421,12 @@ impl UsageHandoff {
         }
         // A failed result can be after-commit. Verify the exact immutable record in either case;
         // do not retry the append blindly and do not turn a missing receipt into zero usage.
-        let append = self.writable.write(bytes).await;
+        let append = self
+            .writable
+            .as_ref()
+            .ok_or_else(invalid)?
+            .write(bytes)
+            .await;
         if let Err(error @ adam_workflow::WorldError::ExecutionOwnershipLost) = append {
             return Err(error.into());
         }
@@ -374,7 +455,12 @@ impl UsageHandoff {
     }
 
     async fn records(&self) -> SessionResult<BTreeMap<u32, Record>> {
-        let tail = self.writable.tail_index().await?;
+        // Native retries consult the authoritative effect record before opening this handoff.
+        // Separate schema-1 usage receipts remain readable only for legacy evaluations.
+        let Some(writable) = &self.writable else {
+            return Ok(BTreeMap::new());
+        };
+        let tail = writable.tail_index().await?;
         let count = tail
             .checked_add(1)
             .and_then(|n| usize::try_from(n).ok())
@@ -386,7 +472,7 @@ impl UsageHandoff {
         if count == 0 {
             return Ok(result);
         }
-        let page = self.writable.read_chunks(0, count).await?;
+        let page = writable.read_chunks(0, count).await?;
         if page.start_index != 0 || page.chunks.len() != count {
             return Err(invalid());
         }
@@ -543,9 +629,9 @@ impl UsageHandoff {
 }
 
 fn is_compaction_input(input: &JsonValue, session_id: &str) -> bool {
-    use crate::session::turn_step_types::{TurnStepControl, TurnStepJournalInput};
-    serde_json::from_value::<TurnStepJournalInput>(input.clone()).is_ok_and(|journal| {
-        journal.session_state.session_id == session_id
+    use crate::session::turn_step_types::TurnStepControl;
+    crate::session::turn_step_codec::input_descriptor(input).is_ok_and(|journal| {
+        journal.session_id == session_id
             && journal.input.is_some_and(|payload| {
                 payload.control == Some(TurnStepControl::Compact)
                     && payload.delivery.is_none()

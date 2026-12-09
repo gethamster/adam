@@ -244,7 +244,8 @@ async fn does_not_persist_provider_executed_deferred_tool_results_as_generic_too
             "role": "assistant",
         },
         { "content": "Keep working while search resolves.", "kind": "user", "role": "user" },
-    ]));
+    ]))
+    .into();
     let mut parts = vec![search_result(call_id, web_search_output(), false)];
     parts.extend(reply("Search result captured.", FinishReason::Stop));
 

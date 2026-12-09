@@ -247,7 +247,8 @@ async fn observe(step: &StepCtx, source: SessionCompletedSource) -> SessionResul
                 return Err(invalid());
             }
             let row = super::call_publication::rows(&state)?
-                .remove(&input.call_id)
+                .get(&input.call_id)
+                .cloned()
                 .ok_or_else(invalid)?;
             if !row.started
                 || row.outcome.is_some()
@@ -368,6 +369,7 @@ pub(crate) async fn publish(
     recorded: &JsonValue,
 ) -> SessionResult<()> {
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?

@@ -10,8 +10,8 @@ use super::{
     SessionJournalRecord, SessionNativePublicationRecord,
 };
 use bytes::Bytes;
-use serde::{Deserialize, Serialize};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Serialize};
 
 const COMPACT_MAGIC: &[u8; 8] = b"\x00ADAMJR1";
 
@@ -133,8 +133,7 @@ fn decode_compact(bytes: &[u8]) -> Result<SessionJournalRecord, String> {
     let transition = match dedup_flag {
         0 => transition_raw.to_vec(),
         1 => {
-            let mut full =
-                Vec::with_capacity(12 + transition_raw.len() + 10 + binding.len() + 1);
+            let mut full = Vec::with_capacity(12 + transition_raw.len() + 10 + binding.len() + 1);
             full.extend_from_slice(b"{\"terminal\":");
             full.extend_from_slice(transition_raw);
             full.extend_from_slice(b",\"source\":");

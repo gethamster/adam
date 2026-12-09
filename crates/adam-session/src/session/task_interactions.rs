@@ -141,7 +141,7 @@ pub(crate) fn withdrawals(
     before: usize,
 ) -> SessionResult<Vec<JsonValue>> {
     let mut open = BTreeMap::new();
-    for record in state.records.iter().take(before) {
+    for record in state.records_before(before) {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -209,6 +209,7 @@ pub(crate) async fn publish_answer(
 ) -> SessionResult<()> {
     use adam_workflow::store::SessionCompletedSource;
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?
@@ -253,7 +254,7 @@ pub(crate) async fn publish_answer(
             let steps=step.engine.store().list_steps(child).await?;
             let mut markers=steps.iter().filter(|s|s.step_name=="recordNativeTaskQuestionResolution"&&s.status==adam_workflow::StepStatus::Completed&&s.input==marker_input&&s.output.as_ref()==Some(&marker_input));
             let Some(marker)=markers.next() else{return Ok(JsonValue::Null);};if markers.next().is_some(){return Err(invalid());}
-            let ack=SessionCompletedSource{step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(invalid)?};
+            let ack=SessionCompletedSource{proof:None,step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(invalid)?};
             let mut events=Vec::new();let mut after=0;
             while after<run.event_count {
                 let mut page=step.engine.store().list_events(child,after,256).await?;page.retain(|e|e.slot<=run.event_count);
@@ -288,6 +289,7 @@ pub(crate) async fn publish_answer(
                             return Err(invalid());
                         }
                         let source = SessionCompletedSource {
+                            proof: None,
                             step_id: source.step_id.clone(),
                             input: source.input.clone(),
                             output: input.clone(),
@@ -342,6 +344,7 @@ pub(crate) async fn observe_questions(
         return Ok((original.clone(), recorded.clone()));
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?
@@ -370,7 +373,7 @@ pub(crate) async fn observe_questions(
                 let steps=step.engine.store().list_steps(child).await?;
                 let mut markers=steps.iter().filter(|s|s.step_name=="recordNativeTaskQuestionOpened"&&s.status==adam_workflow::StepStatus::Completed&&s.input==expected&&s.output.as_ref()==Some(&expected));
                 let Some(marker)=markers.next() else{continue;};if markers.next().is_some(){return Err(invalid());}
-                let native=SessionCompletedSource{step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(invalid)?};
+                let native=SessionCompletedSource{proof:None,step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(invalid)?};
                 let mut events=Vec::new();let mut after=0;
                 while after<run.event_count {let mut page=step.engine.store().list_events(child,after,256).await?;page.retain(|e|e.slot<=run.event_count);if page.is_empty(){return Err(invalid());}after=page.last().ok_or_else(invalid)?.slot;events.extend(page);}
                 super::delivery_state::verify_completed(child,&native,&steps,&events)?;
@@ -440,6 +443,7 @@ pub(crate) async fn allows_answer(
         return Err(invalid());
     }
     let source = adam_workflow::store::SessionCompletedSource {
+        proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
         output: marker.output.clone().ok_or_else(invalid)?,

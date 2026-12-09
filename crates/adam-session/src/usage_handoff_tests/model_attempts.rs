@@ -37,7 +37,13 @@ async fn verified_v1_paid_observations_continue_without_invented_legacy_model_fa
                     };
                     let bytes = serde_json::to_vec(&old).unwrap();
                     assert!(!std::str::from_utf8(&bytes).unwrap().contains("models"));
-                    handoff.writable.write(bytes).await.unwrap();
+                    handoff
+                        .writable
+                        .as_ref()
+                        .expect("legacy fixture stream")
+                        .write(bytes)
+                        .await
+                        .unwrap();
                     return Err(adam_workflow::StepError::failed(
                         "retry after legacy receipt",
                     ));

@@ -1,5 +1,6 @@
 //! Shared pieces of the pending-input resolvers (`harness/hitl/pending-input-resolution.ts`).
 
+use crate::session_history::SessionHistory;
 use adam_protocol::{InputResponse, ModelMessage, ToolContentPart, ToolResultActionResult};
 
 use crate::input_request_resolution::ResolvedInputBatch;
@@ -38,7 +39,7 @@ pub struct ResolvePendingInputResult {
     /// Present when a session-limit continuation prompt was resolved.
     pub limit_continuation: Option<bool>,
     pub outcome: ResolutionOutcome,
-    pub messages: Vec<ModelMessage>,
+    pub messages: SessionHistory,
     pub rejected_actions: Vec<ResolvedInputActionBatch>,
     pub resolved_inputs: Vec<ResolvedInputBatch>,
     pub session: HarnessSession,
@@ -47,7 +48,7 @@ pub struct ResolvePendingInputResult {
 impl ResolvePendingInputResult {
     pub fn simple(
         outcome: ResolutionOutcome,
-        messages: Vec<ModelMessage>,
+        messages: impl Into<SessionHistory>,
         session: HarnessSession,
     ) -> Self {
         ResolvePendingInputResult {
@@ -56,7 +57,7 @@ impl ResolvePendingInputResult {
             deferred_message: false,
             limit_continuation: None,
             outcome,
-            messages,
+            messages: messages.into(),
             rejected_actions: Vec::new(),
             resolved_inputs: Vec::new(),
             session,
@@ -65,7 +66,7 @@ impl ResolvePendingInputResult {
 }
 
 pub struct InputDomainResolverInput<'a> {
-    pub base_history: Vec<ModelMessage>,
+    pub base_history: SessionHistory,
     pub batches: &'a [PendingInputBatch],
     pub defer_turn_input: bool,
     pub resolved_step_input: Option<&'a ResolvedStepInput>,
@@ -92,7 +93,7 @@ pub fn responses_for_batches(
 }
 
 pub fn append_resolved_batch_transcript(
-    messages: &mut Vec<ModelMessage>,
+    messages: &mut SessionHistory,
     batch: &PendingInputBatch,
     tool_parts: Vec<ToolContentPart>,
 ) {
@@ -109,7 +110,7 @@ pub struct FinishResolvedInput {
     pub defer_turn_input: bool,
     pub leftover_responses: Vec<InputResponse>,
     pub limit_continuation: Option<bool>,
-    pub messages: Vec<ModelMessage>,
+    pub messages: SessionHistory,
     pub rejected_actions: Vec<ResolvedInputActionBatch>,
     pub resolved_inputs: Vec<ResolvedInputBatch>,
     pub resolved_step_input: Option<ResolvedStepInput>,

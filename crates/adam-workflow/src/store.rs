@@ -19,6 +19,31 @@ pub const SESSION_LINES_STREAM: &str = "session-lines-v27";
 /// Backend-owned publication journal. Callers cannot append or close it through publication.
 pub const PUBLICATION_RECEIPTS_STREAM: &str = "__adam_delivery_receipts_v1";
 
+/// An immutable value in this run's content store. References carry no ownership authority.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalValueRef {
+    pub version: u32,
+    pub digest: String,
+}
+
+impl JournalValueRef {
+    pub fn identity(&self) -> StoreResult<String> {
+        if self.version != 2
+            || self.digest.len() != 32
+            || !self
+                .digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(WorldError::Storage(
+                "Stored session content reference is invalid.".into(),
+            ));
+        }
+        Ok(format!("shared-v1:{}", self.digest))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnedPublication {
     pub original_step_input: JsonValue,
@@ -28,6 +53,61 @@ pub struct OwnedPublication {
     pub transition: Bytes,
     pub appends: Vec<PublicationAppend>,
     pub close: Vec<String>,
+}
+
+/// One execution-owned materialized entry. Immutable content stays in the run's digest store;
+/// the current index contains only references and is committed with its public projection.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionProjectionEntry {
+    pub group: String,
+    pub key: String,
+    pub partition: String,
+    pub active: bool,
+    pub value: JournalValueRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionProjectionBatch {
+    pub version: u32,
+    /// A verified legacy import supplies all existing entries once.
+    pub import: bool,
+    pub entries: Vec<SessionProjectionEntry>,
+}
+
+pub(crate) fn publication_projection_batch(
+    request: &OwnedPublication,
+) -> StoreResult<Option<SessionProjectionBatch>> {
+    let Ok(value) = serde_json::from_slice::<JsonValue>(&request.binding) else {
+        return Ok(None);
+    };
+    let Some(batch) = value.get("current") else {
+        return Ok(None);
+    };
+    let batch: SessionProjectionBatch = serde_json::from_value(batch.clone())
+        .map_err(|e| WorldError::InvalidRequest(e.to_string()))?;
+    if batch.version != 2 {
+        return Err(WorldError::InvalidRequest(
+            "Unsupported Session current projection".into(),
+        ));
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for entry in &batch.entries {
+        if entry.group.is_empty()
+            || entry.group.len() > 64
+            || entry.key.is_empty()
+            || entry.key.len() > 1024
+            || entry.partition.len() > 1024
+            || !keys.insert((&entry.group, &entry.key))
+        {
+            return Err(WorldError::InvalidRequest(
+                "Invalid Session current projection key".into(),
+            ));
+        }
+        entry.value.identity()?;
+    }
+    Ok(Some(batch))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +207,37 @@ impl OwnedPublication {
         }
         Ok(())
     }
+}
+
+/// Exact public bytes remain part of acknowledgement identity, even when lookup is indexed.
+pub(crate) async fn verify_publication_ranges<S: WorldStore + ?Sized>(
+    store: &S,
+    run: &str,
+    record: &PublicationRecord,
+) -> StoreResult<()> {
+    for (append, range) in record.appends.iter().zip(&record.receipt.ranges) {
+        let actual = store
+            .stream_chunks(
+                run,
+                &range.name,
+                range.first_index,
+                range.chunk_count as usize,
+            )
+            .await?;
+        if actual.start_index != range.first_index
+            || actual.chunks.len() != append.chunks.len()
+            || actual
+                .chunks
+                .iter()
+                .zip(&append.chunks)
+                .any(|(a, b)| a.as_ref() != b.as_slice())
+        {
+            return Err(WorldError::Storage(
+                "Session publication bytes differ".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl PublicationRecord {
@@ -236,14 +347,14 @@ pub struct SessionPublicationTransition {
 /// without building a value tree (it carries a full copy of the publisher's source data).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SessionPublicationTerminal {
-    terminal: SessionTerminalDelta,
+pub(crate) struct SessionPublicationTerminal {
+    pub(crate) terminal: SessionTerminalDelta,
     #[serde(rename = "source")]
     _source: serde::de::IgnoredAny,
 }
 
 impl SessionPublicationTerminal {
-    fn parse(transition: &[u8]) -> StoreResult<Self> {
+    pub(crate) fn parse(transition: &[u8]) -> StoreResult<Self> {
         serde_json::from_slice(transition)
             .map_err(|_| session_error("malformed typed Session transition"))
     }
@@ -299,9 +410,65 @@ pub struct SessionTerminalInteraction {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCompletedSource {
+    /// Compact immutable native input/result identities. Old records retain their full values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<SessionSourceProof>,
     pub step_id: String,
     pub input: JsonValue,
     pub output: JsonValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSourceProof {
+    pub input: String,
+    pub output: String,
+}
+
+/// A native step's identities and small metadata, checked against its actual completed event.
+#[derive(Clone, Debug)]
+pub struct SessionStepSource {
+    pub step: Arc<Step>,
+    pub proof: SessionSourceProof,
+    pub completed: bool,
+}
+
+impl SessionStepSource {
+    pub fn matches(&self, source: &SessionCompletedSource) -> bool {
+        self.step.step_id == source.step_id
+            && self.step.status == StepStatus::Completed
+            && self.completed
+            && match &source.proof {
+                Some(proof) => {
+                    source.input.is_null() && source.output.is_null() && proof == &self.proof
+                }
+                None => {
+                    session_value_identity(&source.input).ok().as_ref() == Some(&self.proof.input)
+                        && session_value_identity(&source.output).ok().as_ref()
+                            == Some(&self.proof.output)
+                }
+            }
+    }
+    pub fn compact(&self) -> SessionCompletedSource {
+        SessionCompletedSource {
+            step_id: self.step.step_id.clone(),
+            proof: Some(self.proof.clone()),
+            input: JsonValue::Null,
+            output: JsonValue::Null,
+        }
+    }
+}
+
+/// Stable identity of a value in the journal's content-addressed representation.
+pub fn session_value_identity(value: &JsonValue) -> StoreResult<String> {
+    crate::sqlite_journal_values::value_identity(value)
+}
+
+pub fn compact_session_step(name: &str) -> bool {
+    matches!(
+        name,
+        "turnStep" | "settleSessionDeliveries" | "stageSessionTerminalReady"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -379,7 +546,8 @@ pub struct SessionRegisteredDelivery {
     pub channel: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionTerminalDelivery {
     pub delivery_id: String,
     pub sources: Vec<SessionNativeSource>,
@@ -391,7 +559,8 @@ pub struct SessionTerminalDelivery {
     pub settlement: Option<SessionDeliverySettlement>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionTerminalState {
     pub schema: u32,
     pub session_run_id: String,
@@ -403,6 +572,19 @@ pub struct SessionTerminalState {
     pub interactions: Vec<SessionTerminalInteraction>,
     pub ready: Option<SessionTerminalReady>,
     pub private_tail: i64,
+}
+
+/// A transactionally consistent working view, independent of historical receipt count.
+/// It contains pending deliveries and interactions, running native steps, and completed
+/// turn sources not yet accounted for by a publication. Explicit historical references
+/// may be selected separately; they do not make the audit log an execution input.
+#[derive(Clone, Debug)]
+pub struct SessionDeliveryView {
+    pub accounted_sources: std::collections::BTreeSet<String>,
+    pub native_records: Vec<SessionJournalRecord>,
+    pub terminal: SessionTerminalState,
+    pub sources: Vec<SessionStepSource>,
+    pub events: Vec<Event>,
 }
 
 /// Native records derive their identity from the event committed by this same transaction.
@@ -591,7 +773,7 @@ fn projection_principal(
     .transpose()
 }
 
-fn derive_session_ingress(
+pub(crate) fn derive_session_ingress(
     payload: &JsonValue,
 ) -> StoreResult<Option<NativeSessionEventProjection>> {
     use adam_protocol::session::{DecodedSessionInbox, decode_session_inbox_payload};
@@ -763,7 +945,7 @@ fn verify_native_inbox(run_id: &str, event: &Event, events: &[Event]) -> StoreRe
     Ok(())
 }
 
-fn register_items(
+pub(crate) fn register_items(
     run_id: &str,
     event: &Event,
     initial: bool,
@@ -1126,40 +1308,38 @@ fn register_deliveries(
     Ok(())
 }
 
-fn verify_completed(
+fn verify_completed<S: std::borrow::Borrow<Step>>(
     ready: &SessionTerminalReady,
     run_id: &str,
     events: &[Event],
-    steps: &[Step],
+    steps: &[S],
 ) -> StoreResult<()> {
-    if ready.sources.is_empty() {
-        return Err(session_error(
-            "terminal ready has no completed native source",
-        ));
-    }
-    let mut ids = std::collections::HashSet::new();
-    for source in &ready.sources {
-        let step = steps
-            .iter()
-            .find(|step| step.run_id == run_id && step.step_id == source.step_id)
-            .ok_or_else(|| session_error("completed native step is absent"))?;
-        let matches_output = match &step.output {
-            Some(output) => output == &source.output,
-            None => source.output.is_null(),
+    let mut sources = Vec::new();
+    for step in steps {
+        let step = step.borrow();
+        let output = step.output.as_ref().unwrap_or(&JsonValue::Null);
+        let proof = SessionSourceProof {
+            input: session_value_identity(&step.input)?,
+            output: session_value_identity(output)?,
         };
-        if !ids.insert(&source.step_id) || step.status != StepStatus::Completed || step.input != source.input || !matches_output
-            || !events.iter().any(|event| event.run_id == run_id && event.correlation_id.as_deref() == Some(source.step_id.as_str()) && matches!(&event.data, EventData::StepCompleted {result,..} if result == &source.output)) {
-            return Err(session_error("completed native source differs"));
-        }
+        let completed = events.iter().any(|e| {
+            e.run_id == run_id
+                && e.correlation_id.as_deref() == Some(&step.step_id)
+                && matches!(&e.data, EventData::StepCompleted {result,..} if result == output)
+        });
+        sources.push(SessionStepSource {
+            step: Arc::new(step.clone()),
+            proof,
+            completed,
+        });
     }
-    Ok(())
+    verify_completed_sources(ready, run_id, &sources)
 }
 
-fn verify_completed_shared(
+fn verify_completed_sources(
     ready: &SessionTerminalReady,
     run_id: &str,
-    events: &[Event],
-    steps: &[Arc<Step>],
+    sources: &[SessionStepSource],
 ) -> StoreResult<()> {
     if ready.sources.is_empty() {
         return Err(session_error(
@@ -1168,23 +1348,10 @@ fn verify_completed_shared(
     }
     let mut ids = std::collections::HashSet::new();
     for source in &ready.sources {
-        let step = steps
-            .iter()
-            .find(|step| step.run_id == run_id && step.step_id == source.step_id)
-            .ok_or_else(|| session_error("completed native step is absent"))?;
-        let matches_output = match &step.output {
-            Some(output) => output == &source.output,
-            None => source.output.is_null(),
-        };
         if !ids.insert(&source.step_id)
-            || step.status != StepStatus::Completed
-            || step.input != source.input
-            || !matches_output
-            || !events.iter().any(|event| {
-                event.run_id == run_id
-                    && event.correlation_id.as_deref() == Some(source.step_id.as_str())
-                    && matches!(&event.data, EventData::StepCompleted { result, .. } if result == &source.output)
-            })
+            || !sources
+                .iter()
+                .any(|native| native.step.run_id == run_id && native.matches(source))
         {
             return Err(session_error("completed native source differs"));
         }
@@ -1201,9 +1368,10 @@ fn verify_completed_shared(
 pub(crate) enum StepLookup<'a> {
     Full(&'a [Step]),
     Shared(&'a [Arc<Step>]),
+    Sources(&'a [SessionStepSource]),
     Indexed {
         ids: &'a std::collections::HashSet<String>,
-        full: &'a [Step],
+        sources: &'a [SessionStepSource],
     },
 }
 
@@ -1216,6 +1384,9 @@ impl StepLookup<'_> {
             Self::Shared(steps) => steps
                 .iter()
                 .any(|step| step.run_id == run_id && step.step_id == step_id),
+            Self::Sources(sources) => sources
+                .iter()
+                .any(|source| source.step.run_id == run_id && source.step.step_id == step_id),
             Self::Indexed { ids, .. } => ids.contains(step_id),
         }
     }
@@ -1227,10 +1398,11 @@ impl StepLookup<'_> {
         events: &[Event],
     ) -> StoreResult<()> {
         match self {
-            Self::Full(steps) | Self::Indexed { full: steps, .. } => {
-                verify_completed(ready, run_id, events, steps)
+            Self::Full(steps) => verify_completed(ready, run_id, events, steps),
+            Self::Shared(steps) => verify_completed(ready, run_id, events, steps),
+            Self::Sources(sources) | Self::Indexed { sources, .. } => {
+                verify_completed_sources(ready, run_id, sources)
             }
-            Self::Shared(steps) => verify_completed_shared(ready, run_id, events, steps),
         }
     }
 }
@@ -1255,7 +1427,14 @@ impl SessionTerminalState {
         events: &[Event],
         steps: &[Step],
     ) -> StoreResult<Option<Self>> {
-        Self::fold_from_with_lookup(run_id, state, start, records, events, StepLookup::Full(steps))
+        Self::fold_from_with_lookup(
+            run_id,
+            state,
+            start,
+            records,
+            events,
+            StepLookup::Full(steps),
+        )
     }
 
     /// Like [`Self::fold_from`], accepting shared [`Arc<Step>`] handles without cloning steps.
@@ -1274,6 +1453,24 @@ impl SessionTerminalState {
             records,
             events,
             StepLookup::Shared(steps),
+        )
+    }
+
+    pub fn fold_from_sources(
+        run_id: &str,
+        state: Option<Self>,
+        start: usize,
+        records: &[SessionJournalRecord],
+        events: &[Event],
+        sources: &[SessionStepSource],
+    ) -> StoreResult<Option<Self>> {
+        Self::fold_from_with_lookup(
+            run_id,
+            state,
+            start,
+            records,
+            events,
+            StepLookup::Sources(sources),
         )
     }
 
@@ -1732,14 +1929,24 @@ pub(crate) fn verify_terminal_records(
     events: &[Event],
     steps: &[Step],
 ) -> StoreResult<()> {
+    verify_terminal_records_with_lookup(run, records, events, StepLookup::Full(steps))
+}
+
+pub(crate) fn verify_terminal_records_with_lookup(
+    run: &WorkflowRun,
+    records: &[SessionJournalRecord],
+    events: &[Event],
+    steps: StepLookup<'_>,
+) -> StoreResult<()> {
     if !run.is_terminal() {
         return Err(session_error("native run has not terminated"));
     }
     if run.expired_at.is_some() || records.is_empty() {
         return Ok(());
     }
-    let state = SessionTerminalState::fold(&run.run_id, records, events, steps)?
-        .ok_or_else(|| session_error("native Session baseline is missing"))?;
+    let state =
+        SessionTerminalState::fold_from_with_lookup(&run.run_id, None, 0, records, events, steps)?
+            .ok_or_else(|| session_error("native Session baseline is missing"))?;
     let Some(SessionJournalRecord::NativeTerminal(actual)) = records.last() else {
         return Err(session_error("native terminal receipt is absent"));
     };
@@ -1762,13 +1969,22 @@ pub(crate) fn verify_terminal_records(
     if !state.closed || actual.close != [SESSION_LINES_STREAM] {
         return Err(session_error("native terminal closure differs"));
     }
-    let expected = prepare_session_native_record(
+    let prior = SessionTerminalState::fold_from_with_lookup(
+        &run.run_id,
+        None,
+        0,
+        &records[..records.len() - 1],
+        events,
+        steps,
+    )?;
+    let expected = prepare_session_native_record_with_state(
         run,
         event,
         None,
         &CreateEventParams::default(),
         None,
         &records[..records.len() - 1],
+        prior,
         events,
         steps,
     )?
@@ -1965,7 +2181,9 @@ pub(crate) fn prepare_session_native_record_with_state(
         None
     };
     let projection = projection.or(derived.as_ref());
-    let index = records.len() as u64;
+    let index = state.as_ref().map_or(records.len() as u64, |state| {
+        (state.private_tail + 1) as u64
+    });
     let mut record = SessionNativePublicationRecord {
         version: 1,
         event_id: event.event_id.clone(),
@@ -2453,6 +2671,291 @@ pub enum StoreNotice {
 /// Storage for the engine. Implementations must make every method atomic per call: a lost race
 /// leaves nothing behind.
 pub trait WorldStore: Send + Sync + 'static {
+    /// Commits immutable content before any receipt may reference it. The native owner fences
+    /// the write. The default uses an append-only private stream; SQLite shares content nodes
+    /// with its native step/event journal instead of writing a second snapshot.
+    fn put_journal_value_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        value: JsonValue,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<JournalValueRef>> {
+        Box::pin(async move {
+            let identity = session_value_identity(&value)?;
+            let reference = JournalValueRef {
+                version: 2,
+                digest: identity.trim_start_matches("shared-v1:").into(),
+            };
+            let name = format!("__adam_content_v2_{}", reference.digest);
+            let bytes =
+                serde_json::to_vec(&value).map_err(|e| WorldError::Storage(e.to_string()))?;
+            let prior = self.stream_chunks(run_id, &name, 0, 2).await?;
+            if prior.chunks.is_empty() {
+                self.stream_write_owned(run_id, &name, vec![Bytes::from(bytes.clone())], owner)
+                    .await?;
+            } else {
+                self.stream_write_owned(run_id, &name, Vec::new(), owner)
+                    .await?;
+            }
+            let saved = self.stream_chunks(run_id, &name, 0, 2).await?;
+            if saved.chunks.is_empty()
+                || saved
+                    .chunks
+                    .iter()
+                    .any(|chunk| chunk.as_ref() != bytes.as_slice())
+            {
+                return Err(WorldError::Storage(
+                    "Stored session content differs from its committed value.".into(),
+                ));
+            }
+            Ok(reference)
+        })
+    }
+
+    fn get_journal_value<'a>(
+        &'a self,
+        run_id: &'a str,
+        reference: &'a JournalValueRef,
+    ) -> BoxFuture<'a, StoreResult<JsonValue>> {
+        Box::pin(async move {
+            let expected = reference.identity()?;
+            let name = format!("__adam_content_v2_{}", reference.digest);
+            let saved = self.stream_chunks(run_id, &name, 0, 2).await?;
+            let bytes = saved
+                .chunks
+                .first()
+                .ok_or_else(|| WorldError::Storage("Stored session content is missing.".into()))?;
+            if saved.chunks.iter().any(|chunk| chunk != bytes) {
+                return Err(WorldError::Storage(
+                    "Stored session content has conflicting values.".into(),
+                ));
+            }
+            let value: JsonValue =
+                serde_json::from_slice(bytes).map_err(|e| WorldError::Storage(e.to_string()))?;
+            if session_value_identity(&value)? != expected {
+                return Err(WorldError::Storage(
+                    "Stored session content does not match its digest.".into(),
+                ));
+            }
+            Ok(value)
+        })
+    }
+
+    /// Resolves a bounded selected set of immutable references in one storage snapshot.
+    fn get_journal_values<'a>(
+        &'a self,
+        run_id: &'a str,
+        references: &'a [JournalValueRef],
+    ) -> BoxFuture<'a, StoreResult<Vec<JsonValue>>> {
+        Box::pin(async move {
+            if references.len() > 500 {
+                return Err(WorldError::InvalidRequest(
+                    "Session content page exceeds 500 values".into(),
+                ));
+            }
+            let mut values = Vec::with_capacity(references.len());
+            for reference in references {
+                values.push(self.get_journal_value(run_id, reference).await?);
+            }
+            Ok(values)
+        })
+    }
+
+    /// Whether the verified legacy name set has been imported for current-state allocation.
+    fn session_call_names_imported<'a>(
+        &'a self,
+        _run: &'a str,
+    ) -> BoxFuture<'a, StoreResult<bool>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Names reserve spellings only, never effect/replay authority. None imports the verified
+    /// initial set; Some atomically allocates a fresh spelling without reading old transcripts.
+    fn reserve_session_call_name_owned<'a>(
+        &'a self,
+        _run: &'a str,
+        _known: Vec<String>,
+        _raw: Option<String>,
+        _owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+
+    /// Whether the store atomically commits schema-2 Session cursors and effect evidence.
+    fn supports_session_cursor(&self) -> bool {
+        false
+    }
+
+    /// Reads the current continuation without replaying or decoding Session history.
+    fn load_session_cursor<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionCursor>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Reads one effect by its stable native identity.
+    fn load_session_effect<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _key: &'a crate::SessionEffectKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectRecord>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Reads at most 500 unresolved effects, ordered by their encoded keys.
+    fn pending_session_effects<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _after: Option<&'a crate::SessionEffectKey>,
+        _limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectRecord>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Pages immutable audit receipts, independently of the current execution cursor.
+    fn session_cursor_receipts<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _after: u64,
+        _limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionCursorReceipt>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Atomically advances the fenced Session cursor and changed effects exactly once.
+    fn commit_session_cursor_owned<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _commit: crate::SessionCursorCommit,
+        _owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionCursorReceipt>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+
+    /// Commits indexed effect evidence and its exact public bytes in one fenced transaction.
+    fn commit_session_effects_owned<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _commit: crate::SessionEffectCommit,
+        _owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionEffectReceipt>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Looks up one immutable effect commit after an uncertain acknowledgement.
+    fn load_session_effect_receipt<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectReceipt>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Reads a bounded audit page without materializing any referenced content.
+    fn session_effect_receipts<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _after: u64,
+        _limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectReceipt>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+
+    /// Current pending delivery state. None requests the verified legacy importer, never
+    /// an inference that the run has no pending work.
+    fn session_delivery_view<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _extra_steps: &'a [String],
+        _include_completed: bool,
+    ) -> BoxFuture<'a, StoreResult<Option<SessionDeliveryView>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Resolve only explicitly referenced native sources, without decoding unrelated steps.
+    fn session_step_sources_by_id<'a>(
+        &'a self,
+        run_id: &'a str,
+        ids: &'a [String],
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionStepSource>>> {
+        Box::pin(async move {
+            Ok(self
+                .session_step_sources(run_id)
+                .await?
+                .into_iter()
+                .filter(|source| ids.contains(&source.step.step_id))
+                .collect())
+        })
+    }
+
+    /// Retrieves one exact publication for idempotent acknowledgement. Legacy stores may
+    /// scan a bounded audit page at a time; native stores use the immutable key index.
+    fn session_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a PublicationKey,
+    ) -> BoxFuture<'a, StoreResult<Option<PublicationRecord>>> {
+        Box::pin(async move {
+            let mut next = 0;
+            loop {
+                let page = self
+                    .stream_chunks(run_id, PUBLICATION_RECEIPTS_STREAM, next, 16)
+                    .await?;
+                if page.start_index != next {
+                    return Err(WorldError::Storage(
+                        "Session publication page changed".into(),
+                    ));
+                }
+                if page.chunks.is_empty() {
+                    return Ok(None);
+                }
+                for bytes in page.chunks {
+                    if let SessionJournalRecord::Publication(record) =
+                        SessionJournalRecord::decode(&bytes, next)?
+                        && record.key == *key
+                    {
+                        verify_publication_ranges(self, run_id, &record).await?;
+                        return Ok(Some(record));
+                    }
+                    next += 1;
+                }
+            }
+        })
+    }
+
+    /// Current projection position. Its entries are usable only at the same publication tail.
+    fn session_projection_tail<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<i64>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Point lookup; an absent current key never requires scanning the audit log.
+    fn session_projection_entry<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _group: &'a str,
+        _key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<SessionProjectionEntry>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// Bounded current-state page, optionally selecting one native owner or active entries.
+    fn session_projection_entries<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _group: &'a str,
+        _partition: Option<&'a str>,
+        _active_only: bool,
+        _after: Option<&'a str>,
+        _limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionProjectionEntry>>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+
+    /// Whether every call-shaped public chunk has an exact atomic normalized publication.
+    /// This is only stream coverage, never proof of a call's owner or permission to execute.
+    /// `None` means this store/run predates the durable index; callers verify the legacy log.
+    fn session_call_stream_coverage<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<bool>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Whether run creation can commit its initial address in the same atomic write.
     /// Unknown stores must refuse claimed starts; two independent writes are not equivalent.
     fn supports_atomic_start_hook(&self) -> bool {
@@ -2533,6 +3036,77 @@ pub trait WorldStore: Send + Sync + 'static {
         after_slot: u64,
         limit: usize,
     ) -> BoxFuture<'a, StoreResult<Vec<Event>>>;
+
+    /// Replay metadata without historical step inputs or results. The executor reads a
+    /// completed result separately when it reaches that event, then releases it.
+    fn list_replay_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        Box::pin(async move {
+            let mut events = self.list_events(run_id, after_slot, limit).await?;
+            for event in &mut events {
+                compact_replay_event(event);
+            }
+            Ok(events)
+        })
+    }
+
+    /// Session evidence retains control events and step identities, not old turn snapshots.
+    fn list_session_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        Box::pin(async move {
+            let mut events = self.list_events(run_id, after_slot, limit).await?;
+            for event in &mut events {
+                match &mut event.data {
+                    EventData::StepCreated { input, .. } => *input = JsonValue::Null,
+                    EventData::StepCompleted {
+                        step_name: Some(name),
+                        result,
+                    } if compact_session_step(name) => *result = JsonValue::Null,
+                    _ => {}
+                }
+            }
+            Ok(events)
+        })
+    }
+
+    /// Small native evidence for publication checks; step payloads remain available through
+    /// `get_step`. SQLite obtains identities without expanding historical shared values.
+    fn session_step_sources<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionStepSource>>> {
+        Box::pin(async move {
+            let events = load_all_events(self, run_id).await?;
+            let mut sources = Vec::new();
+            for mut step in self.list_steps(run_id).await? {
+                let output = step.output.as_ref().unwrap_or(&JsonValue::Null);
+                let proof = SessionSourceProof {
+                    input: session_value_identity(&step.input)?,
+                    output: session_value_identity(output)?,
+                };
+                let completed = events.iter().any(|e| e.correlation_id.as_deref() == Some(&step.step_id)
+                    && matches!(&e.data, EventData::StepCompleted {result,..} if result == output));
+                if compact_session_step(&step.step_name) {
+                    step.input = JsonValue::Null;
+                    step.output = None;
+                }
+                sources.push(SessionStepSource {
+                    step: Arc::new(step),
+                    proof,
+                    completed,
+                });
+            }
+            Ok(sources)
+        })
+    }
 
     // ----- runs -------------------------------------------------------------------------------
 
@@ -2749,7 +3323,10 @@ pub trait WorldStore: Send + Sync + 'static {
 pub type SharedStore = Arc<dyn WorldStore>;
 
 /// Loads a run's whole log in slot order.
-pub async fn load_all_events(store: &dyn WorldStore, run_id: &str) -> StoreResult<Vec<Event>> {
+pub async fn load_all_events(
+    store: &(impl WorldStore + ?Sized),
+    run_id: &str,
+) -> StoreResult<Vec<Event>> {
     let mut events = Vec::new();
     let mut after = 0;
     loop {
@@ -3222,6 +3799,119 @@ mod publication_tests {
             .await
             .unwrap();
         result.run.run_id
+    }
+
+    #[tokio::test]
+    async fn sqlite_current_publication_cost_is_independent_of_audit_after_reopen() {
+        use std::sync::atomic::Ordering;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("current-publication.sqlite");
+        let mut sqlite = Arc::new(SqliteStore::open(&path).await.unwrap());
+        let id = session(&(sqlite.clone() as SharedStore), false).await;
+        sqlite
+            .create_event(
+                Some(&id),
+                CreateEvent::new(None, EventData::RunStarted {}),
+                CreateEventParams::default(),
+            )
+            .await
+            .unwrap();
+        let lease = sqlite
+            .claim_run(&id, "current-test", Utc::now(), 60_000)
+            .await
+            .unwrap()
+            .unwrap();
+        let transition = Bytes::from(
+            serde_json::to_vec(&SessionPublicationTransition {
+                terminal: SessionTerminalDelta::default(),
+                source: json!({}),
+            })
+            .unwrap(),
+        );
+        let mut previous_bytes = 0_i64;
+        let mut maximum_growth = 0;
+        for index in 0..128 {
+            if index % 8 == 0 {
+                drop(sqlite);
+                sqlite = Arc::new(SqliteStore::open(&path).await.unwrap());
+            }
+            let step_id = format!("publisher-{index:04}");
+            for event in [
+                EventData::StepCreated {
+                    step_name: "publish".into(),
+                    input: json!({"index":index}),
+                },
+                EventData::StepStarted {
+                    step_name: Some("publish".into()),
+                    attempt: Some(1),
+                    owner_message_id: None,
+                },
+            ] {
+                sqlite
+                    .create_event(
+                        Some(&id),
+                        CreateEvent::new(Some(&step_id), event),
+                        CreateEventParams::default(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let owner = ExecutionOwner {
+                lease: lease.clone(),
+                step: Some(StepAttempt {
+                    step_id: step_id.clone(),
+                    attempt: 1,
+                }),
+            };
+            let request = OwnedPublication {
+                original_step_input: json!({"index":index}),
+                key: PublicationKey {
+                    step_id,
+                    attempt: Some(1),
+                    ordinal: 0,
+                },
+                expected_receipt_tail: index,
+                binding: Bytes::from_static(b"{}"),
+                transition: transition.clone(),
+                appends: vec![PublicationAppend {
+                    name: "default".into(),
+                    chunks: vec![Bytes::from(format!("{{\"content\":\"{:0<4096}\"}}", index))],
+                }],
+                close: vec![],
+            };
+            let started = std::time::Instant::now();
+            let receipt = sqlite
+                .publish_owned(&id, request.clone(), &owner)
+                .await
+                .unwrap();
+            let micros = started.elapsed().as_micros();
+            assert_eq!(receipt.receipt_index, index as u64 + 1);
+            assert_eq!(
+                sqlite.publication_replay_reads.load(Ordering::Relaxed),
+                0,
+                "a current publication must not read its audit, even on a cold store"
+            );
+            // Exact lost-ACK lookup also reads just this receipt and its ranges.
+            assert_eq!(
+                sqlite.publish_owned(&id, request, &owner).await.unwrap(),
+                receipt
+            );
+            let bytes: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(length(data)),0) FROM session_terminal_projection WHERE run_id=?")
+                .bind(&id).fetch_one(sqlite.pool()).await.unwrap();
+            if index > 0 {
+                maximum_growth = maximum_growth.max(bytes - previous_bytes);
+            }
+            previous_bytes = bytes;
+            eprintln!(
+                "PUBLICATION_STEP step={} micros={micros} current_bytes={bytes} audit_replays=0",
+                index + 1
+            );
+        }
+        assert!(
+            maximum_growth < 16,
+            "the current head must not accumulate audit history"
+        );
+        assert!(previous_bytes < 1024);
     }
 
     async fn cancel(store: &SharedStore, id: &str) -> StoreResult<EventResult> {
@@ -3877,6 +4567,7 @@ mod publication_tests {
             let entry = json!({"output":null});
             let ready = SessionTerminalReady {
                 sources: vec![SessionCompletedSource {
+                    proof: None,
                     step_id: "turn".into(),
                     input,
                     output: raw,
@@ -4038,6 +4729,7 @@ mod publication_tests {
             let native = steps.iter().find(|step| step.step_id == "turn").unwrap();
             saw_persisted_none |= native.output.is_none();
             let source = SessionCompletedSource {
+                proof: None,
                 step_id: "turn".into(),
                 input,
                 output: JsonValue::Null,
@@ -4069,6 +4761,7 @@ mod publication_tests {
             assert!(verify_completed(&ready, &id, &events, &running).is_err());
             let nonnull = SessionTerminalReady {
                 sources: vec![SessionCompletedSource {
+                    proof: None,
                     output: json!("not-null"),
                     ..source.clone()
                 }],
@@ -4077,6 +4770,7 @@ mod publication_tests {
             assert!(verify_completed(&nonnull, &id, &events, &steps).is_err());
             let foreign = SessionTerminalReady {
                 sources: vec![SessionCompletedSource {
+                    proof: None,
                     input: json!({"foreign":"input"}),
                     ..source
                 }],
@@ -4088,5 +4782,14 @@ mod publication_tests {
             saw_persisted_none,
             "the real SQLite roundtrip retains Null as None"
         );
+    }
+}
+
+/// Removes payloads replay does not need until a particular completed step is delivered.
+pub(crate) fn compact_replay_event(event: &mut Event) {
+    match &mut event.data {
+        EventData::StepCreated { input, .. } => *input = JsonValue::Null,
+        EventData::StepCompleted { result, .. } => *result = JsonValue::Null,
+        _ => {}
     }
 }

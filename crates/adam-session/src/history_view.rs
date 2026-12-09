@@ -59,7 +59,7 @@ impl ExecutionHistoryView {
     ) -> SessionResult<Self> {
         let initial = PreparedHistoryView {
             messages: project(identity.as_ref(), &session.history, session.state.as_ref())?,
-            source_messages: session.history.clone(),
+            source_messages: session.history.to_vec(),
             source_state: session.state.clone(),
         };
         // Later boundaries re-project inside the harness, whose projector is infallible: there a

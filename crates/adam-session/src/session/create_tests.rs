@@ -508,7 +508,7 @@ fn returns_a_unique_token_on_each_call() {
 #[test]
 fn refreshes_the_current_agent_configuration_while_preserving_history() {
     let mut session = create_session(&root_input(), &test_turn_agent()).unwrap();
-    session.history = vec![ModelMessage::user_text("previous message")];
+    session.history = vec![ModelMessage::user_text("previous message")].into();
     let echo_schema = json!({ "properties": { "text": { "type": "string" } }, "type": "object" });
 
     let refreshed = refresh_session_from_turn_agent(

@@ -80,8 +80,22 @@ async fn paid_handoff_complete_empty_and_identical_duplicate_are_distinct_from_m
                 if step.attempt == 1 {
                     handoff.persist_failure().await.unwrap();
                     handoff.persist_failure().await.unwrap(); // An uncertain caller repeats the same native operation.
-                    let first = handoff.writable.read_chunks(0, 1).await.unwrap().chunks[0].clone();
-                    handoff.writable.write(first).await.unwrap(); // A delayed exact old-owner duplicate is immutable data.
+                    let first = handoff
+                        .writable
+                        .as_ref()
+                        .expect("legacy fixture stream")
+                        .read_chunks(0, 1)
+                        .await
+                        .unwrap()
+                        .chunks[0]
+                        .clone();
+                    handoff
+                        .writable
+                        .as_ref()
+                        .expect("legacy fixture stream")
+                        .write(first)
+                        .await
+                        .unwrap(); // A delayed exact old-owner duplicate is immutable data.
                     return Err(adam_workflow::StepError::failed(
                         "retry the same checkpoint",
                     ));
@@ -121,7 +135,13 @@ async fn paid_handoff_prior_missing_conflict_foreign_input_and_oversized_refuse_
                     count.fetch_add(1, Ordering::SeqCst);
                     if problem != "missing" {
                         handoff.persist_failure().await.unwrap();
-                        let page = handoff.writable.read_chunks(0, 1).await.unwrap();
+                        let page = handoff
+                            .writable
+                            .as_ref()
+                            .expect("legacy fixture stream")
+                            .read_chunks(0, 1)
+                            .await
+                            .unwrap();
                         let mut record: Record = serde_json::from_slice(&page.chunks[0]).unwrap();
                         match problem {
                             "conflict" => {
@@ -138,10 +158,22 @@ async fn paid_handoff_prior_missing_conflict_foreign_input_and_oversized_refuse_
                         } else {
                             serde_json::to_vec(&record).unwrap()
                         };
-                        handoff.writable.write(bytes.clone()).await.unwrap();
+                        handoff
+                            .writable
+                            .as_ref()
+                            .expect("legacy fixture stream")
+                            .write(bytes.clone())
+                            .await
+                            .unwrap();
                         if problem == "full" {
                             for _ in 2..MAX_CHUNKS {
-                                handoff.writable.write(bytes.clone()).await.unwrap();
+                                handoff
+                                    .writable
+                                    .as_ref()
+                                    .expect("legacy fixture stream")
+                                    .write(bytes.clone())
+                                    .await
+                                    .unwrap();
                             }
                         }
                     }
@@ -177,9 +209,27 @@ async fn paid_handoff_uncertain_append_accepts_only_the_exact_committed_record()
                         .unwrap();
                     assert_eq!(handoff.persist_failure().await.is_ok(), after);
                     if after {
-                        assert_eq!(handoff.writable.tail_index().await.unwrap(), 0);
+                        assert_eq!(
+                            handoff
+                                .writable
+                                .as_ref()
+                                .expect("legacy fixture stream")
+                                .tail_index()
+                                .await
+                                .unwrap(),
+                            0
+                        );
                         handoff.persist_failure().await.unwrap();
-                        assert_eq!(handoff.writable.tail_index().await.unwrap(), 0);
+                        assert_eq!(
+                            handoff
+                                .writable
+                                .as_ref()
+                                .expect("legacy fixture stream")
+                                .tail_index()
+                                .await
+                                .unwrap(),
+                            0
+                        );
                     }
                     Ok(serde_json::json!("done"))
                 })
@@ -547,6 +597,8 @@ async fn compact_receipt_retry_adopts_only_session_totals_and_its_reporting_wate
                     handoff.validate(&record).unwrap();
                     handoff
                         .writable
+                        .as_ref()
+                        .expect("legacy fixture stream")
                         .write(serde_json::to_vec(&record).unwrap())
                         .await
                         .unwrap();

@@ -32,7 +32,7 @@ pub(crate) type ParsedBindings =
 /// What one parsed binding entry holds: its exact bytes and its parsed form, whose step input is
 /// the turn's whole input as a JSON tree.
 pub(crate) fn binding_bytes(bytes: &[u8], binding: &SourceBinding) -> usize {
-    bytes.len() + adam_workflow::retained::json_value_bytes(binding.input())
+    bytes.len() + adam_workflow::retained::parsed_json_bytes(std::slice::from_ref(binding))
 }
 
 /// Runs whose prefix is kept. Beyond this, the least recently kept run's prefix is dropped.
@@ -42,12 +42,6 @@ const MAX_RUNS: usize = 256;
 /// repeats its turn's step input, so one run's journal can reach hundreds of MB; without a
 /// byte bound the kept prefixes alone outgrow a workspace sandbox's memory.
 const MAX_RETAINED_BYTES: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
-
-/// Cached canonical SHA-256 digests of immutable `Arc<Step>` inputs, keyed by `step_id` and
-/// verified by `Weak::ptr_eq` against the current `Arc<Step>` so `input_digest` runs once per
-/// step instead of once per historical record on every `DeliveryState::load`.
-pub(crate) type StepDigests =
-    std::collections::HashMap<String, (Weak<adam_workflow::Step>, String)>;
 
 pub(crate) struct VerifiedPrefix {
     store: Weak<dyn WorldStore>,
@@ -63,7 +57,6 @@ pub(crate) struct VerifiedPrefix {
     pub(crate) events: Arc<Vec<adam_workflow::Event>>,
     /// What `events` holds in memory (see [`events_bytes`]).
     pub(crate) events_bytes: usize,
-    pub(crate) step_digests: StepDigests,
 }
 
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
@@ -163,7 +156,6 @@ pub(crate) fn keep(
     bindings: ParsedBindings,
     events: Arc<Vec<adam_workflow::Event>>,
     events_bytes: usize,
-    step_digests: StepDigests,
 ) {
     let key = key(store, run_id);
     let bytes = retained_bytes(&records, &bindings, events_bytes);
@@ -183,7 +175,6 @@ pub(crate) fn keep(
             bindings,
             events,
             events_bytes,
-            step_digests,
         },
         bytes,
     );
@@ -248,7 +239,7 @@ pub(crate) async fn extend_events(
     let mut after = last.slot.saturating_sub(1);
     let mut fresh = Vec::new();
     loop {
-        let page = store.list_events(run_id, after, 500).await?;
+        let page = store.list_session_events(run_id, after, 500).await?;
         let Some(tail) = page.last() else { break };
         after = tail.slot;
         fresh.extend(page);
@@ -304,7 +295,6 @@ mod tests {
             ParsedBindings::new(),
             Arc::new(Vec::new()),
             0,
-            StepDigests::new(),
         );
     }
 
@@ -316,10 +306,11 @@ mod tests {
         keep_run(&store, "budget-newer", half);
         // Two prefixes over the budget together: the least recently kept one goes.
         assert!(take(&store, "budget-older").is_none());
-        // A single active run over the budget evicts other runs instead of dropping to zero.
+        // An oversized legacy prefix is not retained and does not evict a useful working set.
+        // Native continuation/current-state correctness never depends on keeping this cache.
         keep_run(&store, "budget-huge", MAX_RETAINED_BYTES + 1);
-        assert!(take(&store, "budget-newer").is_none());
-        assert!(take(&store, "budget-huge").is_some());
+        assert!(take(&store, "budget-newer").is_some());
+        assert!(take(&store, "budget-huge").is_none());
         assert_eq!(KEPT.lock().prefixes.held_bytes(), 0);
     }
 

@@ -71,7 +71,10 @@ impl Encoded {
             let sql = format!(
                 "INSERT INTO journal_values (run_id, hash, data) VALUES {placeholders} ON CONFLICT(run_id, hash) DO NOTHING"
             );
-            let mut query = sqlx::query(&sql);
+            // SQLx resets a cached SQLite statement without clearing its bound values.
+            // These batch shapes vary with history length: caching each shape retains another
+            // history-sized set of bindings. Keep only this execution's working set.
+            let mut query = sqlx::query(&sql).persistent(false);
             for (hash, data) in batch {
                 query = query.bind(run_id).bind(hash).bind(data);
             }
@@ -89,6 +92,31 @@ pub(crate) fn encode<T: serde::Serialize>(value: &T) -> Result<Encoded, WorldErr
     let root = encoder.node(value, false)?;
     Ok(Encoded {
         text: serde_json::to_string(&root).map_err(storage)?,
+        values: encoder.values,
+    })
+}
+
+/// Stores the root as well as its large children; `text` is the root's digest. A checkpoint
+/// can now name the same node as a native step result instead of copying its entire JSON.
+pub(crate) fn encode_content(value: JsonValue) -> Result<Encoded, WorldError> {
+    let mut encoder = Encoder::default();
+    let root = encoder.node(value, true)?;
+    let digest = match root
+        .as_object()
+        .filter(|m| m.len() == 1)
+        .and_then(|m| m.get(VALUE))
+        .and_then(JsonValue::as_str)
+    {
+        Some(digest) => digest.to_owned(),
+        None => {
+            let text = serde_json::to_string(&root).map_err(storage)?;
+            let digest = hash(&text);
+            encoder.values.push((digest.clone(), text));
+            digest
+        }
+    };
+    Ok(Encoded {
+        text: digest,
         values: encoder.values,
     })
 }
@@ -215,11 +243,14 @@ pub(crate) async fn decode_rows(
                 query = query.bind(hash);
             }
             for row in query.fetch_all(&mut *conn).await.map_err(storage)? {
-                let hash: String = row.try_get("hash").map_err(storage)?;
+                let digest: String = row.try_get("hash").map_err(storage)?;
                 let data: String = row.try_get("data").map_err(storage)?;
+                if hash(&data) != digest {
+                    return Err(storage("Stored session content does not match its digest."));
+                }
                 let value: JsonValue = serde_json::from_str(&data).map_err(storage)?;
                 pointers(&value, &mut pending);
-                stored.insert(hash, value);
+                stored.insert(digest, value);
             }
         }
         if let Some(missing) = wanted.iter().find(|hash| !stored.contains_key(*hash)) {
@@ -432,4 +463,20 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("missing"), "{error}");
     }
+}
+
+/// Identity of an already encoded child, without resolving its shared values.
+pub(crate) fn encoded_identity(value: &JsonValue) -> String {
+    let digest = value
+        .as_object()
+        .filter(|m| m.len() == 1)
+        .and_then(|m| m.get(VALUE))
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| hash(&serde_json::to_string(value).expect("JSON value")));
+    format!("shared-v1:{digest}")
+}
+pub(crate) fn value_identity(value: &JsonValue) -> Result<String, WorldError> {
+    let encoded = Encoder::default().node(value.clone(), true)?;
+    Ok(encoded_identity(&encoded))
 }

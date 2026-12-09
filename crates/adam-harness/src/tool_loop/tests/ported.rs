@@ -307,7 +307,7 @@ async fn parks_without_input_tool_continuation_on_stop() {
         &collector,
     ));
     let mut session = test_session();
-    session.history = vec![ModelMessage::user_text("prior message")];
+    session.history = vec![ModelMessage::user_text("prior message")].into();
 
     let result = harness.run_step(session, None).await.unwrap();
 
@@ -2382,7 +2382,8 @@ fn compacting_session() -> HarnessSession {
     session.history = vec![
         ModelMessage::user_text("old message"),
         ModelMessage::assistant_text("old reply"),
-    ];
+    ]
+    .into();
     session.compaction.last_known_input_tokens = Some(150_000);
     session.compaction.last_known_prompt_message_count = Some(session.history.len());
     session
@@ -3220,7 +3221,7 @@ async fn appends_durable_channel_context_as_user_messages() {
 async fn routes_role_system_durable_history_into_instructions_not_messages() {
     let model = ok_model();
     let mut session = test_session();
-    session.history = messages(json!([{ "role": "system", "content": "durable-system" }]));
+    session.history = messages(json!([{ "role": "system", "content": "durable-system" }])).into();
 
     ok_harness(RunMode::Conversation, &model)
         .run_step(session, Some(user_input("Hi")))
@@ -4790,7 +4791,7 @@ fn pending_question_session(input: JsonValue) -> HarnessSession {
     }))
     .unwrap();
     let mut session = test_session();
-    session.history = messages(json!([user_message("Help me choose.")]));
+    session.history = messages(json!([user_message("Help me choose.")])).into();
     crate::pending_input_batches::append_pending_input_batch(
         &session,
         None,
@@ -5281,7 +5282,8 @@ async fn anthropic_direct_path_preparestep_marks_last_user_and_last_assistant_me
     session.history = messages(json!([
         user_message("a"),
         { "role": "assistant", "content": "b" },
-    ]));
+    ]))
+    .into();
     ToolLoopHarness::new(scripted_config(
         RunMode::Conversation,
         tool_map(vec![add_tool()]),
@@ -5502,7 +5504,8 @@ fn retry_session() -> HarnessSession {
     session.history = messages(json!([
         user_message("Complete the long task."),
         { "role": "assistant", "content": "Prior work is complete." },
-    ]));
+    ]))
+    .into();
     session
 }
 
@@ -5791,7 +5794,7 @@ async fn rechecks_instructions_added_before_an_empty_response_retry() {
     let mut session = envelope_session();
     session.compaction.last_known_input_tokens = Some(8_000);
     session.compaction.last_known_prompt_message_count = Some(1);
-    session.history = messages(json!([user_message("Earlier task.")]));
+    session.history = messages(json!([user_message("Earlier task.")])).into();
 
     let result = adam_context::scoped(
         ctx,

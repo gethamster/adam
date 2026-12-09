@@ -38,7 +38,7 @@ pub async fn workflow_entry(
         .map_err(|error| WorkflowError::failed(format!("invalid session entry input: {error}")))?;
     let result = run_session_entry(ctx, input)
         .await
-        .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        .map_err(crate::error::SessionError::into_workflow_error)?;
     serde_json::to_value(result)
         .map_err(|error| WorkflowError::failed(format!("invalid session result: {error}")))
 }
@@ -48,6 +48,38 @@ async fn run_session_entry(
     input: WorkflowEntryInput,
 ) -> SessionResult<WorkflowEntryResult> {
     let session_id = ctx.run_id();
+    if let Some(saved) = ctx.session_resume::<super::continuation::PreparedSession>() {
+        let serialized_context = saved.continuation.serialized_context.clone();
+        let mode =
+            read_serialized_key(&serialized_context, &MODE_KEY).unwrap_or(RunMode::Conversation);
+        let capabilities = read_serialized_key(&serialized_context, &CAPABILITIES_KEY);
+        let session_writable = ctx.writable(None);
+        let inbox = SessionInbox::from_checkpoint(
+            ctx.clone(),
+            &session_id,
+            saved.continuation.inbox.clone(),
+        )?;
+        let children: Arc<dyn ChildSessionRuntime> =
+            StepChildSessionRuntime::new(ctx.clone(), process_child_session_runtime());
+        let boot = SessionBoot {
+            caller: saved.continuation.program.caller.clone(),
+            capabilities,
+            initial_input: None,
+            await_first_message: false,
+            mode,
+            serialized_context,
+            session_id,
+            session_state: saved.state.clone(),
+            session_timeout_deadline: None,
+            session_writable: session_writable.clone(),
+            children,
+            deps: TurnStepDependencies {
+                model_calls_per_step: input.model_calls_per_step,
+                ..TurnStepDependencies::new(session_writable)
+            },
+        };
+        return run_prepared_session(&ctx, boot, inbox).await;
+    }
     let serialized_context = stamp_session_identity(&input.serialized_context, &session_id);
     let session_writable = ctx.writable(None);
     let inbox = SessionInbox::new(ctx.clone(), &session_id);

@@ -77,6 +77,22 @@ pub async fn run_prepared_session(
             .session_timeout_deadline
             .map(|deadline| SessionTimeoutControl::idle(ctx.clone(), deadline, &boot.session_id)),
     };
+    if ctx.supports_session_continuations() {
+        cursor.enable_continuation();
+    }
+    if let Some(saved) = ctx.session_resume::<super::continuation::PreparedSession>() {
+        let program = &saved.continuation.program;
+        progress.caller = program.caller.clone();
+        progress.turn_id = program.turn_id.clone();
+        progress.timeout = program
+            .timeout
+            .clone()
+            .map(|value| SessionTimeoutControl::from_checkpoint(ctx.clone(), value))
+            .transpose()?;
+        if let Some(scope) = cursor.continuation() {
+            scope.update(program.clone());
+        }
+    }
     let children = boot.children.clone();
     // eve starts a reader per claimed hook that runs until disposal; running the whole loop
     // under the pump gives every step (not only `turnStep`) the same accept-on-arrival timing
@@ -161,6 +177,14 @@ pub async fn run_prepared_session(
                 )
                 .await;
                 release_run_caches(ctx, finalized.is_ok());
+                if error.is_effect_outcome_unknown() {
+                    // An incomplete legacy terminal projection must not replace the actual
+                    // unknown-effect diagnosis or turn it into permission to replay the request.
+                    if let Err(finalization_error) = finalized {
+                        tracing::error!(%finalization_error, "interrupted Session notification remains unresolved");
+                    }
+                    return Err(error);
+                }
                 finalized?;
             } else {
                 // The terminal state is already out: the run ended, whatever failed after it.
@@ -218,7 +242,12 @@ async fn run_session_loop(
     progress: &mut SessionProgress,
     inbox: &SessionInbox,
 ) -> SessionResult<SessionTerminalOutcome> {
-    let mut queue = SessionInputQueue::new();
+    let resumed = ctx.session_resume::<super::continuation::PreparedSession>();
+    let mut queue = resumed
+        .as_ref()
+        .map_or_else(SessionInputQueue::new, |saved| {
+            SessionInputQueue::from_checkpoint(saved.continuation.queue.clone())
+        });
     let execution = SessionExecution {
         capabilities: boot.capabilities,
         ctx: ctx.clone(),
@@ -231,7 +260,9 @@ async fn run_session_loop(
     if let Some(timeout) = progress.timeout.as_mut() {
         timeout.start().await?;
     }
-    let mut turn_index: u64 = 0;
+    let mut turn_index = resumed
+        .as_ref()
+        .map_or(0, |saved| saved.continuation.program.turn_index);
 
     // Keep the active loop's large future out of its pump and workflow-entry carriers.
     let outcome = Box::pin(run_loop_body(
@@ -277,12 +308,33 @@ async fn run_loop_body(
     turn_index: &mut u64,
 ) -> SessionResult<SessionTerminalOutcome> {
     let publication_enabled = super::delivery_publication::enabled(&boot.serialized_context);
-    if !boot.await_first_message {
+    let resumed = _ctx.session_resume::<super::continuation::PreparedSession>();
+    if resumed.is_none() && !boot.await_first_message {
         super::delivery_publication::admit(_ctx, publication_enabled, None, false).await?;
     }
-    let initial_origins =
-        super::delivery_publication::initial_origins(_ctx, publication_enabled).await?;
-    let mut action = if boot.await_first_message {
+    let initial_origins = if resumed.is_none() {
+        super::delivery_publication::initial_origins(_ctx, publication_enabled).await?
+    } else {
+        Vec::new()
+    };
+    let mut action = if let Some(saved) = resumed {
+        let outcome = execution
+            .resume_turn(
+                cursor,
+                queue,
+                saved.continuation.turn.clone(),
+                saved.continuation.payload.clone(),
+            )
+            .await?;
+        finish_turn(
+            boot,
+            cursor,
+            progress,
+            saved.continuation.program.opening_turn_id.clone(),
+            outcome,
+        )
+        .await?
+    } else if boot.await_first_message {
         match await_prewarmed_action(boot, cursor, progress, inbox, execution, queue, turn_index)
             .await?
         {
@@ -725,39 +777,60 @@ fn run_turn<'a>(
         }
         progress.turn_id = Some(format!("turn_{turn_index}"));
         *turn_index += 1;
-        let mut outcome = execution.run_turn(cursor, queue, payload).await?;
-        if boot.mode == RunMode::Conversation
-            && progress.caller.is_none()
-            && let TurnOutcome::Park {
-                settled: Some(settled),
-                ..
-            } = &mut outcome
-            && settled.notify_caller == Some(false)
-        {
-            // An ordinary root conversation has no unanswered delegated owner to retain usage for.
-            settled.usage = Some(cursor.take_session_usage_delta());
-            settled.notify_caller = Some(true);
+        if let Some(scope) = cursor.continuation() {
+            scope.update(super::continuation::ProgramCheckpoint {
+                caller: progress.caller.clone(),
+                turn_id: progress.turn_id.clone(),
+                timeout: progress
+                    .timeout
+                    .as_ref()
+                    .map(SessionTimeoutControl::checkpoint),
+                turn_index: *turn_index,
+                opening_turn_id: opening_turn_id.clone(),
+            });
         }
-        if let TurnOutcome::Park {
+        let outcome = execution.run_turn(cursor, queue, payload).await?;
+        finish_turn(boot, cursor, progress, opening_turn_id, outcome).await
+    })
+}
+
+async fn finish_turn(
+    boot: &SessionBoot,
+    cursor: &mut SessionStateCursor,
+    progress: &mut SessionProgress,
+    opening_turn_id: String,
+    mut outcome: TurnOutcome,
+) -> SessionResult<TurnOutcome> {
+    if boot.mode == RunMode::Conversation
+        && progress.caller.is_none()
+        && let TurnOutcome::Park {
             settled: Some(settled),
             ..
-        } = &outcome
-            && settled.notify_caller == Some(false)
-            && let Some(caller) = progress.caller.clone()
-            && super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
-                .is_none()
-        {
-            write_held_caller(
-                cursor,
-                &super::held_caller::HeldCaller::new(caller, opening_turn_id),
-            )
-            .await?;
-        }
-        if let Some(timeout) = progress.timeout.as_mut() {
-            timeout.record_activity();
-        }
-        Ok(outcome)
-    })
+        } = &mut outcome
+        && settled.notify_caller == Some(false)
+    {
+        // An ordinary root conversation has no unanswered delegated owner to retain usage for.
+        settled.usage = Some(cursor.take_session_usage_delta());
+        settled.notify_caller = Some(true);
+    }
+    if let TurnOutcome::Park {
+        settled: Some(settled),
+        ..
+    } = &outcome
+        && settled.notify_caller == Some(false)
+        && let Some(caller) = progress.caller.clone()
+        && super::held_caller::HeldCaller::read(cursor.session_state().session_state())?.is_none()
+    {
+        write_held_caller(
+            cursor,
+            &super::held_caller::HeldCaller::new(caller, opening_turn_id),
+        )
+        .await?;
+    }
+    if let Some(timeout) = progress.timeout.as_mut() {
+        timeout.record_activity();
+    }
+    Ok(outcome)
 }
 
 async fn write_held_caller(

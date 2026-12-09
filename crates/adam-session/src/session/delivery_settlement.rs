@@ -27,7 +27,16 @@ pub(crate) async fn settle_completed(
             move |step, input| async move {
                 let source: SessionCompletedSource = serde_json::from_value(input.clone())
                     .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
-                let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id)
+                let result = super::turn_step_codec::result_metadata(&source.output).map_err(step_error)?;
+                // Continuing work only needs this step's new events. Account steps with no
+                // pending user-facing outcome now, rather than retaining every tool step until
+                // the turn pauses. Pending reply/decision content remains selected until used.
+                if matches!(result.action, DurableStepAction::Done { .. }) { return Ok(JsonValue::Null); }
+                let continuing = matches!(result.action,
+                    DurableStepAction::Continue | DurableStepAction::Steered)
+                    || matches!(&result.action, DurableStepAction::Park { pending, settled: None }
+                        if pending.pending_coordination_call_ids.as_ref().is_some_and(|ids| !ids.is_empty()));
+                let Some(state) = DeliveryState::load_selected(step.engine.store(), &step.run_id, std::slice::from_ref(&source.step_id), !continuing)
                     .await
                     .map_err(step_error)?
                 else {
@@ -35,25 +44,11 @@ pub(crate) async fn settle_completed(
                         "Native Session baseline is missing.",
                     ));
                 };
-                super::delivery_state::verify_completed(
-                    &step.run_id,
-                    &source,
-                    &state.steps,
-                    &state.events,
-                )
+                state.verify_completed(&source)
                 .map_err(step_error)?;
-                let result: DurableStepResult = serde_json::from_value(source.output.clone())
-                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
-                // A one-shot ending's final delivery and session.ended belong to actual RunCompleted.
-                if matches!(
-                    result.action,
-                    DurableStepAction::Done { .. }
-                        | DurableStepAction::Continue
-                        | DurableStepAction::Steered
-                ) || matches!(&result.action, DurableStepAction::Park { pending, settled: None }
-                    if pending.pending_coordination_call_ids.as_ref().is_some_and(|ids| !ids.is_empty()))
-                {
-                    // The owning ActiveTurn still dispatches and waits for these blocking calls.
+                if continuing {
+                    publish(&step, &input, 0, SessionTerminalDelta::default(), Vec::new(), vec![source])
+                        .await.map_err(step_error)?;
                     return Ok(JsonValue::Null);
                 }
                 let sources = completed_turn_sources(&state, &source).map_err(step_error)?;
@@ -82,22 +77,38 @@ fn completed_turn_sources(
         .find(|step| step.step_id == current.step_id)
         .ok_or_else(invalid)?;
     let completed_slot = |source: &SessionCompletedSource| {
-        state.events.iter().find_map(|event| {
-            (event.run_id == *run_id
-                && event.correlation_id.as_deref() == Some(source.step_id.as_str())
-                && matches!(&event.data, adam_workflow::EventData::StepCompleted { result, .. } if result == &source.output))
+        state
+            .events
+            .iter()
+            .find_map(|event| {
+                (event.run_id == *run_id
+                    && event.correlation_id.as_deref() == Some(source.step_id.as_str())
+                    && matches!(&event.data, adam_workflow::EventData::StepCompleted { .. }))
                 .then_some(event.slot)
-        }).ok_or_else(invalid)
+            })
+            .ok_or_else(invalid)
     };
     let current_slot = completed_slot(current)?;
     let mut owners = state.terminal.turns.iter().filter(|turn| !turn.settled);
     let Some(owner) = owners.next() else {
-        return Ok(vec![current.clone()]);
+        state.verify_completed(current)?;
+        return Ok(vec![
+            state
+                .sources
+                .iter()
+                .find(|s| s.step.step_id == current.step_id)
+                .map(|s| s.compact())
+                .unwrap_or_else(|| current.clone()),
+        ]);
     };
     if owners.next().is_some() {
         return Err(invalid());
     }
-    let mut accounted = std::collections::HashSet::new();
+    let mut accounted = state
+        .accounted_sources
+        .iter()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
     let mut source_owners =
         std::collections::BTreeMap::<String, std::collections::HashSet<Option<String>>>::new();
     for record in state.records.iter() {
@@ -146,16 +157,17 @@ fn completed_turn_sources(
         if owners.len() != 1 {
             return Err(invalid());
         }
-        let source = SessionCompletedSource {
-            step_id: native.step_id.clone(),
-            input: native.input.clone(),
-            output: native.output.clone().ok_or_else(invalid)?,
-        };
+        let source = state
+            .sources
+            .iter()
+            .find(|source| source.step.step_id == native.step_id)
+            .map(|source| source.compact())
+            .ok_or_else(invalid)?;
         let slot = completed_slot(&source)?;
         if slot >= current_slot {
             continue;
         }
-        super::delivery_state::verify_completed(run_id, &source, &state.steps, &state.events)?;
+        state.verify_completed(&source)?;
         sources.push((slot, source));
     }
     if let Some(owners) = source_owners.get(&current.step_id)
@@ -163,12 +175,20 @@ fn completed_turn_sources(
     {
         return Err(invalid());
     }
-    sources.push((current_slot, current.clone()));
+    sources.push((
+        current_slot,
+        state
+            .sources
+            .iter()
+            .find(|source| source.step.step_id == current.step_id)
+            .map(|source| source.compact())
+            .unwrap_or_else(|| current.clone()),
+    ));
     sources.sort_by_key(|(slot, _)| *slot);
     Ok(sources.into_iter().map(|(_, source)| source).collect())
 }
 
-fn normalized(
+pub(super) fn normalized(
     state: &DeliveryState,
     source: &SessionCompletedSource,
     owner: Option<&str>,
@@ -178,6 +198,9 @@ fn normalized(
     Vec<super::delivery_state::DeliveryOrigin>,
     Option<adam_harness::usage_handoff::SessionMaintenanceDecision>,
 )> {
+    if state.accounted_sources.contains(&source.step_id) {
+        return Ok((Vec::new(), Vec::new(), Vec::new(), None));
+    }
     let attempt = state
         .steps
         .iter()
@@ -299,6 +322,24 @@ fn live_transition(
     let mut gate_decisions = Vec::new();
     let mut skipped = Vec::new();
     let mut maintenance = None;
+    for pending in &state.pending_outcomes {
+        if !state
+            .terminal
+            .turns
+            .iter()
+            .any(|turn| !turn.settled && turn.turn_id == pending.owner)
+        {
+            return Err(invalid());
+        }
+        events.extend(pending.events.iter().cloned());
+        gate_decisions.extend(pending.decisions.iter().cloned());
+        skipped.extend(pending.skipped.iter().cloned());
+        if let Some(next) = &pending.maintenance {
+            if maintenance.replace(next.clone()).is_some() {
+                return Err(invalid());
+            }
+        }
+    }
     for source in sources {
         let (next_events, decisions, next_skipped, next_maintenance) =
             normalized(state, source, None)?;
@@ -620,11 +661,12 @@ fn no_turn_finalizer_source(
             })
             .ok_or_else(invalid)?;
         let source = SessionCompletedSource {
+            proof: None,
             step_id: native.step_id.clone(),
             input: native.input.clone(),
             output,
         };
-        super::delivery_state::verify_completed(run_id, &source, &state.steps, &state.events)?;
+        state.verify_completed(&source)?;
         if found.replace(source).is_some() {
             return Err(invalid());
         }
@@ -646,7 +688,7 @@ pub(crate) async fn stage_terminal_ready(
             "stageSessionTerminalReady",
             input,
             move |step, input| async move {
-                let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id)
+                let Some(state) = DeliveryState::load_selected(step.engine.store(), &step.run_id, &[], true)
                     .await
                     .map_err(step_error)?
                 else {
@@ -661,14 +703,11 @@ pub(crate) async fn stage_terminal_ready(
                     .steps
                     .iter()
                     .filter(|native| {
-                        native.status == StepStatus::Completed && native.step_name == "turnStep"
+                        native.status == StepStatus::Completed && native.step_name == "turnStep" && (!state.accounted_sources.contains(&native.step_id) || state.terminal.turns.iter().any(|turn| turn.turn_id == native.step_id))
                     })
-                    .map(|native| SessionCompletedSource {
-                        step_id: native.step_id.clone(),
-                        input: native.input.clone(),
-                        output: native.output.clone().unwrap_or(JsonValue::Null),
-                    })
-                    .collect::<Vec<_>>();
+                    .map(|native| state.sources.iter().find(|source| source.step.step_id == native.step_id)
+                        .map(|source| source.compact()).ok_or_else(invalid))
+                    .collect::<SessionResult<Vec<_>>>().map_err(step_error)?;
                 if sources.is_empty() {
                     sources.push(no_turn_finalizer_source(&state, &input["entry"]).map_err(step_error)?);
                 }
@@ -677,6 +716,13 @@ pub(crate) async fn stage_terminal_ready(
                 for turn in state.terminal.turns.iter().filter(|turn| !turn.settled) {
                     let mut reply = Vec::new();
                     let mut turn_error=None;
+                    for pending in state.pending_outcomes.iter().filter(|pending| pending.owner == turn.turn_id) {
+                        if let Some(error) = pending.events.iter().find_map(|event| match &event.body { StreamEventBody::TurnFailed(error) => Some(error), _ => None }) { turn_error = Some(adam_protocol::DeliveryErrorInfo::new(&error.code, &error.message)); }
+                        let found = parts_for(&pending.events, &turn.turn_id).map_err(step_error)?;
+                        reply.extend(found.iter().map(|part| match part { SessionReplyPart::Text { part_id, .. } | SessionReplyPart::Result { part_id, .. } => part_id.clone() }));
+                        parts.extend(found);
+                    }
+
                     for source in &sources {
                         let (events, _, _, _) =
                             normalized(&state, source, Some(&turn.turn_id)).map_err(step_error)?;
@@ -696,6 +742,8 @@ pub(crate) async fn stage_terminal_ready(
                     });
                 }
                 let mut final_decisions=Vec::new();let mut final_skipped=Vec::new();
+                for pending in &state.pending_outcomes { final_decisions.extend(pending.decisions.iter().cloned()); final_skipped.extend(pending.skipped.iter().cloned()); }
+
                 for source in &sources {let (_,decisions,skipped,_)=normalized(&state,source,None).map_err(step_error)?;final_decisions.extend(decisions);final_skipped.extend(skipped);}
                 let decisions=state.terminal.deliveries.iter().filter(|delivery|delivery.settlement.is_none()).map(|delivery| -> SessionResult<SessionDeliverySettlement> {
                     if let Some(control) = super::delivery_publication::unsupported_control(&state, delivery)? {
@@ -1068,6 +1116,7 @@ pub(crate) async fn publish_relay_admission(
     recorded: &JsonValue,
 ) -> SessionResult<()> {
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded
             .get("nativeStepId")
             .and_then(JsonValue::as_str)

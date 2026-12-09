@@ -28,10 +28,26 @@ use crate::proxy_input_requests::{
 use crate::types::HarnessSession;
 
 /// Private allocation state captured before provider callbacks or detached drivers run.
-#[derive(Clone, Debug)]
+pub type ProviderCallNameReservation = Arc<
+    dyn Fn(String, Vec<String>) -> futures::future::BoxFuture<'static, ModelResult<String>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
 pub struct ProviderCallIds {
     session_id: String,
     taken: Arc<Mutex<HashSet<String>>>,
+    reservation: Option<ProviderCallNameReservation>,
+}
+
+impl std::fmt::Debug for ProviderCallIds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderCallIds")
+            .field("session_id", &self.session_id)
+            .field("reserved", &self.taken.lock().len())
+            .finish_non_exhaustive()
+    }
 }
 
 tokio::task_local! {
@@ -49,9 +65,21 @@ impl ProviderCallIds {
         let ids = Self {
             session_id: session_id.into(),
             taken: Arc::default(),
+            reservation: None,
         };
         ids.include_ids(taken)?;
         Ok(ids)
+    }
+
+    /// Native Sessions reserve names in their indexed current store, not a replayed transcript.
+    pub fn with_reservation(mut self, reservation: ProviderCallNameReservation) -> Self {
+        self.reservation = Some(reservation);
+        self
+    }
+
+    /// Used once when importing a verified legacy Session into indexed allocation.
+    pub fn reserved_ids(&self) -> Vec<String> {
+        self.taken.lock().iter().cloned().collect()
     }
 
     pub fn for_session(session: &HarnessSession) -> HarnessResult<Self> {
@@ -270,7 +298,7 @@ impl ProviderCallIds {
                         };
                         let result = match calls.native_reference(&part) {
                             Some((id, name)) => calls.resolve_native(part, id, name).await,
-                            None => calls.apply(part),
+                            None => calls.apply(part).await,
                         };
                         match result {
                             Ok(part) => {
@@ -290,9 +318,18 @@ impl ProviderCallIds {
         .boxed()
     }
 
-    fn introduce(&self, raw: &str) -> ModelResult<String> {
+    async fn introduce(&self, raw: &str) -> ModelResult<String> {
         if raw.is_empty() {
             return Err(invalid_reference());
+        }
+        if let Some(reservation) = &self.reservation {
+            let known = self.reserved_ids();
+            let next = reservation(raw.into(), known).await?;
+            if next.is_empty() {
+                return Err(invalid_reference());
+            }
+            self.taken.lock().insert(next.clone());
+            return Ok(next);
         }
         let mut taken = self.taken.lock();
         let mut next = raw.to_string();
@@ -488,7 +525,12 @@ impl RenamedCalls {
         })
     }
 
-    fn introduce(&mut self, raw: &str, tool_name: &str, phase: CallPhase) -> ModelResult<String> {
+    async fn introduce(
+        &mut self,
+        raw: &str,
+        tool_name: &str,
+        phase: CallPhase,
+    ) -> ModelResult<String> {
         if self.current.get(raw).is_some_and(|call| {
             matches!(
                 call.phase,
@@ -512,7 +554,7 @@ impl RenamedCalls {
                         }
                     )
             });
-        let id = self.ids.introduce(raw)?;
+        let id = self.ids.introduce(raw).await?;
         self.current.insert(
             raw.into(),
             CurrentCall {
@@ -525,10 +567,12 @@ impl RenamedCalls {
         Ok(id)
     }
 
-    fn apply(&mut self, mut part: ModelStreamPart) -> ModelResult<ModelStreamPart> {
+    async fn apply(&mut self, mut part: ModelStreamPart) -> ModelResult<ModelStreamPart> {
         match &mut part {
             ModelStreamPart::ToolInputStart { id, tool_name, .. } => {
-                *id = self.introduce(id, tool_name, CallPhase::Input { ended: false })?;
+                *id = self
+                    .introduce(id, tool_name, CallPhase::Input { ended: false })
+                    .await?;
             }
             ModelStreamPart::ToolInputDelta { id, .. } => {
                 let call = self.current.get(id).ok_or_else(invalid_reference)?;
@@ -566,7 +610,7 @@ impl RenamedCalls {
                     call.phase = phase;
                     *tool_call_id = call.id.clone();
                 } else {
-                    *tool_call_id = self.introduce(tool_call_id, tool_name, phase)?;
+                    *tool_call_id = self.introduce(tool_call_id, tool_name, phase).await?;
                 }
             }
             ModelStreamPart::ToolResult {
@@ -823,9 +867,9 @@ mod tests {
             serde_json::from_value(json!([introduction.clone(), later_user.clone()])).unwrap();
         let ids = ProviderCallIds::new("session", ["old".into()]).unwrap();
         let mut calls = RenamedCalls::new(ids.clone(), &messages);
-        assert_eq!(calls.apply(result.clone()).unwrap(), result);
+        assert_eq!(calls.apply(result.clone()).await.unwrap(), result);
         assert!(
-            calls.apply(result.clone()).is_err(),
+            calls.apply(result.clone()).await.is_err(),
             "one result reference only"
         );
         let mut wrong_name = result.clone();
@@ -835,6 +879,7 @@ mod tests {
         assert!(
             RenamedCalls::new(ids.clone(), &messages)
                 .apply(wrong_name)
+                .await
                 .is_err()
         );
         let answered = json!({"role":"tool","content":[{
@@ -856,16 +901,17 @@ mod tests {
             assert!(
                 RenamedCalls::new(ids.clone(), &messages)
                     .apply(result.clone())
+                    .await
                     .is_err()
             );
         }
         let mut calls = RenamedCalls::new(ids, &messages);
-        let renamed = calls.apply(call("old", 0, false)).unwrap();
+        let renamed = calls.apply(call("old", 0, false)).await.unwrap();
         assert!(
             matches!(renamed,ModelStreamPart::ToolCall{tool_call_id,..} if tool_call_id=="old_2")
         );
         assert!(
-            calls.apply(result).is_err(),
+            calls.apply(result).await.is_err(),
             "a new introduction makes the raw reference ambiguous"
         );
     }
@@ -896,7 +942,7 @@ mod tests {
             ]},
             {"role":"tool","content":[{"type":"tool-result","toolCallId":"result-call","toolName":"tool","output":{"type":"text","value":"done"}}]}
         ])).unwrap();
-        let session = HarnessSession {session_id:"session".into(),history,..Default::default()}
+        let session = HarnessSession {session_id:"session".into(),history: history.into(),..Default::default()}
             .with_state_entry(PENDING_INPUT_BATCHES_KEY,json!([{
                 "requests":[{"requestId":"pending-request","kind":"tool-approval","prompt":"Approve","action":{"callId":"pending-call","toolName":"tool","input":{}}}],
                 "responseMessages":[]

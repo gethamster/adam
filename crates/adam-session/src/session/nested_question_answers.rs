@@ -21,6 +21,7 @@ use adam_workflow::{StepCtx, StepStatus, WorkflowCtx};
 
 fn source(step: &adam_workflow::Step) -> SessionResult<SessionCompletedSource> {
     Ok(SessionCompletedSource {
+        proof: None,
         step_id: step.step_id.clone(),
         input: step.input.clone(),
         output: step.output.clone().ok_or_else(invalid)?,
@@ -374,6 +375,7 @@ pub(crate) async fn publish(
         return Ok(());
     }
     let proxy = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?

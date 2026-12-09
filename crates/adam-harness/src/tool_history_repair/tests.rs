@@ -35,7 +35,7 @@ fn missing_and_partial_local_calls_are_repaired_once_without_mutating_actual_res
             );
         }
         let before = history.clone();
-        let repaired = repair_local_calls(&history, &HashSet::new());
+        let repaired = repair_local_calls(&SessionHistory::from(&history), &HashSet::new());
         assert_eq!(history, before);
         let value = serde_json::to_value(&repaired.messages).unwrap();
         let results = value[1]["content"].as_array().unwrap();
@@ -89,7 +89,7 @@ fn any_result_provider_marker_approval_or_repeated_id_protects_the_original_hist
                 history.push(actual);
             }
         }
-        let repaired = repair_local_calls(&history, &HashSet::new());
+        let repaired = repair_local_calls(&SessionHistory::from(&history), &HashSet::new());
         assert_eq!(repaired.messages, history, "{kind}");
         assert!(repaired.insertions.is_empty());
     }
@@ -168,7 +168,10 @@ fn native_pending_resolved_workflow_and_agent_owners_are_protected_and_malformed
             .map(call)
             .to_vec(),
     );
-    assert_eq!(repair_local_calls(&history, &owners).messages, history);
+    assert_eq!(
+        repair_local_calls(&SessionHistory::from(&history), &owners).messages,
+        history
+    );
     let legacy = HarnessSession::default().with_state_entry(
         LEGACY_PENDING_INPUT_BATCH_KEY,
         json!({"requests":[request()],"responseMessages":[]}),
@@ -211,7 +214,7 @@ fn composed_provider_then_local_insertions_preserve_private_admitted_input_posit
     ]))
     .unwrap();
     let session = HarnessSession {
-        history: history.clone(),
+        history: history.clone().into(),
         ..Default::default()
     };
     let session = crate::turn_input::admit(&session, "turn-1", 3, &history[3..]);

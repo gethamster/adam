@@ -110,7 +110,8 @@ fn session(id: &str, summary: bool) -> HarnessSession {
         session.history = vec![
             ModelMessage::user_text("Earlier notes"),
             ModelMessage::assistant_text("Earlier work"),
-        ];
+        ]
+        .into();
         session.compaction.last_known_input_tokens = Some(150_000);
         session.compaction.last_known_prompt_message_count = Some(session.history.len());
         session.compaction.recent_window_size = 1;

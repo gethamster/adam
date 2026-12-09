@@ -22,6 +22,7 @@ use adam_protocol::JsonValue;
 use adam_workflow::{HookHandle, HookOptions, HookPurpose, WorkflowCtx};
 use futures::FutureExt;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
 #[path = "pump_guards.rs"]
 mod pump_guards;
@@ -107,6 +108,25 @@ struct Source {
     registered: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedInboxPayload {
+    payload: SessionInboxPayload,
+    receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
+    position: Option<InboxPosition>,
+    alias_payloads: Vec<usize>,
+}
+
+/// A private, verified continuation owns the accepted-but-unconsumed inbox entries. Public
+/// payload decoding cannot construct `ReceivedSessionInboxPayload` from this representation.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InboxCheckpoint {
+    publication_profile: bool,
+    tokens: Vec<String>,
+    queue: Vec<SavedInboxPayload>,
+}
+
 #[derive(Default)]
 struct InboxState {
     publication_profile: bool,
@@ -152,6 +172,84 @@ impl Drop for InboxSubscription {
 }
 
 impl SessionInbox {
+    pub(crate) fn checkpoint(&self) -> SessionResult<InboxCheckpoint> {
+        let sources = self.sources.lock();
+        let state = self.state.lock();
+        if sources.iter().any(|source| !source.registered)
+            || state.classifying
+            || state.released
+            || state.releasing
+            || state.failure.is_some()
+        {
+            return Err(SessionError::message(
+                "The conversation inbox has not reached a saved boundary.",
+            ));
+        }
+        Ok(InboxCheckpoint {
+            publication_profile: state.publication_profile,
+            tokens: sources.iter().map(|source| source.token.clone()).collect(),
+            queue: state
+                .queue
+                .iter()
+                .map(|value| SavedInboxPayload {
+                    payload: value.payload.clone(),
+                    receipt: value.receipt.clone(),
+                    position: value.position.clone(),
+                    alias_payloads: value.alias_payloads.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    pub(crate) fn from_checkpoint(
+        ctx: WorkflowCtx,
+        session_id: &str,
+        value: InboxCheckpoint,
+    ) -> SessionResult<Self> {
+        if value.tokens.len() > MAX_SESSION_ADDRESSES {
+            return Err(SessionError::message(
+                "The saved conversation has too many inbox addresses.",
+            ));
+        }
+        let inbox = Self::new(ctx.clone(), session_id);
+        for token in value.tokens {
+            if inbox
+                .sources
+                .lock()
+                .iter()
+                .any(|source| source.token == token)
+            {
+                return Err(SessionError::message(
+                    "The saved conversation has duplicate inbox addresses.",
+                ));
+            }
+            let hook = ctx.resume_session_hook(
+                &session_inbox_hook_token(&token),
+                HookPurpose::SessionInbox,
+            )?;
+            inbox.sources.lock().push(Source {
+                token,
+                hook,
+                registered: true,
+            });
+        }
+        {
+            let mut state = inbox.state.lock();
+            state.publication_profile = value.publication_profile;
+            state.queue = value
+                .queue
+                .into_iter()
+                .map(|value| ReceivedSessionInboxPayload {
+                    payload: value.payload,
+                    receipt: value.receipt,
+                    position: value.position,
+                    alias_payloads: value.alias_payloads,
+                })
+                .collect();
+        }
+        Ok(inbox)
+    }
+
     /// Creates an inbox for one session; no address is claimed yet.
     pub fn new(ctx: WorkflowCtx, session_id: impl Into<String>) -> Self {
         SessionInbox {

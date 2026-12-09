@@ -75,7 +75,7 @@ fn manual_session(history: Vec<ModelMessage>) -> HarnessSession {
     session.compaction.last_known_prompt_message_count = Some(2);
     session.compaction.recent_window_size = 10;
     session.compaction.threshold = 100_000;
-    session.history = history;
+    session.history = history.into();
     session
 }
 

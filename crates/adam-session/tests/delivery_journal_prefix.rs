@@ -708,13 +708,23 @@ async fn old_format_journal_loads_and_continues() {
             "old records stay exactly as stored"
         );
     }
-    // The record format is unchanged: new turn records still carry the whole input.
+    // Old receipts stay byte-identical; new snapshot publishers use native source identities.
     for index in old_count..count {
         let bytes = host.receipt(id, index).await;
         if let Some(binding) = stored_binding(&bytes, index) {
-            assert_eq!(binding["schema"], 1);
-            assert!(binding.get("original_input").is_some());
-            assert!(binding.get("input_digest").is_none());
+            match binding["schema"].as_u64() {
+                Some(1) => assert!(binding.get("original_input").is_some()),
+                Some(2) => {
+                    assert!(binding.get("original_input").is_none());
+                    assert!(
+                        binding["input_digest"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("shared-v1:")
+                    );
+                }
+                other => panic!("unexpected source schema: {other:?}"),
+            }
         }
     }
     let (_, continued) = host.load(id).await;

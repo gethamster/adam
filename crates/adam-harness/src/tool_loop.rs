@@ -1,6 +1,7 @@
 //! The tool-loop harness step (`harness/tool-loop.ts`): one model call with inline tools per
 //! step, plus every park, recovery and settlement path around it.
 
+use crate::session_history::SessionHistory;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -991,12 +992,15 @@ fn persist_structured_assistant_turn(
     next
 }
 
-fn replace_session_history(session: &HarnessSession, history: Vec<ModelMessage>) -> HarnessSession {
+fn replace_session_history(
+    session: &HarnessSession,
+    history: impl Into<SessionHistory>,
+) -> HarnessSession {
     if let Some(ctx) = current_context() {
         ctx.lock().delete(&HISTORY_STATE_KEY);
     }
     HarnessSession {
-        history,
+        history: history.into(),
         compaction: session.compaction.without_measurements(),
         ..session.clone()
     }
@@ -1153,7 +1157,7 @@ struct MaybeCompactInput<'a> {
     emit: Option<&'a HarnessEmitFn>,
     emission_state: &'a HarnessEmissionState,
     force: bool,
-    messages: Vec<ModelMessage>,
+    messages: SessionHistory,
     model: &'a SharedModel,
     prompt_messages: Option<Vec<ModelMessage>>,
     request_envelope_tokens: Option<f64>,
@@ -1163,7 +1167,7 @@ struct MaybeCompactInput<'a> {
 
 struct CompactionOutcome {
     compacted: bool,
-    messages: Vec<ModelMessage>,
+    messages: SessionHistory,
     session: HarnessSession,
 }
 
@@ -2006,7 +2010,7 @@ impl<'a> StepExecution<'a> {
                         &mut guard,
                         adam_context::keys::PreparedMemoryPreamble {
                             projector: context_projector(config),
-                            history: parked_session.history.clone(),
+                            history: parked_session.history.to_vec(),
                             input: deferred_input.clone(),
                             state: parked_session.state.clone(),
                         },
@@ -2327,7 +2331,7 @@ impl<'a> StepExecution<'a> {
                     &mut guard,
                     adam_context::keys::PreparedMemoryPreamble {
                         projector: context_projector(config),
-                        history: pending.messages.clone(),
+                        history: pending.messages.to_vec(),
                         input: input_messages,
                         state: pending.session.state.clone(),
                     },
@@ -2418,13 +2422,14 @@ impl<'a> StepExecution<'a> {
         session = crate::held_turn::running(&session, &emission_state)?;
         // Recall and instruction messages precede the pending transcript: its final tool
         // approval response still identifies the original executable approved call.
-        let mut messages: Vec<ModelMessage> = {
-            let split = history_length.min(pending.messages.len());
-            let mut combined = pending.messages[..split].to_vec();
-            combined.extend(preamble_messages);
-            combined.extend(pending.messages[split..].iter().cloned());
-            validate_harness_model_messages(combined)?
-        };
+        let mut messages = pending.messages.clone();
+        if !preamble_messages.is_empty() {
+            let split = history_length.min(messages.len());
+            let tail = messages.split_off(split);
+            messages.extend(preamble_messages);
+            messages.extend(tail);
+        }
+        let mut messages = validate_harness_model_messages(messages)?;
 
         // A resolved session-limit continuation prompt grants a fresh budget or ends the session.
         match apply_session_limit_continuation(
@@ -3128,7 +3133,7 @@ impl<'a> StepExecution<'a> {
         let prompt_messages = input
             .prompt_messages
             .clone()
-            .unwrap_or_else(|| messages.clone());
+            .unwrap_or_else(|| messages.to_vec());
         let projected_prompt = validate_harness_model_messages(match &config.history_projector {
             Some(projector) => projector(&prompt_messages, session.state.as_ref()),
             None => prompt_messages.clone(),
@@ -3220,7 +3225,7 @@ impl<'a> StepExecution<'a> {
                 MemoryCompactionMode::Automatic
             },
             model_id: model_id.clone(),
-            history: input.messages.clone(),
+            history: input.messages.to_vec(),
             principal: auth,
         };
         let open: crate::compaction::CompactionStart = {
@@ -3267,7 +3272,7 @@ impl<'a> StepExecution<'a> {
                         if let Some(ctx) = current_context() {
                             prepare_memory_compaction_with_opening(
                                 &mut ctx.lock(),
-                                before,
+                                before.to_vec(),
                                 state,
                                 accepted,
                             );
@@ -3324,7 +3329,7 @@ impl<'a> StepExecution<'a> {
         };
         let mut next_messages = canonical.memory.clone();
         next_messages.extend(compacted_ordinary);
-        messages = validate_harness_model_messages(next_messages)?;
+        messages = validate_harness_model_messages(next_messages)?.into();
         session = crate::turn_input::finish_compaction(&session, &mut messages, owned_input);
         if input.request_envelope_tokens.is_some() && !input.force {
             // Private provenance markers are not part of the provider's request envelope.
@@ -3348,14 +3353,14 @@ impl<'a> StepExecution<'a> {
             if let Some(ctx) = current_context() {
                 prepare_memory_compaction_with_opening(
                     &mut ctx.lock(),
-                    messages.clone(),
+                    messages.to_vec(),
                     session.state.clone(),
                     opening.lock().clone(),
                 );
             }
             let projected = match &config.history_projector {
                 Some(projector) => projector(&messages, session.state.as_ref()),
-                None => messages.clone(),
+                None => messages.to_vec(),
             };
             emit(
                 StreamEventBody::CompactionCompleted(CompactionCompletedData {
@@ -3425,7 +3430,7 @@ struct ModelCallState<'a> {
     interrupted_usage: Option<crate::turn_tag_state::TokenUsageDelta>,
     store: Option<SharedContext>,
     session: HarnessSession,
-    messages: Vec<ModelMessage>,
+    messages: SessionHistory,
     projected_messages: Vec<ModelMessage>,
     prepared_turn_input: Vec<ModelMessage>,
     turn_client_context: Option<TurnClientContextState>,
@@ -3447,7 +3452,7 @@ struct ModelCallState<'a> {
     request_envelope_tokens: f64,
     compaction_failure: Option<HarnessError>,
     model_call_coordination_tools: HarnessToolMap,
-    current_history: Vec<ModelMessage>,
+    current_history: SessionHistory,
     current_history_state: Option<adam_context::keys::HistoryState>,
     model_messages_len: usize,
     empty_delivery_enabled: bool,
@@ -4690,7 +4695,7 @@ struct HandleStepResultInput<'a> {
     request_envelope_tokens: Option<f64>,
     durable_model_prompt_message_count: Option<usize>,
     quiet_root_model_response: bool,
-    prompt_messages: Vec<ModelMessage>,
+    prompt_messages: SessionHistory,
     result: &'a HarnessStepResult,
     session: HarnessSession,
     coordination_tools: HarnessToolMap,
@@ -5106,7 +5111,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &authorization_origin,
         )?;
         let parked = HarnessSession {
-            history: validate_harness_model_messages(interrupt.history)?,
+            history: validate_harness_model_messages(interrupt.history)?.into(),
             state: Some(crate::clear_context::remember_authorization_coordinates(
                 set_pending_authorization(base_session.state.as_ref(), &interrupt.challenges),
                 &interrupt.challenges,
@@ -5762,7 +5767,7 @@ mod tests {
             &collector,
         ));
         let mut session = test_session();
-        session.history = vec![ModelMessage::user_text("prior")];
+        session.history = vec![ModelMessage::user_text("prior")].into();
         // A continuation resumes an open turn.
         session = set_harness_emission_state(
             &session,
@@ -5996,7 +6001,8 @@ mod tests {
         session.history = vec![
             ModelMessage::user_text("prior"),
             ModelMessage::assistant_text("answer"),
-        ];
+        ]
+        .into();
 
         let result = harness.run_step(session, None).await.unwrap();
 
@@ -6023,7 +6029,8 @@ mod tests {
         session.history = vec![
             ModelMessage::user_text("prior"),
             ModelMessage::assistant_text("answer"),
-        ];
+        ]
+        .into();
 
         let result = harness.run_step(session, None).await.unwrap();
 
@@ -6072,7 +6079,8 @@ mod tests {
         session.history = vec![
             ModelMessage::user_text("prior"),
             ModelMessage::assistant_text("answer"),
-        ];
+        ]
+        .into();
         let admissions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let resets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut context = adam_context::ContextContainer::new();

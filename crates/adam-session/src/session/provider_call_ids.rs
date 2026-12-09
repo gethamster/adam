@@ -16,9 +16,58 @@ fn unavailable() -> SessionError {
     SessionError::message("The retained native provider call identities could not be verified.")
 }
 
+pub(crate) async fn seed(
+    workflow: &WorkflowCtx,
+    writer: &RunWritable,
+    session: &HarnessSession,
+    abort: Option<&CancelToken>,
+) -> SessionResult<ProviderCallIds> {
+    let Some(step) = workflow.session_step_context() else {
+        return seed_legacy(workflow, writer, session, abort).await;
+    };
+    if session.session_id != step.run_id
+        || writer.run_id() != step.run_id
+        || writer.name() != "default"
+    {
+        return Err(unavailable());
+    }
+    if abort.is_some_and(CancelToken::is_cancelled) {
+        return Err(SessionError::TurnCancelled);
+    }
+    let owner = step.owner.as_ref().ok_or_else(unavailable)?;
+    let store = step.engine().store();
+    if !store.session_call_names_imported(&step.run_id).await? {
+        let imported = seed_legacy(workflow, writer, session, abort).await?;
+        store
+            .reserve_session_call_name_owned(&step.run_id, imported.reserved_ids(), None, owner)
+            .await?;
+    }
+    let ids = ProviderCallIds::for_session(session)?;
+    Ok(ids.with_reservation(std::sync::Arc::new(move |raw, known| {
+        let step = step.clone();
+        Box::pin(async move {
+            let owner = step.owner.as_ref().ok_or_else(|| {
+                adam_model::ModelError::other("Native call name owner is unavailable.")
+            })?;
+            step.engine()
+                .store()
+                .reserve_session_call_name_owned(&step.run_id, known, Some(raw), owner)
+                .await
+                .map_err(|_| {
+                    adam_model::ModelError::other(
+                        "The native provider call name could not be reserved.",
+                    )
+                })?
+                .ok_or_else(|| {
+                    adam_model::ModelError::other("The native provider call name was not reserved.")
+                })
+        })
+    })))
+}
+
 /// Reads one fixed physical end in cancellable pages. There is no per-Session history quota.
 /// RunWritable reads do not verify a lease: existing native provider/effect fences still own that.
-pub(crate) async fn seed(
+async fn seed_legacy(
     workflow: &WorkflowCtx,
     writer: &RunWritable,
     session: &HarnessSession,

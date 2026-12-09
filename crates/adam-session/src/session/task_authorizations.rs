@@ -115,6 +115,7 @@ async fn native_source(
         return Err(invalid());
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
         output: marker.output.clone().ok_or_else(invalid)?,
@@ -204,6 +205,7 @@ pub(crate) async fn publish(
         return Ok(());
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?
@@ -263,6 +265,7 @@ pub(crate) async fn publish(
                         return Err(invalid());
                     }
                     let source = SessionCompletedSource {
+                        proof: None,
                         step_id: observation.step_id.clone(),
                         input: observation.input.clone(),
                         output: input.clone(),
@@ -355,6 +358,7 @@ pub(crate) async fn terminal_sources(
             return Err(invalid());
         };
         let source = SessionCompletedSource {
+            proof: None,
             step_id: marker.step_id.clone(),
             input: marker.input.clone(),
             output: marker.output.clone().ok_or_else(invalid)?,

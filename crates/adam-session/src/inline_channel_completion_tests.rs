@@ -97,6 +97,7 @@ async fn bundle(observed: Arc<Observed>, begin: bool) -> CompiledBundle {
 
 fn log(store: SharedStore, run: &str) -> CompletionLog {
     CompletionLog {
+        native: None,
         writable: RunWritable::new(store, run.into(), Some(super::super::NAMESPACE)),
     }
 }

@@ -22,6 +22,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 // Stable across deployments: unfinished records outlive the tool or mount that wrote them.
+#[path = "inline_effect_store.rs"]
+mod indexed;
+
 const NAMESPACE: &str = "eve.internal.inline-completion.v1";
 const PAGE_SIZE: usize = 128;
 const MAX_RECORD_BYTES: usize = 16 * 1024;
@@ -115,6 +118,7 @@ impl CompletionBinding {
 
 #[derive(Clone)]
 pub(crate) struct CompletionLog {
+    native: Option<adam_workflow::StepCtx>,
     writable: RunWritable,
 }
 
@@ -122,10 +126,34 @@ impl CompletionLog {
     pub(crate) fn for_workflow(workflow: &WorkflowCtx) -> Self {
         Self {
             writable: workflow.writable(Some(NAMESPACE)),
+            native: workflow.session_step_context(),
         }
     }
 
     async fn records(&self) -> HarnessResult<BTreeMap<String, (CompletionBinding, bool)>> {
+        if let Some(step) = &self.native {
+            return indexed::pending(self, step).await;
+        }
+        self.legacy_records().await
+    }
+
+    async fn authorization_records(
+        &self,
+        attempts: &[String],
+    ) -> HarnessResult<Vec<(CompletionBinding, bool)>> {
+        if let Some(step) = &self.native {
+            let mut records = Vec::new();
+            for attempt in attempts {
+                if let Some(record) = indexed::authorization(self, step, attempt).await? {
+                    records.push(record);
+                }
+            }
+            return Ok(records);
+        }
+        Ok(self.legacy_records().await?.into_values().collect())
+    }
+
+    async fn legacy_records(&self) -> HarnessResult<BTreeMap<String, (CompletionBinding, bool)>> {
         let tail = self.writable.tail_index().await.map_err(|_| invalid())?;
         let end = tail
             .checked_add(1)
@@ -191,6 +219,9 @@ impl CompletionLog {
     }
 
     async fn append(&self, record: Record) -> HarnessResult<()> {
+        if let Some(step) = &self.native {
+            return indexed::append(self, step, record).await;
+        }
         let bytes = serde_json::to_vec(&record).map_err(|_| invalid())?;
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(invalid());
@@ -205,7 +236,7 @@ impl CompletionLog {
             return Err(invalid());
         }
         Ok(self
-            .records()
+            .legacy_records()
             .await?
             .into_values()
             .filter_map(|(binding, _)| match binding {
@@ -220,6 +251,15 @@ impl CompletionLog {
     }
 
     async fn validate_tool_begin(&self, binding: &Binding) -> HarnessResult<()> {
+        if let Some(step) = &self.native {
+            if indexed::lookup(self, step, &CompletionBinding::Tool(binding.clone()))
+                .await?
+                .is_some()
+            {
+                return Err(boundary(REPLAY_MESSAGE));
+            }
+            return Ok(());
+        }
         let recorded = self.records().await?;
         if recorded.values().any(|(original, _)| {
             matches!(original, CompletionBinding::Tool(original) if original.same_tool_operation(binding))
@@ -242,6 +282,20 @@ impl CompletionLog {
         }
         Ok(())
     }
+}
+
+/// An old execution can enter schema 2 only after every prior outward operation has an ACK.
+/// Reading this legacy fold happens once, before the current cursor is first committed.
+pub(crate) async fn verify_legacy_boundary(
+    store: adam_workflow::SharedStore,
+    run: &str,
+) -> HarnessResult<()> {
+    let log = CompletionLog {
+        writable: RunWritable::new(store, run.into(), Some(NAMESPACE)),
+        native: None,
+    };
+    authorization::validate_session(&log, Some(run)).await?;
+    log.check_admission().await
 }
 
 struct SessionJournal {

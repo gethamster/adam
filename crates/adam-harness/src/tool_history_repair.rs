@@ -4,6 +4,7 @@
 //! history nor a native pending input, workflow run or agent operation owns the call. The
 //! insertion list is chronological across both transforms: position owners must apply it
 //! once against the original history before replacing that history.
+use crate::session_history::SessionHistory;
 use std::collections::HashSet;
 
 use adam_protocol::{
@@ -84,7 +85,7 @@ fn protected_owner_calls(
 }
 
 pub(crate) fn repair_tool_history(
-    messages: &[ModelMessage],
+    messages: impl Into<SessionHistory>,
     ends_request: bool,
     session: &HarnessSession,
     resolved: &[ResolvedInputBatch],
@@ -101,7 +102,7 @@ pub(crate) fn repair_tool_history(
     })
 }
 
-fn repair_local_calls(messages: &[ModelMessage], owners: &HashSet<String>) -> RepairedToolHistory {
+fn repair_local_calls(messages: &SessionHistory, owners: &HashSet<String>) -> RepairedToolHistory {
     let mut protected = crate::tool_loop::extract_tool_result_call_ids(messages);
     protected.extend(owners.iter().cloned());
     let mut seen = HashSet::new();
@@ -128,7 +129,7 @@ fn repair_local_calls(messages: &[ModelMessage], owners: &HashSet<String>) -> Re
             }
         }
     }
-    let mut repaired = messages.to_vec();
+    let mut repaired = messages.clone();
     let mut insertions = Vec::new();
     let mut index = 0;
     while index < repaired.len() {

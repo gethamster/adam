@@ -413,7 +413,7 @@ pub(crate) fn request_owners_verified(
 
 /// Only an actual later native delivery may use Queue text to answer/steer a live hold.
 /// Unknown data never means a fresh delivery; explicit responses and controls stay independent.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) enum HeldAdmission {
     #[default]
     None,
