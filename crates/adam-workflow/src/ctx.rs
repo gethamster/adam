@@ -218,6 +218,7 @@ pub(crate) struct RunState {
     pub cancelled: bool,
     pub random_counter: u64,
     pub body_waker: Option<Waker>,
+    pub session_continuation: Option<crate::session_continuation::ContinuationRuntime>,
 }
 
 impl RunState {
@@ -262,6 +263,65 @@ pub struct WorkflowCtx {
 }
 
 impl WorkflowCtx {
+    /// Capture the actual enclosing native attempt for framework-owned indexed operations.
+    /// Detached callbacks retain this captured owner; they cannot acquire a newer attempt.
+    #[doc(hidden)]
+    pub fn session_step_context(&self) -> Option<StepCtx> {
+        self.session_checkpoint_refs()?;
+        ENCLOSING_STEP
+            .try_with(Clone::clone)
+            .ok()
+            .filter(|step| step.run_id == self.run_id() && step.owner.is_some())
+    }
+
+    pub fn supports_session_continuations(&self) -> bool {
+        self.state.lock().session_continuation.is_some()
+    }
+
+    /// Opens an active hook from a verified native Session continuation without minting a new
+    /// operation. Caller input cannot nominate a hook owned by another run or purpose.
+    pub fn resume_session_hook(
+        &self,
+        token: &str,
+        purpose: HookPurpose,
+    ) -> Result<HookHandle, WorkflowError> {
+        let state = self.state.lock();
+        if state
+            .session_continuation
+            .as_ref()
+            .and_then(|runtime| runtime.resume.as_ref())
+            .is_none()
+        {
+            return Err(WorkflowError::failed(
+                "No saved Session continuation is active.",
+            ));
+        }
+        let id = state
+            .ops
+            .iter()
+            .find_map(|(id, op)| match op {
+                Op::Hook(hook)
+                    if hook.token == token
+                        && hook.purpose == Some(purpose)
+                        && hook.created
+                        && hook.registration == Some(None)
+                        && !hook.dispose_requested =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| {
+                WorkflowError::failed("The saved Session hook could not be verified.")
+            })?;
+        Ok(HookHandle {
+            ctx: self.clone(),
+            id,
+            token: token.into(),
+            step_mode: false,
+        })
+    }
+
     pub fn run_id(&self) -> String {
         self.state.lock().run_id.clone()
     }
@@ -637,6 +697,9 @@ impl Future for StepFuture {
             ))));
         };
         if let Some(outcome) = op.outcome.take() {
+            // The durable row remains authoritative; a consumed operation no longer needs
+            // the session snapshot that was passed to its completed step.
+            op.input = JsonValue::Null;
             return Poll::Ready(outcome);
         }
         op.waker = Some(cx.waker().clone());

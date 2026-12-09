@@ -698,7 +698,8 @@ async fn resumes_an_interrupted_turn_when_the_channel_ignores_the_correction() {
                     json!({ "role": "user", "kind": "user", "content": "Original request" }),
                 )
                 .unwrap(),
-            ],
+            ]
+            .into(),
             ..stub_session()
         },
         &emission_state,
@@ -1322,7 +1323,8 @@ async fn keeps_a_session_scoped_dynamic_model_selection_when_the_first_turn_is_c
                 json!({ "role": "user", "content": announcement, "kind": "user" }),
             )
             .unwrap(),
-        ],
+        ]
+        .into(),
         ..stub_session()
     };
     let mut context = serialized_context(RunMode::Conversation).await;
@@ -2401,7 +2403,7 @@ fn premature_fallback_step() -> HarnessStepRunner {
                 step_index: 0,
                 turn_id: "turn_0".into(),
             }),
-            Some(call.session.history.clone()),
+            Some(call.session.history.to_vec()),
         )
         .await?;
         (call.handle_event)(
@@ -2412,7 +2414,7 @@ fn premature_fallback_step() -> HarnessStepRunner {
                 step_index: 0,
                 turn_id: "turn_0".into(),
             }),
-            Some(call.session.history.clone()),
+            Some(call.session.history.to_vec()),
         )
         .await?;
         (call.handle_event)(
@@ -2422,7 +2424,7 @@ fn premature_fallback_step() -> HarnessStepRunner {
                 step_index: 0,
                 turn_id: "turn_0".into(),
             }),
-            Some(call.session.history.clone()),
+            Some(call.session.history.to_vec()),
         )
         .await?;
         let settled: adam_harness::types::SettledTurn =
@@ -2444,7 +2446,7 @@ fn final_report_step() -> HarnessStepRunner {
                 step_index: 0,
                 turn_id: "turn_1".into(),
             }),
-            Some(call.session.history.clone()),
+            Some(call.session.history.to_vec()),
         )
         .await?;
         (call.handle_event)(
@@ -2455,7 +2457,7 @@ fn final_report_step() -> HarnessStepRunner {
                 step_index: 0,
                 turn_id: "turn_1".into(),
             }),
-            Some(call.session.history.clone()),
+            Some(call.session.history.to_vec()),
         )
         .await?;
         (call.handle_event)(
@@ -2465,7 +2467,7 @@ fn final_report_step() -> HarnessStepRunner {
                 step_index: 0,
                 turn_id: "turn_1".into(),
             }),
-            Some(call.session.history.clone()),
+            Some(call.session.history.to_vec()),
         )
         .await?;
         Ok(StepResult::new(

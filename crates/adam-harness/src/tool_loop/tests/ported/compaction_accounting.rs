@@ -160,7 +160,7 @@ async fn keeps_private_memory_out_of_the_summary_while_retaining_its_attributed_
     // Afford the protected request envelope while forcing actual public-history
     // summarization; an irreducible floor refusal cannot test memory privacy.
     let mut session = accounting_session(0, 2_000);
-    session.history = recalled.history;
+    session.history = recalled.history.into();
     session.history.push(ModelMessage::user_text(format!(
         "ordinary {}",
         "conversation ".repeat(2_000)
@@ -230,7 +230,7 @@ async fn counts_synthesized_pending_input_tool_responses_when_checking_for_compa
     let mut base = accounting_session(10, 101);
     base.compaction.last_known_input_tokens = Some(100);
     base.compaction.last_known_prompt_message_count = Some(1);
-    base.history = vec![ModelMessage::user_text("Previous exact prompt")];
+    base.history = vec![ModelMessage::user_text("Previous exact prompt")].into();
     let request: adam_protocol::InputRequest = serde_json::from_value(json!({
         "action": {
             "callId": "question-call",
@@ -333,7 +333,8 @@ async fn compacts_history_when_dynamic_instructions_grow_the_request_envelope() 
     session.compaction.last_known_prompt_message_count = Some(1);
     session.history = vec![ModelMessage::user_text(
         "earlier conversation ".repeat(1000),
-    )];
+    )]
+    .into();
 
     adam_context::scoped(ctx, harness.run_step(session, Some(user_input("continue"))))
         .await
@@ -426,7 +427,7 @@ async fn counts_dynamic_schemas_resolved_by_step_started_before_calling_the_mode
     let mut session = accounting_session(0, 10_000);
     session.compaction.last_known_input_tokens = Some(8_000);
     session.compaction.last_known_prompt_message_count = Some(1);
-    session.history = vec![ModelMessage::user_text("earlier")];
+    session.history = vec![ModelMessage::user_text("earlier")].into();
 
     adam_context::scoped(
         ctx,
@@ -468,7 +469,7 @@ async fn does_not_count_a_capability_filtered_tool_that_the_provider_never_sees(
     let mut session = accounting_session(0, 10_000);
     session.compaction.last_known_input_tokens = Some(8_000);
     session.compaction.last_known_prompt_message_count = Some(1);
-    session.history = vec![ModelMessage::user_text("earlier")];
+    session.history = vec![ModelMessage::user_text("earlier")].into();
 
     harness
         .run_step(session, Some(user_input("continue")))
@@ -498,7 +499,7 @@ async fn settles_a_compaction_callback_failure_without_reissuing_the_model() {
     }));
     let harness = ToolLoopHarness::new(cfg);
     let mut session = accounting_session(0, 100);
-    session.history = vec![ModelMessage::user_text("history ".repeat(1_000))];
+    session.history = vec![ModelMessage::user_text("history ".repeat(1_000))].into();
     session.compaction.threshold = 100_000;
     session.compaction.last_known_input_tokens = Some(150_000);
     session.compaction.last_known_prompt_message_count = Some(session.history.len());

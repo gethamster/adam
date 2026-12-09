@@ -38,7 +38,7 @@ fn owner(
     }
     let mut found = None;
     let mut ended = false;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -115,6 +115,7 @@ async fn native_source(
         return Err(invalid());
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
         output: marker.output.clone().ok_or_else(invalid)?,
@@ -167,7 +168,7 @@ pub(crate) async fn allows(
 
 pub(crate) fn interaction_owner(state: &DeliveryState, id: &str) -> SessionResult<Option<Owner>> {
     let mut found = None;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -204,6 +205,7 @@ pub(crate) async fn publish(
         return Ok(());
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?
@@ -263,6 +265,7 @@ pub(crate) async fn publish(
                         return Err(invalid());
                     }
                     let source = SessionCompletedSource {
+                        proof: None,
                         step_id: observation.step_id.clone(),
                         input: observation.input.clone(),
                         output: input.clone(),
@@ -355,6 +358,7 @@ pub(crate) async fn terminal_sources(
             return Err(invalid());
         };
         let source = SessionCompletedSource {
+            proof: None,
             step_id: marker.step_id.clone(),
             input: marker.input.clone(),
             output: marker.output.clone().ok_or_else(invalid)?,

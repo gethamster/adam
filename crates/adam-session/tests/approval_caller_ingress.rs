@@ -357,6 +357,12 @@ impl Fixture {
         reason = "native test host bounds Engine drive and failure reads outside durable workflow bodies"
     )]
     async fn drive(&self, session_id: &str) {
+        // Preserve failure evidence for this test's bounded diagnostic if the run terminates.
+        sqlx::query("UPDATE runs SET retention = '\"default\"' WHERE run_id = ?")
+            .bind(session_id)
+            .execute(self.store.pool())
+            .await
+            .unwrap();
         let outcome = tokio::time::timeout(Duration::from_secs(10), self.engine.drive(session_id))
             .await
             .expect("bounded session drive")

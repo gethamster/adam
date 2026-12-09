@@ -33,7 +33,7 @@ fn synthetic_session(session_id: &str, marker: &str, history_depth: usize) -> Ha
             ..Default::default()
         },
         continuation_token: format!("test:{session_id}"),
-        history,
+        history: history.into(),
         session_id: session_id.to_string(),
         ..Default::default()
     }

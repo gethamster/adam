@@ -1,6 +1,6 @@
 //! `harness/hitl/question-input-requests.ts`.
 
-use adam_protocol::{InputRequest, InputResponse, ModelMessage, ToolContentPart, ToolResultOutput};
+use adam_protocol::{InputRequest, InputResponse, ToolContentPart, ToolResultOutput};
 use serde_json::json;
 
 use crate::hitl::pending_input_resolution::{
@@ -119,7 +119,7 @@ pub fn find_answered_question_batches(
 
 pub fn resolve_question_batches(
     batches: &[PendingInputBatch],
-    messages: &mut Vec<ModelMessage>,
+    messages: &mut crate::session_history::SessionHistory,
     responses: &[InputResponse],
 ) {
     for batch in batches {

@@ -109,7 +109,7 @@ pub struct HarnessSession {
     pub compaction: CompactionConfig,
     pub continuation_token: String,
     #[serde(default)]
-    pub history: Vec<ModelMessage>,
+    pub history: crate::session_history::SessionHistory,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<SessionLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,9 +159,12 @@ impl HarnessSession {
             _ => self.clone(),
         }
     }
-    pub fn with_history(&self, history: Vec<ModelMessage>) -> HarnessSession {
+    pub fn with_history(
+        &self,
+        history: impl Into<crate::session_history::SessionHistory>,
+    ) -> HarnessSession {
         HarnessSession {
-            history,
+            history: history.into(),
             ..self.clone()
         }
     }

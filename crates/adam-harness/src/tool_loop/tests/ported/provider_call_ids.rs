@@ -205,7 +205,7 @@ async fn repeated_streamed_and_later_calls_keep_distinct_effects_and_the_origina
         {"role":"user","kind":"user","content":"Earlier completed work"},
         {"role":"assistant","content":[{"type":"tool-call","toolCallId":"repeat_2","toolName":"record","input":{"value":0}}]},
         {"role":"tool","content":[{"type":"tool-result","toolCallId":"repeat_2","toolName":"record","output":{"type":"text","value":"earlier-result"}}]},
-    ]));
+    ])).into();
     let harness = ToolLoopHarness::new(config).with_provider_call_ids(
         crate::provider_call_ids::ProviderCallIds::for_session(&session).unwrap(),
     );

@@ -129,6 +129,7 @@ pub(crate) async fn settle_cancelled_turn_for_owner_step(
         crate::session::cancelled_publication::publish(
             ctx,
             adam_workflow::store::SessionCompletedSource {
+                proof: None,
                 step_id,
                 input,
                 output: value.clone(),

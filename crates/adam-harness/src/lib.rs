@@ -124,3 +124,5 @@ pub mod usage_handoff;
 
 #[doc(hidden)]
 pub mod clear_context;
+
+pub mod session_history;

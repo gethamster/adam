@@ -130,7 +130,8 @@ async fn context_limit_headroom_and_unknown_window_keep_the_actual_request() {
         session.history = vec![
             ModelMessage::user_text("Prior task"),
             ModelMessage::assistant_text("Old bulky evidence. ".repeat(10_000)),
-        ];
+        ]
+        .into();
         session.compaction.recent_window_size = 1;
         let mut input = user_input("current fallback request");
         input.client_context = Some(vec![protected]);
@@ -257,7 +258,7 @@ async fn context_limit_paid_summary_blank_or_late_callback_failure_retains_recei
         }
         let harness = ToolLoopHarness::new(config);
         let mut session = limited_session(Some(10_000), 5_000, "short policy");
-        session.history = vec![ModelMessage::user_text("old evidence ".repeat(10_000))];
+        session.history = vec![ModelMessage::user_text("old evidence ".repeat(10_000))].into();
         session.compaction.recent_window_size = 0;
         let original = session.history.clone();
         let ctx = test_context();
@@ -311,7 +312,7 @@ async fn context_limit_paid_summary_cancel_credits_only_the_completed_native_rec
     );
     config.abort = Some(abort);
     let mut session = test_session();
-    session.history = vec![ModelMessage::user_text("old notes ".repeat(10_000))];
+    session.history = vec![ModelMessage::user_text("old notes ".repeat(10_000))].into();
     session.compaction.threshold = 5_000;
     session.compaction.recent_window_size = 0;
     let ctx = test_context();

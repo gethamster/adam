@@ -52,10 +52,8 @@ pub fn is_user_model_message(message: &ModelMessage) -> bool {
 }
 
 /// Validates that every user-role message is classified before history retains it.
-pub fn validate_harness_model_messages(
-    messages: Vec<ModelMessage>,
-) -> HarnessResult<Vec<ModelMessage>> {
-    for message in &messages {
+pub fn validate_harness_model_messages<H: AsRef<[ModelMessage]>>(messages: H) -> HarnessResult<H> {
+    for message in messages.as_ref() {
         if let ModelMessage::User { kind: None, .. } = message {
             return Err(HarnessError::type_error(
                 "Expected every user-role model message to have a kind.",

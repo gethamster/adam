@@ -28,7 +28,8 @@ fn compaction_session() -> HarnessSession {
     session.history = vec![
         user("Original requester instruction"),
         ModelMessage::assistant_text("Earlier progress"),
-    ];
+    ]
+    .into();
     session.compaction.last_known_input_tokens = Some(150_000);
     session.compaction.last_known_prompt_message_count = Some(session.history.len());
     session.compaction.recent_window_size = 1;

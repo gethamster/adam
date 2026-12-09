@@ -33,7 +33,7 @@ pub(super) fn fact(kind: &str, owner: &JsonValue, data: JsonValue) -> SessionRes
 
 fn introduction(state: &DeliveryState, call: &str) -> SessionResult<Option<JsonValue>> {
     let mut found = None;
-    for entry in &state.records {
+    for entry in state.records.iter() {
         let SessionJournalRecord::Publication(record) = entry else {
             continue;
         };
@@ -137,7 +137,7 @@ pub(crate) async fn allows_settlement(
     {
         return Ok(false);
     }
-    for entry in &state.records {
+    for entry in state.records.iter() {
         if let SessionJournalRecord::Publication(record) = entry
             && super::model_publication::current_facts(record)
                 .map_err(super::step_error)?
@@ -247,7 +247,8 @@ async fn observe(step: &StepCtx, source: SessionCompletedSource) -> SessionResul
                 return Err(invalid());
             }
             let row = super::call_publication::rows(&state)?
-                .remove(&input.call_id)
+                .get(&input.call_id)
+                .cloned()
                 .ok_or_else(invalid)?;
             if !row.started
                 || row.outcome.is_some()
@@ -368,6 +369,7 @@ pub(crate) async fn publish(
     recorded: &JsonValue,
 ) -> SessionResult<()> {
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?
@@ -411,7 +413,7 @@ pub(crate) async fn publish(
                     };
                     let source = completed(&state, &source.step_id)?;
                     let mut introduced = false;
-                    for r in &state.records {
+                    for r in state.records.iter() {
                         if let SessionJournalRecord::Publication(p) = r {
                             introduced |=
                                 super::model_publication::current_facts(p)?.iter().any(|f| {

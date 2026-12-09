@@ -99,7 +99,7 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for BackgroundToolExec
             let scope: Arc<dyn BackgroundToolExecutor> = Arc::new(
                 BackgroundToolExecutionScope::new(session.clone(), self.workflow_ctx.clone())
                     .with_agents(agents)
-                    .with_context(ctx.clone()),
+                    .with_provider_context(ctx),
             );
             ctx.lock().set_virtual_context(
                 &adam_harness::background_tools::BACKGROUND_TOOL_EXECUTOR_KEY,
@@ -217,6 +217,8 @@ pub struct BackgroundToolExecutionScope {
     /// The step's live context: the subagent projection, the dispatch identity and steering all
     /// read it.
     context: Option<SharedContext>,
+    /// The context owns its installed provider; its back-reference must not own the context.
+    provider_context: Option<std::sync::Weak<Mutex<adam_context::ContextContainer>>>,
     initial_session: HarnessSession,
     workflow_ctx: WorkflowCtx,
     inner: Mutex<Inner>,
@@ -227,6 +229,7 @@ impl BackgroundToolExecutionScope {
         Self {
             agents: std::collections::BTreeMap::new(),
             context: None,
+            provider_context: None,
             inner: Mutex::new(Inner {
                 agent_handle_session: initial_session.clone(),
                 agent_handles_changed: false,
@@ -254,6 +257,19 @@ impl BackgroundToolExecutionScope {
         self
     }
 
+    fn with_provider_context(mut self, context: &SharedContext) -> Self {
+        self.provider_context = Some(Arc::downgrade(context));
+        self
+    }
+
+    fn live_context(&self) -> Option<SharedContext> {
+        self.context.clone().or_else(|| {
+            self.provider_context
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+        })
+    }
+
     /// What a successful commit would have produced, when turn cancellation raced a successfully
     /// delegated task (`retainedResult`).
     pub fn retained_result(&self) -> Option<(HarnessSession, Vec<StartedBackgroundTask>)> {
@@ -273,7 +289,7 @@ impl BackgroundToolExecutionScope {
     fn apply(&self, session: &HarnessSession) -> Result<HarnessSession, ToolError> {
         let inner = self.inner.lock();
         let mut next = session.clone();
-        for record in &inner.records {
+        for record in inner.records.iter() {
             let Some(task) = &record.task else { continue };
             if !record.settled {
                 continue;
@@ -331,6 +347,14 @@ impl BackgroundToolExecutionScope {
         options: ToolExecuteOptions,
         tool_input: JsonValue,
     ) -> Result<JsonValue, ToolError> {
+        // Pin the live context for this operation, including detached completion. A scope whose
+        // owning step already ended cannot silently become an anonymous dispatch.
+        let context = self.live_context();
+        if self.provider_context.is_some() && context.is_none() {
+            return Err(ToolError::message(
+                "The background tool's step context has ended.",
+            ));
+        }
         let call_id = options.tool_call_id.clone();
         let mut input_object = adam_harness::background_tools::parse_workflow_tool_input(
             &tool_input,
@@ -379,7 +403,7 @@ impl BackgroundToolExecutionScope {
             },
         };
 
-        let dispatch_context = match &self.context {
+        let dispatch_context = match &context {
             Some(ctx) => {
                 let guard = ctx.lock();
                 create_task_agent_dispatch_context(&guard, read_session_auth(&guard))
@@ -396,7 +420,7 @@ impl BackgroundToolExecutionScope {
                 adam_harness::presentation_text::normalize_presentation_text(&start(&tool_input))
             })
             .filter(|label| !label.is_empty());
-        let activity_observer = self.context.as_ref().and_then(|ctx| {
+        let activity_observer = context.as_ref().and_then(|ctx| {
             ctx.lock()
                 .get(&adam_context::keys::ACTIVITY_OBSERVER_KEY)
                 .cloned()
@@ -467,7 +491,7 @@ impl BackgroundToolExecutionScope {
                         == crate::tasks::parent::subagent_task_projection::SubagentTaskMode::Remote
                         && !has_handle
                     {
-                        let context = self.context.as_ref().ok_or_else(|| {
+                        let context = context.as_ref().ok_or_else(|| {
                             ToolError::message(
                                 "Fresh remote preparation requires its native context.",
                             )
@@ -705,7 +729,8 @@ impl BackgroundToolExecutionScope {
         parent_turn_id: &str,
     ) -> SubagentTaskProjection {
         let empty = adam_context::ContextContainer::new();
-        let guard = self.context.as_ref().map(|ctx| ctx.lock());
+        let context = self.live_context();
+        let guard = context.as_ref().map(|ctx| ctx.lock());
         let container: &adam_context::ContextContainer = match &guard {
             Some(guard) => guard,
             None => &empty,
@@ -722,7 +747,7 @@ impl BackgroundToolExecutionScope {
     }
 
     fn session_auth(&self) -> SessionAuth {
-        match &self.context {
+        match self.live_context() {
             None => SessionAuth::default(),
             Some(ctx) => read_session_auth(&ctx.lock()),
         }
@@ -776,11 +801,11 @@ impl BackgroundToolExecutionScope {
             "Steering a background agent requires the subagent runtime.".to_string()
         })?;
         let session = self.inner.lock().agent_handle_session.clone();
-        let Some(context) = &self.context else {
+        let Some(context) = self.live_context() else {
             return Err("Steering a background agent requires the step context.".into());
         };
         steerer
-            .steer(context, handle, call_id, input, &session)
+            .steer(&context, handle, call_id, input, &session)
             .await
     }
 

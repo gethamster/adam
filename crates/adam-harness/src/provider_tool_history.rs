@@ -1,5 +1,6 @@
 //! `harness/provider-tool-history.ts`.
 
+use crate::session_history::SessionHistory;
 use std::collections::HashSet;
 
 use adam_protocol::{AssistantContentPart, AssistantMessageContent, ModelMessage, ToolContentPart};
@@ -225,7 +226,7 @@ pub(crate) fn awaits_provider_tool_result(messages: &[ModelMessage]) -> bool {
 }
 
 pub(crate) struct RepairedToolHistory {
-    pub messages: Vec<ModelMessage>,
+    pub messages: SessionHistory,
     /// Actual message insertions; owners use these to retain their existing input positions.
     pub insertions: Vec<usize>,
 }
@@ -234,12 +235,13 @@ pub(crate) struct RepairedToolHistory {
 /// Actual results and pending approvals remain authoritative. This pure history repair never
 /// executes a tool or publishes an action settlement (an abandoned attempt has its own owner).
 pub(crate) fn repair_deferred_provider_calls(
-    messages: &[ModelMessage],
+    messages: impl Into<SessionHistory>,
     ends_request: bool,
 ) -> RepairedToolHistory {
-    let answered = crate::tool_loop::extract_tool_result_call_ids(messages);
+    let messages = messages.into();
+    let answered = crate::tool_loop::extract_tool_result_call_ids(&messages);
     let awaited = if ends_request {
-        awaited_provider_tool_call_ids(messages)
+        awaited_provider_tool_call_ids(&messages)
     } else {
         HashSet::new()
     };
@@ -263,7 +265,7 @@ pub(crate) fn repair_deferred_provider_calls(
     // An ambiguous repeated ID cannot select one historical operation for repair.
     let mut seen = HashSet::new();
     let mut repeated = HashSet::new();
-    for message in messages {
+    for message in &messages {
         if let ModelMessage::Assistant {
             content: AssistantMessageContent::Parts(parts),
             ..
@@ -278,22 +280,23 @@ pub(crate) fn repair_deferred_provider_calls(
             }
         }
     }
-    let mut repaired = messages.to_vec();
+    let mut repaired = messages.clone();
     let mut insertions = Vec::new();
     let mut index = 0;
     while index < repaired.len() {
         let ModelMessage::Assistant {
             content: AssistantMessageContent::Parts(parts),
             ..
-        } = &mut repaired[index]
+        } = &repaired[index]
         else {
             index += 1;
             continue;
         };
+        let mut parts = parts.clone();
         let has_local = parts.iter().any(|part| matches!(part, AssistantContentPart::ToolCall { provider_executed, .. } if *provider_executed != Some(true)));
         let mut results = Vec::new();
         if has_local {
-            for part in parts {
+            for part in &mut parts {
                 let AssistantContentPart::ToolCall {
                     tool_call_id,
                     tool_name,
@@ -329,6 +332,9 @@ pub(crate) fn repair_deferred_provider_calls(
             }
         }
         if !results.is_empty() {
+            if let Some(ModelMessage::Assistant { content, .. }) = repaired.get_mut(index) {
+                *content = AssistantMessageContent::Parts(parts);
+            }
             match repaired.get_mut(index + 1) {
                 Some(ModelMessage::Tool { content, .. }) => content.extend(results),
                 _ => {

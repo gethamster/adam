@@ -1,6 +1,7 @@
 //! The tool-loop harness step (`harness/tool-loop.ts`): one model call with inline tools per
 //! step, plus every park, recovery and settlement path around it.
 
+use crate::session_history::SessionHistory;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -991,12 +992,15 @@ fn persist_structured_assistant_turn(
     next
 }
 
-fn replace_session_history(session: &HarnessSession, history: Vec<ModelMessage>) -> HarnessSession {
+fn replace_session_history(
+    session: &HarnessSession,
+    history: impl Into<SessionHistory>,
+) -> HarnessSession {
     if let Some(ctx) = current_context() {
         ctx.lock().delete(&HISTORY_STATE_KEY);
     }
     HarnessSession {
-        history,
+        history: history.into(),
         compaction: session.compaction.without_measurements(),
         ..session.clone()
     }
@@ -1153,7 +1157,7 @@ struct MaybeCompactInput<'a> {
     emit: Option<&'a HarnessEmitFn>,
     emission_state: &'a HarnessEmissionState,
     force: bool,
-    messages: Vec<ModelMessage>,
+    messages: SessionHistory,
     model: &'a SharedModel,
     prompt_messages: Option<Vec<ModelMessage>>,
     request_envelope_tokens: Option<f64>,
@@ -1163,7 +1167,7 @@ struct MaybeCompactInput<'a> {
 
 struct CompactionOutcome {
     compacted: bool,
-    messages: Vec<ModelMessage>,
+    messages: SessionHistory,
     session: HarnessSession,
 }
 
@@ -2006,7 +2010,7 @@ impl<'a> StepExecution<'a> {
                         &mut guard,
                         adam_context::keys::PreparedMemoryPreamble {
                             projector: context_projector(config),
-                            history: parked_session.history.clone(),
+                            history: parked_session.history.to_vec(),
                             input: deferred_input.clone(),
                             state: parked_session.state.clone(),
                         },
@@ -2327,7 +2331,7 @@ impl<'a> StepExecution<'a> {
                     &mut guard,
                     adam_context::keys::PreparedMemoryPreamble {
                         projector: context_projector(config),
-                        history: pending.messages.clone(),
+                        history: pending.messages.to_vec(),
                         input: input_messages,
                         state: pending.session.state.clone(),
                     },
@@ -2418,13 +2422,14 @@ impl<'a> StepExecution<'a> {
         session = crate::held_turn::running(&session, &emission_state)?;
         // Recall and instruction messages precede the pending transcript: its final tool
         // approval response still identifies the original executable approved call.
-        let mut messages: Vec<ModelMessage> = {
-            let split = history_length.min(pending.messages.len());
-            let mut combined = pending.messages[..split].to_vec();
-            combined.extend(preamble_messages);
-            combined.extend(pending.messages[split..].iter().cloned());
-            validate_harness_model_messages(combined)?
-        };
+        let mut messages = pending.messages.clone();
+        if !preamble_messages.is_empty() {
+            let split = history_length.min(messages.len());
+            let tail = messages.split_off(split);
+            messages.extend(preamble_messages);
+            messages.extend(tail);
+        }
+        let mut messages = validate_harness_model_messages(messages)?;
 
         // A resolved session-limit continuation prompt grants a fresh budget or ends the session.
         match apply_session_limit_continuation(
@@ -3128,7 +3133,7 @@ impl<'a> StepExecution<'a> {
         let prompt_messages = input
             .prompt_messages
             .clone()
-            .unwrap_or_else(|| messages.clone());
+            .unwrap_or_else(|| messages.to_vec());
         let projected_prompt = validate_harness_model_messages(match &config.history_projector {
             Some(projector) => projector(&prompt_messages, session.state.as_ref()),
             None => prompt_messages.clone(),
@@ -3220,7 +3225,7 @@ impl<'a> StepExecution<'a> {
                 MemoryCompactionMode::Automatic
             },
             model_id: model_id.clone(),
-            history: input.messages.clone(),
+            history: input.messages.to_vec(),
             principal: auth,
         };
         let open: crate::compaction::CompactionStart = {
@@ -3267,7 +3272,7 @@ impl<'a> StepExecution<'a> {
                         if let Some(ctx) = current_context() {
                             prepare_memory_compaction_with_opening(
                                 &mut ctx.lock(),
-                                before,
+                                before.to_vec(),
                                 state,
                                 accepted,
                             );
@@ -3324,7 +3329,7 @@ impl<'a> StepExecution<'a> {
         };
         let mut next_messages = canonical.memory.clone();
         next_messages.extend(compacted_ordinary);
-        messages = validate_harness_model_messages(next_messages)?;
+        messages = validate_harness_model_messages(next_messages)?.into();
         session = crate::turn_input::finish_compaction(&session, &mut messages, owned_input);
         if input.request_envelope_tokens.is_some() && !input.force {
             // Private provenance markers are not part of the provider's request envelope.
@@ -3348,14 +3353,14 @@ impl<'a> StepExecution<'a> {
             if let Some(ctx) = current_context() {
                 prepare_memory_compaction_with_opening(
                     &mut ctx.lock(),
-                    messages.clone(),
+                    messages.to_vec(),
                     session.state.clone(),
                     opening.lock().clone(),
                 );
             }
             let projected = match &config.history_projector {
                 Some(projector) => projector(&messages, session.state.as_ref()),
-                None => messages.clone(),
+                None => messages.to_vec(),
             };
             emit(
                 StreamEventBody::CompactionCompleted(CompactionCompletedData {
@@ -3425,7 +3430,7 @@ struct ModelCallState<'a> {
     interrupted_usage: Option<crate::turn_tag_state::TokenUsageDelta>,
     store: Option<SharedContext>,
     session: HarnessSession,
-    messages: Vec<ModelMessage>,
+    messages: SessionHistory,
     projected_messages: Vec<ModelMessage>,
     prepared_turn_input: Vec<ModelMessage>,
     turn_client_context: Option<TurnClientContextState>,
@@ -3447,7 +3452,7 @@ struct ModelCallState<'a> {
     request_envelope_tokens: f64,
     compaction_failure: Option<HarnessError>,
     model_call_coordination_tools: HarnessToolMap,
-    current_history: Vec<ModelMessage>,
+    current_history: SessionHistory,
     current_history_state: Option<adam_context::keys::HistoryState>,
     model_messages_len: usize,
     empty_delivery_enabled: bool,
@@ -3746,318 +3751,397 @@ impl<'a> ModelCallState<'a> {
         })
     }
 
-    async fn run_single_model_call(
-        &mut self,
-        opts: &ModelCallOptions,
+    fn run_single_model_call<'call>(
+        &'call mut self,
+        opts: &'call ModelCallOptions,
         attempt_index: u32,
-    ) -> HarnessResult<HarnessStepResult> {
-        let config = self.config;
-        // A failed settlement write cannot let the replacement model run first.
-        if let Some(emit) = &self.emit {
-            if let Some(sink) = crate::usage_handoff::current_session_delivery_sink() {
-                for descriptor in sink.abandoned_provider_calls().await? {
-                    self.attempt_calls.track_provider(descriptor);
+    ) -> futures::future::BoxFuture<'call, HarnessResult<HarnessStepResult>> {
+        // Keep nested model/stream state machines off the worker stack in debug builds.
+        Box::pin(async move {
+            let config = self.config;
+            // A failed settlement write cannot let the replacement model run first.
+            if let Some(emit) = &self.emit {
+                if let Some(sink) = crate::usage_handoff::current_session_delivery_sink() {
+                    for descriptor in sink.abandoned_provider_calls().await? {
+                        self.attempt_calls.track_provider(descriptor);
+                    }
                 }
+                self.attempt_calls.settle(emit).await?;
             }
-            self.attempt_calls.settle(emit).await?;
-        }
-        let mut prepared = self.prepare_model_tools(opts)?;
-        let mut current = self.create_request_messages();
-        let (mut instructions, framed_messages) =
-            self.request_framing(&current, opts, current.non_system_messages());
-        self.request_envelope_tokens = estimate_request_envelope(
-            &self.projected_messages,
-            merge_system_instructions(&instructions).as_ref(),
-            &framed_messages,
-            &tool_specs(&prepared.effective_tools),
-        );
-        let client_context_tail_length = self
-            .turn_client_context
-            .as_ref()
-            .map(|context| self.messages.len().saturating_sub(context.insertion_index));
-        let summary_usage =
-            crate::attempt_usage::SummaryUsage::new(crate::attempt_usage::AttemptUsageOwner {
-                session_id: self.session.session_id.clone(),
-                turn_id: active_turn_id(&self.emission_state),
-                step_index: self.emission_state.step_index,
-                attempt_index,
-                purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
-            });
-        let compaction = if opts.accepted_work_only {
-            CompactionOutcome {
-                compacted: false,
-                messages: self.messages.clone(),
-                session: self.session.clone(),
-            }
-        } else {
-            let input = MaybeCompactInput {
-                summary_usage: Some(&summary_usage),
-                emit: self.emit.as_ref(),
-                emission_state: &self.emission_state,
-                force: false,
-                messages: self.messages.clone(),
-                model: &self.model,
-                prompt_messages: Some(self.create_model_messages(&self.messages)),
-                request_envelope_tokens: Some(self.request_envelope_tokens),
-                session: &self.session,
-            };
-            let execution = StepExecution {
-                provider_call_ids: self.provider_call_ids.clone(),
-                inline_completion_journal: self.inline_completion_journal.clone(),
-                config,
-                generation: self.generation.clone(),
-                attempt_index: 0,
-            };
-            match execution.maybe_compact(input).await {
-                Ok(mut outcome) => {
-                    outcome.session = summary_usage.apply(&outcome.session);
-                    outcome
-                }
-                Err(error) => {
-                    self.session = summary_usage.apply(&self.session);
-                    self.compaction_failure = Some(error.clone());
-                    return Err(error);
-                }
-            }
-        };
-        self.session = compaction.session;
-        if compaction.compacted {
-            self.messages = compaction.messages;
-            if let (Some(context), Some(tail_length)) =
-                (&self.turn_client_context, client_context_tail_length)
-            {
-                let updated = TurnClientContextState {
-                    insertion_index: self.messages.len().saturating_sub(tail_length),
-                    ..context.clone()
-                };
-                self.session = set_turn_client_context_state(&self.session, &updated);
-                self.turn_client_context = Some(updated);
-            }
-            self.session.compaction = self.session.compaction.without_measurements();
-            self.projected_messages = validate_harness_model_messages(normalize_model_messages(
-                &self.project(&self.create_model_messages(&self.messages)),
-            ))?;
-            current = self.create_request_messages();
-            prepared = self.prepare_model_tools(opts)?;
-            let framed = self.request_framing(&current, opts, current.non_system_messages());
-            instructions = framed.0;
+            let mut prepared = self.prepare_model_tools(opts)?;
+            let mut current = self.create_request_messages();
+            let (mut instructions, framed_messages) =
+                self.request_framing(&current, opts, current.non_system_messages());
             self.request_envelope_tokens = estimate_request_envelope(
                 &self.projected_messages,
                 merge_system_instructions(&instructions).as_ref(),
-                &framed.1,
+                &framed_messages,
                 &tool_specs(&prepared.effective_tools),
             );
-        }
-        // New announcements join durable history, so they must not inflate the envelope baseline.
-        self.request_envelope_tokens = (self.request_envelope_tokens
-            - (estimate_tokens(&current.history()) - estimate_tokens(&self.messages)))
-        .max(0.0);
-        if !opts.accepted_work_only {
-            let (request_instructions, request_messages) =
-                self.request_framing(&current, opts, current.non_system_messages());
-            let request_envelope = estimate_request_envelope(
-                &request_messages,
-                merge_system_instructions(&request_instructions).as_ref(),
-                &request_messages,
-                &tool_specs(&prepared.effective_tools),
-            );
-            assert_compacted_history_fits_window(
-                &request_messages,
-                self.session
-                    .agent
-                    .model_reference
-                    .as_ref()
-                    .and_then(|reference| reference.model.context_window_tokens),
-                request_envelope,
-            )?;
-        }
-        self.generation.begin()?;
-        let model_messages = hydrate_sandbox_attachments(current.non_system_messages()).await?;
-        self.model_messages_len = model_messages.len();
-        self.current_history = current.history();
-        self.current_history_state = Some(current.history_state());
-        self.session = crate::turn_input::inserted(&self.session, current.history_insertions())
-            .with_history(self.current_history.clone());
-        self.messages = self.current_history.clone();
-        self.projected_messages = validate_harness_model_messages(normalize_model_messages(
-            &self.project(&self.create_model_messages(&self.messages)),
-        ))?;
-        if let Some(store) = &self.store {
-            store
-                .lock()
-                .set(&HISTORY_STATE_KEY, current.history_state());
-        }
-        crate::applied_session::record(self.session.clone(), None);
-        let (instructions, mut call_messages) =
-            self.request_framing(&current, opts, model_messages);
-
-        // prepareStep: cache and provider metadata.
-        if self.cache_path == PromptCachePath::AnthropicDirect
-            && let Some(marker) = &self.marker
-        {
-            apply_conversation_cache_control(&mut call_messages, marker);
-        }
-        let model_reference = require_session_model_reference(&self.session)?;
-        let provider_options = merge_provider_safety_identifier(
-            &model_reference,
-            reference_provider_options(&model_reference).as_ref(),
-            self.auth.as_ref(),
-        );
-        let provider_options = if self.cache_path == PromptCachePath::GatewayAuto {
-            Some(merge_gateway_auto_caching(provider_options.as_ref()))
-        } else {
-            provider_options
-        };
-
-        let instrumentation = (!opts.accepted_work_only)
-            .then_some(config.instrumentation.as_ref())
-            .flatten();
-        let mut runtime_context = match instrumentation {
-            Some(instrumentation) => instrumentation
-                .resolve_runtime_context(&crate::types::RuntimeContextInput {
-                    emission_state: self.emission_state.clone(),
-                    instructions: merge_system_instructions(&instructions).map(|i| i.content),
-                    message_count: call_messages.len(),
-                    model_input: instrumentation
-                        .captures_model_input()
-                        .then(|| instrumentation_model_input(&instructions, &call_messages)),
+            let client_context_tail_length = self
+                .turn_client_context
+                .as_ref()
+                .map(|context| self.messages.len().saturating_sub(context.insertion_index));
+            let summary_usage =
+                crate::attempt_usage::SummaryUsage::new(crate::attempt_usage::AttemptUsageOwner {
                     session_id: self.session.session_id.clone(),
-                })
-                .unwrap_or_else(|error| {
-                    // eve's runtime-context resolution is warning-only: a throwing resolver never
-                    // breaks the turn, the model call just runs without its contribution.
-                    tracing::warn!(
-                        error.message = %error,
-                        session_id = %self.session.session_id,
-                        "instrumentation runtime context resolver failed"
-                    );
-                    JsonObject::new()
-                }),
-            None => JsonObject::new(),
-        };
-        if let Some(reason) = opts.retry_reason {
-            runtime_context.insert("eve.retry.reason".into(), JsonValue::String(reason.into()));
-        }
-        let attempt = instrumentation.and_then(|instrumentation| {
-            instrumentation.prepare_attempt(crate::types::PrepareAttemptInput {
-                attempt_index,
-                runtime_context,
-                step_index: self.emission_state.step_index,
-                turn_id: active_turn_id(&self.emission_state),
-            })
-        });
+                    turn_id: active_turn_id(&self.emission_state),
+                    step_index: self.emission_state.step_index,
+                    attempt_index,
+                    purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
+                });
+            let compaction = if opts.accepted_work_only {
+                CompactionOutcome {
+                    compacted: false,
+                    messages: self.messages.clone(),
+                    session: self.session.clone(),
+                }
+            } else {
+                let input = MaybeCompactInput {
+                    summary_usage: Some(&summary_usage),
+                    emit: self.emit.as_ref(),
+                    emission_state: &self.emission_state,
+                    force: false,
+                    messages: self.messages.clone(),
+                    model: &self.model,
+                    prompt_messages: Some(self.create_model_messages(&self.messages)),
+                    request_envelope_tokens: Some(self.request_envelope_tokens),
+                    session: &self.session,
+                };
+                let execution = StepExecution {
+                    provider_call_ids: self.provider_call_ids.clone(),
+                    inline_completion_journal: self.inline_completion_journal.clone(),
+                    config,
+                    generation: self.generation.clone(),
+                    attempt_index: 0,
+                };
+                match execution.maybe_compact(input).await {
+                    Ok(mut outcome) => {
+                        outcome.session = summary_usage.apply(&outcome.session);
+                        outcome
+                    }
+                    Err(error) => {
+                        self.session = summary_usage.apply(&self.session);
+                        self.compaction_failure = Some(error.clone());
+                        return Err(error);
+                    }
+                }
+            };
+            self.session = compaction.session;
+            if compaction.compacted {
+                self.messages = compaction.messages;
+                if let (Some(context), Some(tail_length)) =
+                    (&self.turn_client_context, client_context_tail_length)
+                {
+                    let updated = TurnClientContextState {
+                        insertion_index: self.messages.len().saturating_sub(tail_length),
+                        ..context.clone()
+                    };
+                    self.session = set_turn_client_context_state(&self.session, &updated);
+                    self.turn_client_context = Some(updated);
+                }
+                self.session.compaction = self.session.compaction.without_measurements();
+                self.projected_messages =
+                    validate_harness_model_messages(normalize_model_messages(
+                        &self.project(&self.create_model_messages(&self.messages)),
+                    ))?;
+                current = self.create_request_messages();
+                prepared = self.prepare_model_tools(opts)?;
+                let framed = self.request_framing(&current, opts, current.non_system_messages());
+                instructions = framed.0;
+                self.request_envelope_tokens = estimate_request_envelope(
+                    &self.projected_messages,
+                    merge_system_instructions(&instructions).as_ref(),
+                    &framed.1,
+                    &tool_specs(&prepared.effective_tools),
+                );
+            }
+            // New announcements join durable history, so they must not inflate the envelope baseline.
+            self.request_envelope_tokens = (self.request_envelope_tokens
+                - (estimate_tokens(&current.history()) - estimate_tokens(&self.messages)))
+            .max(0.0);
+            if !opts.accepted_work_only {
+                let (request_instructions, request_messages) =
+                    self.request_framing(&current, opts, current.non_system_messages());
+                let request_envelope = estimate_request_envelope(
+                    &request_messages,
+                    merge_system_instructions(&request_instructions).as_ref(),
+                    &request_messages,
+                    &tool_specs(&prepared.effective_tools),
+                );
+                assert_compacted_history_fits_window(
+                    &request_messages,
+                    self.session
+                        .agent
+                        .model_reference
+                        .as_ref()
+                        .and_then(|reference| reference.model.context_window_tokens),
+                    request_envelope,
+                )?;
+            }
+            self.generation.begin()?;
+            let model_messages = hydrate_sandbox_attachments(current.non_system_messages()).await?;
+            self.model_messages_len = model_messages.len();
+            self.current_history = current.history();
+            self.current_history_state = Some(current.history_state());
+            self.session = crate::turn_input::inserted(&self.session, current.history_insertions())
+                .with_history(self.current_history.clone());
+            self.messages = self.current_history.clone();
+            self.projected_messages = validate_harness_model_messages(normalize_model_messages(
+                &self.project(&self.create_model_messages(&self.messages)),
+            ))?;
+            if let Some(store) = &self.store {
+                store
+                    .lock()
+                    .set(&HISTORY_STATE_KEY, current.history_state());
+            }
+            crate::applied_session::record(self.session.clone(), None);
+            let (instructions, mut call_messages) =
+                self.request_framing(&current, opts, model_messages);
 
-        // Freeze the actual owner before opening the provider or invoking stream callbacks.
-        let usage_observation = (!opts.accepted_work_only)
-            .then(|| {
-                crate::attempt_usage::AttemptUsage::reserve(
-                    crate::attempt_usage::AttemptUsageOwner {
-                        purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
-                        session_id: self.session.session_id.clone(),
-                        turn_id: active_turn_id(&self.emission_state),
-                        step_index: self.emission_state.step_index,
-                        attempt_index,
-                    },
-                )
-            })
-            .transpose()?;
-        if usage_observation.is_some() {
-            // A new actual model attempt must not inherit an earlier attempt/summary's usage.
-            self.interrupted_usage = None;
-        }
-        let applied = crate::applied_session::current();
-        if let (Some(applied), Some(observation)) = (&applied, &usage_observation) {
-            applied.observe_usage(observation.clone());
-        }
-        let writer_stop = CancelToken::new();
-        let settings = ModelCallSettings {
-            usage_observation: usage_observation.clone(),
-            inline_completion_journal: self.inline_completion_journal.clone(),
-            model: self.model.clone(),
-            instructions: instructions.clone(),
-            tools: prepared.effective_tools.clone(),
-            approval_resume_tools: prepared.approval_resume_tools.clone(),
-            approval_resume_contexts: self.approval_replay_contexts.clone(),
-            headers: self.attribution_headers.clone(),
-            reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
-            provider_options,
-            max_output_tokens: model_reference.model.max_output_tokens,
-            abort: CancelToken::any([self.generation.signal.clone(), writer_stop.clone()]),
-            approvals_enabled: true,
-        };
-        let background_batch = prepared.background_batch.clone();
-        let advertised_harness_tools = prepared.advertised_harness_tools.clone();
-        let emit_step_started_flag = !opts.suppress_step_started_emission;
-
-        if let (Some(context), Some(install)) = (&self.store, &self.authorization_scope) {
-            crate::authorization::install_native_authorization_scope(
-                &mut context.lock(),
-                install.clone(),
+            // prepareStep: cache and provider metadata.
+            if self.cache_path == PromptCachePath::AnthropicDirect
+                && let Some(marker) = &self.marker
+            {
+                apply_conversation_cache_control(&mut call_messages, marker);
+            }
+            let model_reference = require_session_model_reference(&self.session)?;
+            let provider_options = merge_provider_safety_identifier(
+                &model_reference,
+                reference_provider_options(&model_reference).as_ref(),
+                self.auth.as_ref(),
             );
-        }
-        let signin_calls = self.signin_calls.clone();
-        let completion_report = self.completion_report.clone();
-        self.provider_call_ids.include_session(&self.session)?;
-        let provider_call_ids = self.provider_call_ids.clone();
-        let run = move |settings, messages| {
-            provider_call_ids.sync_scope(|| {
-                crate::model_call::run_prepared_work(
-                    settings,
-                    messages,
-                    signin_calls.clone(),
-                    opts.accepted_work_only,
-                    completion_report.clone(),
-                )
-            })
-        };
+            let provider_options = if self.cache_path == PromptCachePath::GatewayAuto {
+                Some(merge_gateway_auto_caching(provider_options.as_ref()))
+            } else {
+                provider_options
+            };
 
-        let outcome: HarnessResult<HarnessStepResult> = async {
-            if let Some(emit) = self.emit.clone() {
-                if emit_step_started_flag {
-                    emit_step_started(
+            let instrumentation = (!opts.accepted_work_only)
+                .then_some(config.instrumentation.as_ref())
+                .flatten();
+            let mut runtime_context = match instrumentation {
+                Some(instrumentation) => instrumentation
+                    .resolve_runtime_context(&crate::types::RuntimeContextInput {
+                        emission_state: self.emission_state.clone(),
+                        instructions: merge_system_instructions(&instructions).map(|i| i.content),
+                        message_count: call_messages.len(),
+                        model_input: instrumentation
+                            .captures_model_input()
+                            .then(|| instrumentation_model_input(&instructions, &call_messages)),
+                        session_id: self.session.session_id.clone(),
+                    })
+                    .unwrap_or_else(|error| {
+                        // eve's runtime-context resolution is warning-only: a throwing resolver never
+                        // breaks the turn, the model call just runs without its contribution.
+                        tracing::warn!(
+                            error.message = %error,
+                            session_id = %self.session.session_id,
+                            "instrumentation runtime context resolver failed"
+                        );
+                        JsonObject::new()
+                    }),
+                None => JsonObject::new(),
+            };
+            if let Some(reason) = opts.retry_reason {
+                runtime_context.insert("eve.retry.reason".into(), JsonValue::String(reason.into()));
+            }
+            let attempt = instrumentation.and_then(|instrumentation| {
+                instrumentation.prepare_attempt(crate::types::PrepareAttemptInput {
+                    attempt_index,
+                    runtime_context,
+                    step_index: self.emission_state.step_index,
+                    turn_id: active_turn_id(&self.emission_state),
+                })
+            });
+
+            // Freeze the actual owner before opening the provider or invoking stream callbacks.
+            let usage_observation = (!opts.accepted_work_only)
+                .then(|| {
+                    crate::attempt_usage::AttemptUsage::reserve(
+                        crate::attempt_usage::AttemptUsageOwner {
+                            purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
+                            session_id: self.session.session_id.clone(),
+                            turn_id: active_turn_id(&self.emission_state),
+                            step_index: self.emission_state.step_index,
+                            attempt_index,
+                        },
+                    )
+                })
+                .transpose()?;
+            if usage_observation.is_some() {
+                // A new actual model attempt must not inherit an earlier attempt/summary's usage.
+                self.interrupted_usage = None;
+            }
+            let applied = crate::applied_session::current();
+            if let (Some(applied), Some(observation)) = (&applied, &usage_observation) {
+                applied.observe_usage(observation.clone());
+            }
+            let writer_stop = CancelToken::new();
+            let settings = ModelCallSettings {
+                usage_observation: usage_observation.clone(),
+                inline_completion_journal: self.inline_completion_journal.clone(),
+                model: self.model.clone(),
+                instructions: instructions.clone(),
+                tools: prepared.effective_tools.clone(),
+                approval_resume_tools: prepared.approval_resume_tools.clone(),
+                approval_resume_contexts: self.approval_replay_contexts.clone(),
+                headers: self.attribution_headers.clone(),
+                reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
+                provider_options,
+                max_output_tokens: model_reference.model.max_output_tokens,
+                abort: CancelToken::any([self.generation.signal.clone(), writer_stop.clone()]),
+                approvals_enabled: true,
+            };
+            let background_batch = prepared.background_batch.clone();
+            let advertised_harness_tools = prepared.advertised_harness_tools.clone();
+            let emit_step_started_flag = !opts.suppress_step_started_emission;
+
+            if let (Some(context), Some(install)) = (&self.store, &self.authorization_scope) {
+                crate::authorization::install_native_authorization_scope(
+                    &mut context.lock(),
+                    install.clone(),
+                );
+            }
+            let signin_calls = self.signin_calls.clone();
+            let completion_report = self.completion_report.clone();
+            self.provider_call_ids.include_session(&self.session)?;
+            let provider_call_ids = self.provider_call_ids.clone();
+            let run = move |settings, messages| {
+                provider_call_ids.sync_scope(|| {
+                    crate::model_call::run_prepared_work(
+                        settings,
+                        messages,
+                        signin_calls.clone(),
+                        opts.accepted_work_only,
+                        completion_report.clone(),
+                    )
+                })
+            };
+
+            let outcome: HarnessResult<HarnessStepResult> = async {
+                if let Some(emit) = self.emit.clone() {
+                    if emit_step_started_flag {
+                        emit_step_started(
+                            &emit,
+                            &self.emission_state,
+                            model_reference.id(),
+                            Some(call_messages.clone()),
+                        )
+                        .await?;
+                    }
+                    if let Some(observation) = &usage_observation {
+                        observation.set_model_reference(model_reference.id())?;
+                        observation.mark_public_start();
+                    }
+                    if !opts.accepted_work_only
+                        && let Some(attempt) = &attempt
+                    {
+                        attempt.start(model_reference.id()).await;
+                    }
+                    let hidden_runtime_action_tool_names: Vec<String> = config
+                        .tools
+                        .iter()
+                        .filter(|(name, tool)| {
+                            tool.runtime_action.is_some()
+                                && !advertised_harness_tools.contains_key(*name)
+                        })
+                        .map(|(name, _)| name.clone())
+                        .collect();
+                    let mut excluded: HashSet<String> = HashSet::from([
+                        ASK_QUESTION_TOOL_NAME.to_string(),
+                        FINAL_OUTPUT_TOOL_NAME.to_string(),
+                    ]);
+                    excluded.extend(hidden_runtime_action_tool_names);
+                    let (stream, outcome) = run(settings, call_messages.clone()).into_parts();
+                    let emitted = emit_stream_content(
                         &emit,
                         &self.emission_state,
-                        model_reference.id(),
-                        Some(call_messages.clone()),
+                        stream,
+                        Some(&StreamActionEmissionOptions {
+                            attempt_calls: Some(self.attempt_calls.clone()),
+                            result_origins: self.signin_origins.clone(),
+                            excluded_action_tool_names: excluded.clone(),
+                            tools: advertised_harness_tools.clone(),
+                        }),
                     )
                     .await?;
+                    throw_if_turn_aborted(config.abort.as_ref())?;
+                    self.generation.check()?;
+                    let step_result = outcome.wait().await?;
+                    if !opts.accepted_work_only {
+                        self.observe_call_end(&step_result, &background_batch)?;
+                    }
+                    if step_result.finish_reason == adam_model::FinishReason::ContentFilter {
+                        return Err(HarnessError::ContentFiltered {
+                            generation_id: read_gateway_generation_id(
+                                step_result.provider_metadata.as_ref(),
+                            ),
+                        });
+                    }
+                    if self.is_unusable_empty_response(&step_result)
+                        && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
+                        && emitted.inline_authorization_results.is_empty()
+                        && emitted.trailing_inline_tool_result_parts.is_empty()
+                    {
+                        return Err(HarnessError::EmptyModelResponse { cause: None });
+                    }
+                    if !opts.accepted_work_only {
+                        // A kept inline result is not a successful provider disposition. Publish
+                        // the existing StepCompleted boundary with the failed native fact in place.
+                        if step_result.interrupted.is_some()
+                            && let Some(observation) = &usage_observation
+                        {
+                            observation.mark_model_terminal(
+                                crate::usage_handoff::ModelAttemptOutcome::Failed,
+                            );
+                        }
+                        emit_step_actions(
+                            &emit,
+                            &self.emission_state,
+                            &step_result,
+                            &emitted.emitted_action_call_ids,
+                            &emitted.invalid_input_tool_call_ids,
+                            &excluded,
+                            &emitted.handled_inline_tool_result_call_ids,
+                            &advertised_harness_tools,
+                        )
+                        .await?;
+                        if step_result.interrupted.is_none()
+                            && let Some(observation) = &usage_observation
+                        {
+                            observation.mark_model_terminal(
+                                crate::usage_handoff::ModelAttemptOutcome::Completed,
+                            );
+                        }
+                    }
+                    let mut result = step_result;
+                    for authorization in emitted.inline_authorization_results {
+                        result
+                            .tool_results
+                            .retain(|r| r.tool_call_id != authorization.tool_call_id);
+                        result.tool_results.push(authorization);
+                    }
+                    result.response_messages = append_missing_tool_result_messages(
+                        &emitted.trailing_inline_tool_result_parts,
+                        &result.response_messages,
+                    );
+                    result
+                        .invalid_input_tool_call_ids
+                        .extend(emitted.invalid_input_tool_call_ids);
+                    return Ok(result);
                 }
-                if let Some(observation) = &usage_observation {
-                    observation.set_model_reference(model_reference.id())?;
-                    observation.mark_public_start();
+                let (mut stream, outcome) = run(settings, call_messages.clone()).into_parts();
+                use futures::StreamExt;
+                let mut stream_error: Option<HarnessError> = None;
+                while let Some(part) = stream.next().await {
+                    if let crate::model_call::HarnessStreamPart::Error(error) = part {
+                        stream_error = Some(error);
+                    }
                 }
-                if !opts.accepted_work_only
-                    && let Some(attempt) = &attempt
-                {
-                    attempt.start(model_reference.id()).await;
+                if let Some(error) = stream_error {
+                    return Err(error);
                 }
-                let hidden_runtime_action_tool_names: Vec<String> = config
-                    .tools
-                    .iter()
-                    .filter(|(name, tool)| {
-                        tool.runtime_action.is_some()
-                            && !advertised_harness_tools.contains_key(*name)
-                    })
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                let mut excluded: HashSet<String> = HashSet::from([
-                    ASK_QUESTION_TOOL_NAME.to_string(),
-                    FINAL_OUTPUT_TOOL_NAME.to_string(),
-                ]);
-                excluded.extend(hidden_runtime_action_tool_names);
-                let (stream, outcome) = run(settings, call_messages.clone()).into_parts();
-                let emitted = emit_stream_content(
-                    &emit,
-                    &self.emission_state,
-                    stream,
-                    Some(&StreamActionEmissionOptions {
-                        attempt_calls: Some(self.attempt_calls.clone()),
-                        result_origins: self.signin_origins.clone(),
-                        excluded_action_tool_names: excluded.clone(),
-                        tools: advertised_harness_tools.clone(),
-                    }),
-                )
-                .await?;
                 throw_if_turn_aborted(config.abort.as_ref())?;
                 self.generation.check()?;
                 let step_result = outcome.wait().await?;
@@ -4073,179 +4157,107 @@ impl<'a> ModelCallState<'a> {
                 }
                 if self.is_unusable_empty_response(&step_result)
                     && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
-                    && emitted.inline_authorization_results.is_empty()
-                    && emitted.trailing_inline_tool_result_parts.is_empty()
                 {
                     return Err(HarnessError::EmptyModelResponse { cause: None });
                 }
-                if !opts.accepted_work_only {
-                    // A kept inline result is not a successful provider disposition. Publish
-                    // the existing StepCompleted boundary with the failed native fact in place.
-                    if step_result.interrupted.is_some()
-                        && let Some(observation) = &usage_observation
-                    {
+                if let Some(observation) = &usage_observation {
+                    let outcome = if !opts.accepted_work_only && step_result.interrupted.is_some() {
+                        crate::usage_handoff::ModelAttemptOutcome::Failed
+                    } else {
+                        crate::usage_handoff::ModelAttemptOutcome::Completed
+                    };
+                    observation.mark_model_terminal(outcome);
+                }
+                Ok(step_result)
+            }
+            .await;
+            // Every actual disposition consumes this attempt's latest typed Finish once, even
+            // when filtering, stream delivery, steering or cancellation discarded the answer.
+            if let Some(usage) = usage_observation
+                .as_ref()
+                .and_then(|observation| observation.take_for_call())
+            {
+                self.interrupted_usage = Some(usage.delta());
+                self.session = usage.apply(&self.session);
+            }
+            if let Some(applied) = &applied {
+                applied.credit_usage();
+            }
+            if let Err(error) = &outcome
+                && crate::session_stream_write_error::find_session_stream_write_error(error)
+                    .is_some()
+            {
+                writer_stop.cancel();
+                if let Some(attempt) = &attempt {
+                    attempt.abandon().await;
+                }
+                throw_if_session_stream_dead(error)?;
+            }
+            let mut outcome = outcome;
+            if let Some(emit) = &self.emit {
+                match &outcome {
+                    Ok(result) if result.interrupted.is_none() => self.attempt_calls.clear(),
+                    _ => {
+                        if let Ok(result) = &outcome {
+                            self.attempt_calls.retain_step(result);
+                        }
+                        let critical = outcome
+                            .as_ref()
+                            .err()
+                            .is_some_and(HarnessError::is_boundary_hook);
+                        if let Err(error) = self.attempt_calls.settle(emit).await
+                            && !critical
+                        {
+                            outcome = Err(error);
+                        }
+                    }
+                }
+            }
+            if let Err(error) = &outcome
+                && crate::session_stream_write_error::find_session_stream_write_error(error)
+                    .is_some()
+            {
+                writer_stop.cancel();
+                if let Some(attempt) = &attempt {
+                    attempt.abandon().await;
+                }
+                throw_if_session_stream_dead(error)?;
+            }
+            let result = match outcome {
+                Ok(result) => {
+                    if let Some(attempt) = &attempt {
+                        match &result.interrupted {
+                            Some(interrupted) => attempt.fail(&interrupted.0).await,
+                            None => attempt.complete().await,
+                        }
+                    }
+                    Ok(result)
+                }
+                Err(error) => {
+                    let terminal_rejected = self.terminal_publication_rejected();
+                    if let Some(observation) = &usage_observation {
                         observation
                             .mark_model_terminal(crate::usage_handoff::ModelAttemptOutcome::Failed);
                     }
-                    emit_step_actions(
-                        &emit,
-                        &self.emission_state,
-                        &step_result,
-                        &emitted.emitted_action_call_ids,
-                        &emitted.invalid_input_tool_call_ids,
-                        &excluded,
-                        &emitted.handled_inline_tool_result_call_ids,
-                        &advertised_harness_tools,
-                    )
-                    .await?;
-                    if step_result.interrupted.is_none()
-                        && let Some(observation) = &usage_observation
-                    {
-                        observation.mark_model_terminal(
-                            crate::usage_handoff::ModelAttemptOutcome::Completed,
-                        );
+                    if let Some(attempt) = &attempt {
+                        if self.generation.interrupted() && !terminal_rejected {
+                            attempt.complete().await;
+                        } else {
+                            attempt.fail(&error).await;
+                        }
                     }
+                    if terminal_rejected {
+                        return Err(error);
+                    }
+                    self.generation.check()?;
+                    Err(rethrow_no_output_as_empty_response(error))
                 }
-                let mut result = step_result;
-                for authorization in emitted.inline_authorization_results {
-                    result
-                        .tool_results
-                        .retain(|r| r.tool_call_id != authorization.tool_call_id);
-                    result.tool_results.push(authorization);
-                }
-                result.response_messages = append_missing_tool_result_messages(
-                    &emitted.trailing_inline_tool_result_parts,
-                    &result.response_messages,
-                );
-                result
-                    .invalid_input_tool_call_ids
-                    .extend(emitted.invalid_input_tool_call_ids);
-                return Ok(result);
-            }
-            let (mut stream, outcome) = run(settings, call_messages.clone()).into_parts();
-            use futures::StreamExt;
-            let mut stream_error: Option<HarnessError> = None;
-            while let Some(part) = stream.next().await {
-                if let crate::model_call::HarnessStreamPart::Error(error) = part {
-                    stream_error = Some(error);
-                }
-            }
-            if let Some(error) = stream_error {
-                return Err(error);
-            }
-            throw_if_turn_aborted(config.abort.as_ref())?;
-            self.generation.check()?;
-            let step_result = outcome.wait().await?;
-            if !opts.accepted_work_only {
-                self.observe_call_end(&step_result, &background_batch)?;
-            }
-            if step_result.finish_reason == adam_model::FinishReason::ContentFilter {
-                return Err(HarnessError::ContentFiltered {
-                    generation_id: read_gateway_generation_id(
-                        step_result.provider_metadata.as_ref(),
-                    ),
-                });
-            }
-            if self.is_unusable_empty_response(&step_result)
-                && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
-            {
-                return Err(HarnessError::EmptyModelResponse { cause: None });
-            }
+            };
             if let Some(observation) = &usage_observation {
-                let outcome = if !opts.accepted_work_only && step_result.interrupted.is_some() {
-                    crate::usage_handoff::ModelAttemptOutcome::Failed
-                } else {
-                    crate::usage_handoff::ModelAttemptOutcome::Completed
-                };
-                observation.mark_model_terminal(outcome);
+                observation.publish_terminal().await?;
             }
-            Ok(step_result)
-        }
-        .await;
-        // Every actual disposition consumes this attempt's latest typed Finish once, even
-        // when filtering, stream delivery, steering or cancellation discarded the answer.
-        if let Some(usage) = usage_observation
-            .as_ref()
-            .and_then(|observation| observation.take_for_call())
-        {
-            self.interrupted_usage = Some(usage.delta());
-            self.session = usage.apply(&self.session);
-        }
-        if let Some(applied) = &applied {
-            applied.credit_usage();
-        }
-        if let Err(error) = &outcome
-            && crate::session_stream_write_error::find_session_stream_write_error(error).is_some()
-        {
-            writer_stop.cancel();
-            if let Some(attempt) = &attempt {
-                attempt.abandon().await;
-            }
-            throw_if_session_stream_dead(error)?;
-        }
-        let mut outcome = outcome;
-        if let Some(emit) = &self.emit {
-            match &outcome {
-                Ok(result) if result.interrupted.is_none() => self.attempt_calls.clear(),
-                _ => {
-                    if let Ok(result) = &outcome {
-                        self.attempt_calls.retain_step(result);
-                    }
-                    let critical = outcome
-                        .as_ref()
-                        .err()
-                        .is_some_and(HarnessError::is_boundary_hook);
-                    if let Err(error) = self.attempt_calls.settle(emit).await
-                        && !critical
-                    {
-                        outcome = Err(error);
-                    }
-                }
-            }
-        }
-        if let Err(error) = &outcome
-            && crate::session_stream_write_error::find_session_stream_write_error(error).is_some()
-        {
-            writer_stop.cancel();
-            if let Some(attempt) = &attempt {
-                attempt.abandon().await;
-            }
-            throw_if_session_stream_dead(error)?;
-        }
-        let result = match outcome {
-            Ok(result) => {
-                if let Some(attempt) = &attempt {
-                    match &result.interrupted {
-                        Some(interrupted) => attempt.fail(&interrupted.0).await,
-                        None => attempt.complete().await,
-                    }
-                }
-                Ok(result)
-            }
-            Err(error) => {
-                let terminal_rejected = self.terminal_publication_rejected();
-                if let Some(observation) = &usage_observation {
-                    observation
-                        .mark_model_terminal(crate::usage_handoff::ModelAttemptOutcome::Failed);
-                }
-                if let Some(attempt) = &attempt {
-                    if self.generation.interrupted() && !terminal_rejected {
-                        attempt.complete().await;
-                    } else {
-                        attempt.fail(&error).await;
-                    }
-                }
-                if terminal_rejected {
-                    return Err(error);
-                }
-                self.generation.check()?;
-                Err(rethrow_no_output_as_empty_response(error))
-            }
-        };
-        if let Some(observation) = &usage_observation {
-            observation.publish_terminal().await?;
-        }
-        result
+            result
+        })
     }
 
     /// `onLanguageModelCallEnd`: registers completed background calls.
@@ -4274,60 +4286,62 @@ impl<'a> ModelCallState<'a> {
         Ok(())
     }
 
-    async fn run_one_model_call(
+    fn run_one_model_call(
         &mut self,
         opts: ModelCallOptions,
-    ) -> HarnessResult<HarnessStepResult> {
-        let signal = self.generation.signal.clone();
-        let mut attempt: u32 = 1;
-        loop {
-            if signal.is_cancelled() {
-                return Err(if self.generation.interrupted() {
-                    HarnessError::GenerationSteered
-                } else {
-                    HarnessError::turn_cancelled()
-                });
-            }
-            let attempt_index = *self.attempt_index;
-            *self.attempt_index += 1;
-            let call_opts = ModelCallOptions {
-                suppress_step_started_emission: if attempt == 1 {
-                    opts.suppress_step_started_emission
-                } else {
-                    true
-                },
-                ..opts.clone()
-            };
-            match self.run_single_model_call(&call_opts, attempt_index).await {
-                Ok(result) => return Ok(result),
-                Err(error) => {
-                    if self.terminal_publication_rejected() {
-                        return Err(error);
+    ) -> futures::future::BoxFuture<'_, HarnessResult<HarnessStepResult>> {
+        Box::pin(async move {
+            let signal = self.generation.signal.clone();
+            let mut attempt: u32 = 1;
+            loop {
+                if signal.is_cancelled() {
+                    return Err(if self.generation.interrupted() {
+                        HarnessError::GenerationSteered
+                    } else {
+                        HarnessError::turn_cancelled()
+                    });
+                }
+                let attempt_index = *self.attempt_index;
+                *self.attempt_index += 1;
+                let call_opts = ModelCallOptions {
+                    suppress_step_started_emission: if attempt == 1 {
+                        opts.suppress_step_started_emission
+                    } else {
+                        true
+                    },
+                    ..opts.clone()
+                };
+                match self.run_single_model_call(&call_opts, attempt_index).await {
+                    Ok(result) => return Ok(result),
+                    Err(error) => {
+                        if self.terminal_publication_rejected() {
+                            return Err(error);
+                        }
+                        throw_if_session_stream_dead(&error)?;
+                        if signal.is_cancelled() {
+                            return Err(error);
+                        }
+                        if error.is_boundary_hook()
+                            || self.compaction_failure.is_some()
+                            || attempt == MODEL_CALL_MAX_ATTEMPTS
+                            || classify_model_call_error(&error) != ModelCallErrorClass::Retry
+                        {
+                            return Err(error);
+                        }
+                        let delay_ms = MODEL_CALL_RETRY_BASE_DELAY_MS * 2u64.pow(attempt - 1)
+                            + (self.config.clock.random_unit() * 250.0).floor() as u64;
+                        tracing::warn!(attempt, delay_ms, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, error = %error, "model call failed transiently — retrying");
+                        // Steering (through the generation's listener) or cancellation wakes the
+                        // backoff immediately.
+                        tokio::select! {
+                            () = self.config.clock.sleep(delay_ms) => {}
+                            () = signal.cancelled() => {}
+                        }
+                        attempt += 1;
                     }
-                    throw_if_session_stream_dead(&error)?;
-                    if signal.is_cancelled() {
-                        return Err(error);
-                    }
-                    if error.is_boundary_hook()
-                        || self.compaction_failure.is_some()
-                        || attempt == MODEL_CALL_MAX_ATTEMPTS
-                        || classify_model_call_error(&error) != ModelCallErrorClass::Retry
-                    {
-                        return Err(error);
-                    }
-                    let delay_ms = MODEL_CALL_RETRY_BASE_DELAY_MS * 2u64.pow(attempt - 1)
-                        + (self.config.clock.random_unit() * 250.0).floor() as u64;
-                    tracing::warn!(attempt, delay_ms, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, error = %error, "model call failed transiently — retrying");
-                    // Steering (through the generation's listener) or cancellation wakes the
-                    // backoff immediately.
-                    tokio::select! {
-                        () = self.config.clock.sleep(delay_ms) => {}
-                        () = signal.cancelled() => {}
-                    }
-                    attempt += 1;
                 }
             }
-        }
+        })
     }
 
     /// The call options without the provider tools a gateway rejected, or `None` when the
@@ -4690,7 +4704,7 @@ struct HandleStepResultInput<'a> {
     request_envelope_tokens: Option<f64>,
     durable_model_prompt_message_count: Option<usize>,
     quiet_root_model_response: bool,
-    prompt_messages: Vec<ModelMessage>,
+    prompt_messages: SessionHistory,
     result: &'a HarnessStepResult,
     session: HarnessSession,
     coordination_tools: HarnessToolMap,
@@ -5106,7 +5120,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &authorization_origin,
         )?;
         let parked = HarnessSession {
-            history: validate_harness_model_messages(interrupt.history)?,
+            history: validate_harness_model_messages(interrupt.history)?.into(),
             state: Some(crate::clear_context::remember_authorization_coordinates(
                 set_pending_authorization(base_session.state.as_ref(), &interrupt.challenges),
                 &interrupt.challenges,
@@ -5762,7 +5776,7 @@ mod tests {
             &collector,
         ));
         let mut session = test_session();
-        session.history = vec![ModelMessage::user_text("prior")];
+        session.history = vec![ModelMessage::user_text("prior")].into();
         // A continuation resumes an open turn.
         session = set_harness_emission_state(
             &session,
@@ -5996,7 +6010,8 @@ mod tests {
         session.history = vec![
             ModelMessage::user_text("prior"),
             ModelMessage::assistant_text("answer"),
-        ];
+        ]
+        .into();
 
         let result = harness.run_step(session, None).await.unwrap();
 
@@ -6023,7 +6038,8 @@ mod tests {
         session.history = vec![
             ModelMessage::user_text("prior"),
             ModelMessage::assistant_text("answer"),
-        ];
+        ]
+        .into();
 
         let result = harness.run_step(session, None).await.unwrap();
 
@@ -6072,7 +6088,8 @@ mod tests {
         session.history = vec![
             ModelMessage::user_text("prior"),
             ModelMessage::assistant_text("answer"),
-        ];
+        ]
+        .into();
         let admissions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let resets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut context = adam_context::ContextContainer::new();

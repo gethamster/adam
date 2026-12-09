@@ -39,7 +39,7 @@ pub(super) fn owned_input(
     call: &str,
 ) -> SessionResult<Option<crate::tools::workflow::WorkflowToolRunInput>> {
     let mut found = None;
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -63,6 +63,7 @@ pub(super) fn completed(state: &DeliveryState, id: &str) -> SessionResult<Sessio
         .find(|s| s.step_id == id && s.status == StepStatus::Completed)
         .ok_or_else(invalid)?;
     let source = SessionCompletedSource {
+        proof: None,
         step_id: s.step_id.clone(),
         input: s.input.clone(),
         output: s.output.clone().ok_or_else(invalid)?,
@@ -162,6 +163,7 @@ async fn observe(
         };
     };
     let source = SessionCompletedSource {
+        proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
         output: marker.output.clone().ok_or_else(invalid)?,
@@ -185,7 +187,7 @@ async fn observe(
     let turn_id =
         super::delivery_state::relay_owner_turn(state, &expected.turn_id)?.ok_or_else(invalid)?;
     let mut ended = false;
-    for record in &state.records {
+    for record in state.records.iter() {
         if let SessionJournalRecord::Publication(record) = record {
             ended |= matches!(&state.source_binding(record)?.detail,SourceDetail::WorkflowEnded{call_id} if call_id==&input.call_id);
         }
@@ -251,6 +253,7 @@ pub(crate) async fn publish(
         return Ok(());
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
             .ok_or_else(invalid)?

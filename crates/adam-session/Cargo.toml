@@ -42,7 +42,7 @@ rand = "0.9"
 [features]
 # Test-only seams on `TurnStepDependencies` (a per-step compiled-bundle override). Enabled for
 # this crate's own integration tests through the self dev-dependency below; never in production.
-test-seams = []
+test-seams = ["adam-workflow/test-seams"]
 
 [dev-dependencies]
 sqlx.workspace = true

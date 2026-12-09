@@ -107,6 +107,9 @@ pub enum StepError {
     /// Never retried; bubbles into the workflow as a failed step.
     #[error("{0}")]
     Fatal(String),
+    /// A native failure whose stable classification must survive the step/run boundary.
+    #[error("{0}")]
+    FatalStructured(Box<StructuredError>),
     /// Retried after `retry_after` (or the default backoff).
     #[error("{message}")]
     Retryable {
@@ -135,11 +138,12 @@ impl StepError {
         match self {
             StepError::OwnershipLost => "Execution ownership was lost",
             StepError::Fatal(m) | StepError::Failed(m) => m,
+            StepError::FatalStructured(error) => &error.message,
             StepError::Retryable { message, .. } => message,
         }
     }
     pub fn is_fatal(&self) -> bool {
-        matches!(self, StepError::Fatal(_))
+        matches!(self, StepError::Fatal(_) | StepError::FatalStructured(_))
     }
 }
 

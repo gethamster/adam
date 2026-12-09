@@ -9,8 +9,10 @@
 pub mod accepted_deployment;
 pub mod admission;
 pub(crate) mod cancelled_publication;
+pub mod checkpoint_store;
 #[path = "compaction_identity.rs"]
 pub(crate) mod compaction_identity;
+pub(crate) mod continuation;
 pub(crate) mod delivery_publication;
 #[doc(hidden)]
 pub mod delivery_receipts;
@@ -25,10 +27,12 @@ mod external_turn_auth;
 pub mod finalization;
 mod held_caller;
 pub(crate) mod held_request_admission;
+pub mod history_store;
 pub mod hook_tokens;
 pub mod input_queue;
 pub mod instrumentation;
 pub(crate) mod interrupted_turn;
+pub(crate) mod native_step_effect;
 pub(crate) mod nested_question_answers;
 pub(crate) mod nested_workflow_authorizations;
 pub mod next_input;
@@ -45,9 +49,11 @@ pub mod timeout_control;
 pub mod timeout_steps;
 pub mod timeout_workflow;
 pub mod turn;
+mod turn_outcome_current;
 pub mod turn_principal;
 pub mod turn_step;
 pub(crate) mod turn_step_checkpoint;
+pub(crate) mod turn_step_codec;
 pub(crate) mod turn_step_progress;
 pub mod turn_step_result;
 pub mod turn_step_types;
@@ -166,7 +172,7 @@ pub fn create_session(
             ..Default::default()
         }),
         continuation_token: input.continuation_token.clone(),
-        history: turn_agent.initial_messages.clone(),
+        history: turn_agent.initial_messages.clone().into(),
         limits: None,
         output_schema: input.output_schema.clone(),
         root_session_id: input.root_session_id.clone(),

@@ -273,7 +273,8 @@ async fn clear_strict_failure_preserves_history_and_does_not_discard_task_delive
                 .clone();
             session.history = vec![adam_protocol::ModelMessage::user_text(
                 "keep private history",
-            )];
+            )]
+            .into();
             let durable = adam_session::durable_session_store::replace_durable_session_snapshot(
                 &session_state("strict-clear-failure", &["failed-clear"]),
                 &session,

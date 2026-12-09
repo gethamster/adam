@@ -23,7 +23,7 @@ use crate::model::*;
 #[path = "callback_hook_replay_tests.rs"]
 mod callback_hook_replay_tests;
 use crate::store::{
-    ExecutionOwner, RunLease, SharedStore, StepAttempt, StoreNotice, load_all_events,
+    ExecutionOwner, RunLease, SharedStore, StepAttempt, StoreNotice, compact_replay_event,
 };
 
 /// All executor-origin journal mutations retain the acquisition that started this executor.
@@ -197,14 +197,64 @@ async fn execute_run_inner(
         return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
     };
 
-    let mut events = load_all_events(store.as_ref(), &run_id).await?;
+    // Native Session recovery selects one cursor and a bounded event suffix. A workflow that
+    // does not understand this cursor must never fall back to replaying the original input.
+    let saved_cursor = if store.supports_session_cursor() {
+        store.load_session_cursor(&run_id).await?
+    } else {
+        None
+    };
+    if saved_cursor.is_some() && !workflow.supports_session_continuations() {
+        return Err(WorldError::InvalidRequest(
+            "This worker cannot resume this Session format.".into(),
+        ));
+    }
+    let mut saved_continuation = None;
+    let mut prepared_resume = None;
+    let mut event_floor = 0;
+    if let Some(cursor) = &saved_cursor {
+        let continuation: crate::session_continuation::ExecutionContinuation =
+            serde_json::from_value(
+                store
+                    .get_journal_value(&run_id, &cursor.continuation)
+                    .await?,
+            )
+            .map_err(|error| WorldError::Storage(error.to_string()))?;
+        continuation.validate(&run_id, &run.workflow_name, run.event_count)?;
+        event_floor = continuation.after_event;
+        prepared_resume = Some(
+            workflow
+                .prepare_session_resume(
+                    engine.clone(),
+                    run_id.clone(),
+                    crate::SessionResume {
+                        state: cursor.state.clone(),
+                        application: continuation.application.clone(),
+                    },
+                )
+                .await?,
+        );
+        saved_continuation = Some(continuation);
+    }
+
+    let mut events = Vec::new();
+    loop {
+        let after = events
+            .last()
+            .map_or(event_floor, |event: &Event| event.slot);
+        let page = store.list_replay_events(&run_id, after, 500).await?;
+        if page.is_empty() {
+            break;
+        }
+        events.extend(page);
+    }
     if run.status == RunStatus::Pending {
         let result = store
             .create_event(
                 Some(&run_id),
                 CreateEvent::new(None, EventData::RunStarted {}),
                 CreateEventParams {
-                    event_count: Some(events.last().map(|event| event.slot).unwrap_or(0)),
+                    event_count: Some(events.last().map(|event| event.slot).unwrap_or(event_floor)),
                     ..Default::default()
                 },
             )
@@ -236,10 +286,9 @@ async fn execute_run_inner(
     };
     let mut initial_ops = indexmap::IndexMap::new();
     let initial_id = crate::ids::start_hook_id(&run_id);
-    if let Some(event) = events
-        .iter()
-        .find(|event| event.correlation_id.as_deref() == Some(&initial_id))
-    {
+    if let Some(event) = events.iter().find(|event| {
+        saved_continuation.is_none() && event.correlation_id.as_deref() == Some(&initial_id)
+    }) {
         if let EventData::HookCreated {
             token,
             purpose: Some(purpose),
@@ -312,7 +361,24 @@ async fn execute_run_inner(
         cancelled: false,
         random_counter: 0,
         body_waker: None,
+        session_continuation: (workflow.supports_session_continuations()
+            && store.supports_session_cursor())
+        .then(|| crate::session_continuation::ContinuationRuntime {
+            revision: saved_cursor.as_ref().map_or(0, |cursor| cursor.revision),
+            resume: prepared_resume,
+            checkpoint: None,
+            reads: Default::default(),
+            current: saved_cursor.as_ref().zip(saved_continuation.as_ref()).map(
+                |(cursor, continuation)| crate::SessionResume {
+                    state: cursor.state.clone(),
+                    application: continuation.application.clone(),
+                },
+            ),
+        }),
     }));
+    if let Some(saved) = saved_continuation {
+        saved.restore(&mut state.lock());
+    }
     let ctx = WorkflowCtx {
         state: Arc::clone(&state),
         engine: Arc::clone(&engine),
@@ -330,6 +396,7 @@ async fn execute_run_inner(
         state,
         events,
         next_slot: 0,
+        event_floor,
         step_tasks: JoinSet::new(),
         step_aborts: HashMap::new(),
         notices: store.subscribe(),
@@ -344,10 +411,15 @@ async fn execute_run_inner(
     // Aborting schedules cancellation; joining also waits for callback futures to be dropped.
     // A stopped worker must finish that cleanup before its shutdown handle resolves.
     while executor.step_tasks.join_next().await.is_some() {}
+    // Step bodies may capture the workflow context (native Session usage/publication does).
+    // The operation registry must not keep those closures after this owner has stopped: that
+    // would form state -> body -> context -> state and retain the interrupted history forever.
+    executor.state.lock().ops.clear();
     outcome
 }
 
-fn merge_event(events: &mut Vec<Event>, event: Event) {
+fn merge_event(events: &mut Vec<Event>, mut event: Event) {
+    compact_replay_event(&mut event);
     if events.iter().any(|e| e.slot == event.slot) {
         return;
     }
@@ -424,6 +496,8 @@ struct Executor {
     events: Vec<Event>,
     /// Index into `events` of the next event to deliver.
     next_slot: usize,
+    /// Events at or below this committed continuation are not execution input.
+    event_floor: u64,
     /// Running step attempts; each task resolves to its step's correlation id.
     step_tasks: JoinSet<StepTaskResult>,
     step_aborts: HashMap<String, AbortHandle>,
@@ -457,6 +531,160 @@ enum BodyProgress {
 }
 
 impl Executor {
+    fn last_seen_event(&self) -> u64 {
+        self.events
+            .last()
+            .map_or(self.event_floor, |event| event.slot)
+    }
+
+    async fn commit_session_continuation(&mut self) -> Result<bool, WorldError> {
+        // A concurrent inbox classifier may still own an operation. Let its event and result
+        // reach the body first; the writer captures shared inbox/turn state only after that.
+        {
+            let state = self.state.lock();
+            if state
+                .session_continuation
+                .as_ref()
+                .is_some_and(|runtime| runtime.checkpoint.is_some())
+                && state.ops.values().any(|op| match op {
+                    Op::Step(step) => step.body.is_some() || step.outcome.is_some(),
+                    Op::Hook(hook) => {
+                        (!hook.created && !hook.dispose_requested)
+                            || (hook.dispose_requested
+                                && !hook.disposed_in_log
+                                && !matches!(hook.registration, Some(Some(_))))
+                    }
+                    Op::Attr(attr) => !attr.created,
+                    Op::Wait(_) => false,
+                })
+            {
+                return Ok(false);
+            }
+        }
+        let request = self
+            .state
+            .lock()
+            .session_continuation
+            .as_mut()
+            .and_then(|runtime| runtime.checkpoint.take());
+        let Some(request) = request else {
+            return Ok(false);
+        };
+        if self
+            .state
+            .lock()
+            .session_continuation
+            .as_ref()
+            .is_some_and(|runtime| runtime.revision == 0)
+            && self.next_slot < self.events.len()
+        {
+            // A schema-1 run must first consume its existing execution evidence. Importing
+            // before that point would change the input contract of an already-admitted step.
+            let _ = request.reply.send(Ok(()));
+            return Ok(true);
+        }
+        let after_event = self
+            .next_slot
+            .checked_sub(1)
+            .and_then(|index| self.events.get(index))
+            .map_or(self.event_floor, |event| event.slot);
+        let owner = ExecutionOwner {
+            lease: self.lease.clone(),
+            step: None,
+        };
+        let store = self.engine.store();
+        let Some(writer) = request.write.upgrade() else {
+            return Ok(true);
+        };
+        let write = writer.lock().take().ok_or_else(|| {
+            WorldError::Storage("Session boundary writer was already consumed".into())
+        })?;
+        let draft = write(store.clone(), owner.clone()).await?;
+        let current = crate::SessionResume {
+            state: draft.state.clone(),
+            application: draft.application.clone(),
+        };
+        let (continuation, revision) = {
+            let state = self.state.lock();
+            let continuation = crate::session_continuation::ExecutionContinuation::capture(
+                &state,
+                after_event,
+                draft.application,
+            )?;
+            (
+                continuation,
+                state
+                    .session_continuation
+                    .as_ref()
+                    .expect("native Session boundary")
+                    .revision,
+            )
+        };
+        let reference = store
+            .put_journal_value_owned(
+                self.run_id(),
+                serde_json::to_value(&continuation)
+                    .map_err(|error| WorldError::Storage(error.to_string()))?,
+                &owner,
+            )
+            .await?;
+        let receipt = store
+            .commit_session_cursor_owned(
+                self.run_id(),
+                crate::SessionCursorCommit {
+                    key: format!("continuation:{}", revision + 1),
+                    expected_revision: revision,
+                    state: draft.state,
+                    continuation: reference,
+                    effects: draft.effects,
+                },
+                &owner,
+            )
+            .await?;
+        {
+            let mut state = self.state.lock();
+            state
+                .session_continuation
+                .as_mut()
+                .expect("native Session boundary")
+                .revision = receipt.cursor.revision;
+            state
+                .session_continuation
+                .as_mut()
+                .expect("native Session boundary")
+                .current = Some(current);
+            state.recorded_hook_tokens =
+                recorded_hook_tokens(self.run_id(), &self.events[self.next_slot..])
+                    .map_err(|error| WorldError::Storage(error.to_string()))?;
+            crate::session_continuation::ExecutionContinuation::retain_active(&mut state);
+        }
+        self.events.drain(..self.next_slot);
+        self.next_slot = 0;
+        self.event_floor = after_event;
+        let _ = request.reply.send(Ok(()));
+        Ok(true)
+    }
+
+    async fn read_session_state(&mut self) -> Result<bool, WorldError> {
+        let request = self
+            .state
+            .lock()
+            .session_continuation
+            .as_mut()
+            .and_then(|runtime| runtime.reads.pop_front());
+        let Some(request) = request else {
+            return Ok(false);
+        };
+        if let Some(reader) = request.read.upgrade() {
+            let read = reader.lock().take().ok_or_else(|| {
+                WorldError::Storage("Session state reader was already consumed".into())
+            })?;
+            let value = read(self.engine.store().clone(), self.run_id().to_owned()).await;
+            let _ = request.reply.send(value);
+        }
+        Ok(true)
+    }
+
     fn run_id(&self) -> &str {
         &self.lease.run_id
     }
@@ -493,9 +721,30 @@ impl Executor {
                 BodyProgress::Pending => {}
             }
 
+            // A continuation names the position at the body's current boundary, before any
+            // later inbox event is delivered. Writes can await without polling the body.
+            if self.read_session_state().await? || self.commit_session_continuation().await? {
+                continue;
+            }
+
             // 2. Deliver the next journal event, one at a time.
             if self.next_slot < self.events.len() {
-                let event = self.events[self.next_slot].clone();
+                let mut event = self.events[self.next_slot].clone();
+                if matches!(event.data, EventData::StepCompleted { .. }) {
+                    let actual = self
+                        .engine
+                        .store()
+                        .list_events(self.run_id(), event.slot.saturating_sub(1), 1)
+                        .await?
+                        .pop()
+                        .filter(|actual| {
+                            actual.event_id == event.event_id && actual.slot == event.slot
+                        })
+                        .ok_or_else(|| {
+                            WorldError::Storage("Replay step result is missing".into())
+                        })?;
+                    event = actual;
+                }
                 self.next_slot += 1;
                 match self.deliver(&event) {
                     Ok(Delivery::Continue) => continue,
@@ -541,7 +790,7 @@ impl Executor {
                 let idle_since = *self.idle_since.get_or_insert(now);
                 if now.duration_since(idle_since) >= park_after || self.engine.capacity_pressure() {
                     let wake_at = if has_timers { next_timer } else { None };
-                    let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
+                    let seen = self.last_seen_event();
                     store
                         .release_lease(
                             self.run_id(),
@@ -580,7 +829,7 @@ impl Executor {
                     // hand the run back to the store instead of continuing. In-flight step tasks
                     // are aborted like every other exit path (at-least-once; see `execute_run`).
                     let now = self.engine.clock().now();
-                    let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
+                    let seen = self.last_seen_event();
                     store
                         .release_lease(self.run_id(), &self.lease.worker_id, &self.lease.generation, Some(now), seen)
                         .await?;
@@ -753,11 +1002,11 @@ impl Executor {
 
     /// Pulls events appended by others (or by our step tasks). Returns whether anything is new.
     async fn sync_events(&mut self) -> Result<bool, WorldError> {
-        let after = self.events.last().map(|e| e.slot).unwrap_or(0);
+        let after = self.last_seen_event();
         let fresh = self
             .engine
             .store()
-            .list_events(self.run_id(), after, 500)
+            .list_replay_events(self.run_id(), after, 500)
             .await?;
         let mut added = false;
         for event in fresh {
@@ -846,7 +1095,7 @@ impl Executor {
             return Ok(false);
         }
         for (correlation, data) in work {
-            let event_count = self.events.last().map(|e| e.slot);
+            let event_count = Some(self.last_seen_event());
             let result = store
                 .create_event(
                     Some(&run_id),
@@ -907,7 +1156,7 @@ impl Executor {
             // writer appended meanwhile (a hook delivery while the timer came due) comes back as
             // skipped. Without it, this event's later slot becomes the next read's start and
             // that delivery is never seen: a person's answer was lost this way.
-            let event_count = self.events.last().map(|e| e.slot);
+            let event_count = Some(self.last_seen_event());
             match OwnedEvents::new(&self.engine, &self.lease)
                 .create_event(
                     Some(self.run_id()),
@@ -1354,7 +1603,9 @@ fn spawn_step(
             };
             let exhausted = attempt > max_retries;
             if error.is_fatal() || exhausted {
-                let structured = if error.is_fatal() {
+                let structured = if let StepError::FatalStructured(structured) = &error {
+                    structured.as_ref().clone()
+                } else if error.is_fatal() {
                     StructuredError::new(error.message()).with_name("FatalError")
                 } else {
                     StructuredError::new(format!(

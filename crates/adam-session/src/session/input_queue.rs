@@ -5,6 +5,7 @@
 
 use indexmap::IndexSet;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ use crate::error::SessionResult;
 mod held_admission_tests;
 
 /// Control inputs that do not start a model turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum SessionControl {
     Clear,
     Compact,
@@ -40,7 +41,7 @@ pub struct DeliveryAdmission {
     pub sequence: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 enum QueuedSessionInput {
     Delivery {
         delivery: DeliverHookPayload,
@@ -146,6 +147,67 @@ pub struct SessionInputQueue {
     caller_task_id: Option<String>,
     /// The input requests the current hold is waiting on.
     held_request_ids: BTreeSet<String>,
+}
+
+/// Native-only continuation image. It is decoded only from the verified current cursor, never
+/// from a command payload. Admission evidence still undergoes its normal publication checks.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QueueCheckpoint {
+    pending_authorization_ids: BTreeSet<String>,
+    native_positions: BTreeMap<u64, InboxPosition>,
+    native_origins: BTreeMap<u64, Vec<super::delivery_state::DeliveryOrigin>>,
+    control_origins: BTreeMap<SessionControl, Vec<super::delivery_state::DeliveryOrigin>>,
+    held_admission: HeldAdmission,
+    accepted_receipts: BTreeMap<u64, Vec<super::delivery_receipts::DeliveryReceiptEvidence>>,
+    entries: Vec<QueuedSessionInput>,
+    cancelled_task_ids: BTreeSet<String>,
+    seen_task_delivery_ids: BTreeSet<String>,
+    seen_delivery_ids: BTreeSet<String>,
+    admitted_keys: IndexSet<String>,
+    next_sequence: u64,
+    caller_task_id: Option<String>,
+    held_request_ids: BTreeSet<String>,
+}
+
+impl SessionInputQueue {
+    pub(crate) fn checkpoint(&self) -> QueueCheckpoint {
+        QueueCheckpoint {
+            pending_authorization_ids: self.pending_authorization_ids.clone(),
+            native_positions: self.native_positions.clone(),
+            native_origins: self.native_origins.clone(),
+            control_origins: self.control_origins.clone(),
+            held_admission: self.held_admission.clone(),
+            accepted_receipts: self.accepted_receipts.clone(),
+            entries: self.entries.clone(),
+            cancelled_task_ids: self.cancelled_task_ids.clone(),
+            seen_task_delivery_ids: self.seen_task_delivery_ids.clone(),
+            seen_delivery_ids: self.seen_delivery_ids.clone(),
+            admitted_keys: self.admitted_keys.lock().clone(),
+            next_sequence: self.next_sequence,
+            caller_task_id: self.caller_task_id.clone(),
+            held_request_ids: self.held_request_ids.clone(),
+        }
+    }
+
+    pub(crate) fn from_checkpoint(value: QueueCheckpoint) -> Self {
+        Self {
+            pending_authorization_ids: value.pending_authorization_ids,
+            native_positions: value.native_positions,
+            native_origins: value.native_origins,
+            control_origins: value.control_origins,
+            held_admission: value.held_admission,
+            accepted_receipts: value.accepted_receipts,
+            entries: value.entries,
+            cancelled_task_ids: value.cancelled_task_ids,
+            seen_task_delivery_ids: value.seen_task_delivery_ids,
+            seen_delivery_ids: value.seen_delivery_ids,
+            admitted_keys: Arc::new(Mutex::new(value.admitted_keys)),
+            next_sequence: value.next_sequence,
+            caller_task_id: value.caller_task_id,
+            held_request_ids: value.held_request_ids,
+        }
+    }
 }
 
 impl SessionInputQueue {

@@ -3,6 +3,7 @@
 use adam_protocol::inbox::session_command_hook_token;
 use adam_workflow::{WorkflowCtx, WorkflowError};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 use crate::session::timeout_steps::{cancel_session_timeout, start_session_timeout};
 use crate::session::timeout_workflow::SessionTimeoutWorkflowInput;
@@ -16,7 +17,43 @@ pub struct SessionTimeoutControl {
     idle_window: Option<chrono::Duration>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimeoutCheckpoint {
+    deadline: DateTime<Utc>,
+    session_id: String,
+    active: Option<String>,
+    idle_window_ms: Option<i64>,
+}
+
 impl SessionTimeoutControl {
+    pub(crate) fn checkpoint(&self) -> TimeoutCheckpoint {
+        TimeoutCheckpoint {
+            deadline: self.deadline,
+            session_id: self.session_id.clone(),
+            active: self.active.clone(),
+            idle_window_ms: self.idle_window.map(|value| value.num_milliseconds()),
+        }
+    }
+
+    pub(crate) fn from_checkpoint(
+        ctx: WorkflowCtx,
+        value: TimeoutCheckpoint,
+    ) -> Result<Self, WorkflowError> {
+        if value.session_id != ctx.run_id() {
+            return Err(WorkflowError::failed(
+                "The saved Session deadline belongs to another conversation.",
+            ));
+        }
+        Ok(Self {
+            ctx,
+            deadline: value.deadline,
+            session_id: value.session_id,
+            active: value.active,
+            idle_window: value.idle_window_ms.map(chrono::Duration::milliseconds),
+        })
+    }
+
     pub fn new(ctx: WorkflowCtx, deadline: DateTime<Utc>, session_id: impl Into<String>) -> Self {
         SessionTimeoutControl {
             ctx,

@@ -19,6 +19,7 @@ pub struct SessionStateCursor {
     session_writable: RunWritable,
     serialized_context: JsonObject,
     session_state: DurableSessionState,
+    continuation: Option<super::continuation::ContinuationScope>,
 }
 
 impl SessionStateCursor {
@@ -33,7 +34,16 @@ impl SessionStateCursor {
             session_writable,
             serialized_context,
             session_state,
+            continuation: None,
         }
+    }
+
+    pub(crate) fn enable_continuation(&mut self) {
+        self.continuation = Some(super::continuation::ContinuationScope::default());
+    }
+
+    pub(crate) fn continuation(&self) -> Option<&super::continuation::ContinuationScope> {
+        self.continuation.as_ref()
     }
 
     pub fn serialized_context(&self) -> &JsonObject {
@@ -66,6 +76,7 @@ impl SessionStateCursor {
             return Ok(());
         }
         let source = adam_workflow::store::SessionCompletedSource {
+            proof: None,
             step_id,
             input: source.input,
             output: source.output,

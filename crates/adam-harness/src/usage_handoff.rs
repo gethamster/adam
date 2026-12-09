@@ -541,6 +541,12 @@ struct Capture {
 }
 
 /// Opaque, native, attempt-local collection independent of per-call AppliedSession clearing.
+/// Native owner persistence awaited before provider admission and after observed usage.
+#[doc(hidden)]
+pub type UsageCheckpointer = Arc<
+    dyn Fn(UsageSnapshot) -> futures::future::BoxFuture<'static, HarnessResult<()>> + Send + Sync,
+>;
+
 #[derive(Clone)]
 pub struct UsageHandoffCapture {
     session_id: String,
@@ -549,11 +555,69 @@ pub struct UsageHandoffCapture {
     compaction_opener: Option<OpenMemoryCompaction>,
     delivery_decision_sink: Option<Arc<dyn SessionDeliveryDecisionSink>>,
     prior_models: Arc<Vec<ModelAttemptFact>>,
+    checkpointer: Option<UsageCheckpointer>,
     state: Arc<Mutex<Capture>>,
 }
 
 tokio::task_local! {
     static CURRENT: UsageHandoffCapture;
+}
+
+/// A provider task receives only permission to persist its observation. It does not inherit
+/// ambient admission, observer claims, compaction openings or delivery authority.
+#[derive(Clone)]
+pub(crate) struct UsageCheckpointHandle {
+    state: std::sync::Weak<Mutex<Capture>>,
+    write: UsageCheckpointer,
+}
+
+impl UsageCheckpointHandle {
+    pub(crate) async fn checkpoint(&self) -> HarnessResult<()> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| HarnessError::message("The usage checkpoint owner has ended."))?;
+        let snapshot = checkpoint_snapshot(&state.lock());
+        (self.write)(snapshot).await
+    }
+}
+
+pub(crate) fn current_checkpoint_handle() -> Option<UsageCheckpointHandle> {
+    CURRENT
+        .try_with(|capture| {
+            Some(UsageCheckpointHandle {
+                state: Arc::downgrade(&capture.state),
+                write: capture.checkpointer.clone()?,
+            })
+        })
+        .ok()
+        .flatten()
+}
+
+fn checkpoint_snapshot(state: &Capture) -> UsageSnapshot {
+    UsageSnapshot {
+        reserved: state.observations.len() as u32,
+        observations: state
+            .observations
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, observation)| observation.checkpoint_value(ordinal as u32))
+            .collect(),
+        models: state
+            .observations
+            .iter()
+            .filter_map(AttemptUsage::native_model_terminal_source)
+            .collect(),
+        projected_models: state.projected_models.clone(),
+    }
+}
+
+pub(crate) async fn checkpoint_current() -> HarnessResult<()> {
+    let capture = CURRENT.try_with(Clone::clone).ok();
+    if let Some(capture) = capture {
+        capture.checkpoint().await?;
+    }
+    Ok(())
 }
 
 /// Original pre-adoption baseline bound to this native Session attempt, never wire metadata.
@@ -661,6 +725,7 @@ impl UsageHandoffCapture {
             compaction_opener: None,
             delivery_decision_sink: None,
             prior_models: Arc::default(),
+            checkpointer: None,
             state: Arc::default(),
         })
     }
@@ -733,6 +798,20 @@ impl UsageHandoffCapture {
     /// The actual Session step owns this scope; detached observations retain only its old Arc.
     pub async fn scope<T>(&self, future: impl Future<Output = T>) -> T {
         CURRENT.scope(self.clone(), future).await
+    }
+
+    pub fn with_checkpointer(mut self, checkpointer: UsageCheckpointer) -> Self {
+        self.checkpointer = Some(checkpointer);
+        self
+    }
+
+    /// Does not seal observations: later Finish frames may still report additional usage.
+    pub async fn checkpoint(&self) -> HarnessResult<()> {
+        let Some(checkpointer) = &self.checkpointer else {
+            return Ok(());
+        };
+        let snapshot = checkpoint_snapshot(&self.state.lock());
+        checkpointer(snapshot).await
     }
 
     pub fn snapshot(&self) -> UsageSnapshot {
@@ -1086,6 +1165,71 @@ mod tests {
                 assert_eq!(calls.load(Ordering::SeqCst), 0);
                 assert!(open_memory_compaction(input).await.is_err());
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn write_ahead_usage_checkpoints_do_not_seal_later_observations() {
+        let saved = Arc::new(Mutex::new(Vec::<UsageSnapshot>::new()));
+        let sink = saved.clone();
+        let capture = UsageHandoffCapture::new("session")
+            .unwrap()
+            .with_checkpointer(Arc::new(move |snapshot| {
+                sink.lock().push(snapshot);
+                Box::pin(async { Ok(()) })
+            }));
+        capture
+            .scope(async {
+                capture.checkpoint().await.unwrap();
+                let observation = AttemptUsage::reserve(owner()).unwrap();
+                observation.admit_provider().await.unwrap();
+                assert_eq!(
+                    saved.lock()[1].reserved,
+                    1,
+                    "reservation must be durable before provider admission"
+                );
+                assert!(
+                    saved.lock()[1].observations.is_empty(),
+                    "unknown usage is not zero usage"
+                );
+                observation.observe(
+                    &ModelUsage {
+                        input_tokens: 3,
+                        ..Default::default()
+                    },
+                    None,
+                );
+                checkpoint_current().await.unwrap();
+                observation.observe(
+                    &ModelUsage {
+                        input_tokens: 5,
+                        ..Default::default()
+                    },
+                    None,
+                );
+                checkpoint_current().await.unwrap();
+                assert_eq!(saved.lock()[2].observations[0].delta.input_tokens, Some(3));
+                assert_eq!(saved.lock()[3].observations[0].delta.input_tokens, Some(5));
+                assert_eq!(
+                    capture.snapshot().observations[0].delta.input_tokens,
+                    Some(5)
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_usage_checkpoint_blocks_provider_admission() {
+        let capture = UsageHandoffCapture::new("session")
+            .unwrap()
+            .with_checkpointer(Arc::new(|_| {
+                Box::pin(async { Err(HarnessError::message("checkpoint unavailable")) })
+            }));
+        capture
+            .scope(async {
+                let observation = AttemptUsage::reserve(owner()).unwrap();
+                assert!(observation.admit_provider().await.is_err());
             })
             .await;
     }

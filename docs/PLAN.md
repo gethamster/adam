@@ -265,6 +265,8 @@ input.requested, session.failed/completed/waiting, authorization.required/comple
    only touch the world through `WorkflowCtx` journaled ops (`step`, `now`, `random_bytes`, `sleep_until`, `create_hook`,
    `hook_events`, `start_run`, `cancel_run`, `stream_writer`). Steps are at-least-once, memoized by `name#n` call id.
    Per-run append-only streams outlive the run, so eve's deployment-handoff/stream-anchor machinery is dropped.
+   Native Sessions use an explicit versioned continuation and indexed effect evidence instead of replaying
+   completed turn steps; see [Session persistence and recovery](reference/session-persistence.md).
 5. **Deployment pinning stays**, as `build:<hash(manifest+binary)>` in prod / `dev:<generation>` in dev, with a
    `DeploymentPolicy { takeover: Compatible (default) | Always | Never }` so a replaced binary can adopt runs whose
    manifest hash matches.

@@ -41,8 +41,8 @@ pub(crate) async fn recover(
     input: TurnStepInput,
     failed_id: String,
 ) -> SessionResult<(DurableStepResult, SessionCompletedSource)> {
-    let original = serde_json::to_value(TurnStepJournalInput::from(&input))?;
-    let mut payload = original.clone();
+    let original = super::turn_step_codec::encode_input(&execution.ctx, &input)?;
+    let mut payload = serde_json::to_value(TurnStepJournalInput::from(&input))?;
     payload
         .as_object_mut()
         .ok_or(SessionError::UnsupportedCheckpoint)?
@@ -147,9 +147,23 @@ pub(crate) async fn recover(
         });
     let step_id = step.step_id().to_string();
     let value = execution.inbox.with_pump(step).await?;
+    let result = if execution.ctx.supports_session_continuations() {
+        let wire = value.clone();
+        execution
+            .ctx
+            .read_session_state(move |store, run_id| async move {
+                super::turn_step_codec::decode_result(store.as_ref(), &run_id, wire)
+                    .await
+                    .map_err(|error| adam_workflow::WorldError::Storage(error.to_string()))
+            })
+            .await?
+    } else {
+        serde_json::from_value(value.clone())?
+    };
     Ok((
-        serde_json::from_value(value.clone())?,
+        result,
         SessionCompletedSource {
+            proof: None,
             step_id,
             input: original_payload,
             output: value,

@@ -26,6 +26,10 @@ pub fn normalize_serializable_session_error(error: &crate::error::SessionError) 
 }
 
 fn normalize_std_error(error: &(dyn std::error::Error + 'static)) -> JsonValue {
+    if let Some(error) = error.downcast_ref::<adam_workflow::WorkflowError>() {
+        return serde_json::to_value(error.to_structured())
+            .expect("native structured error serializes");
+    }
     let mut object = JsonObject::new();
     object.insert("name".into(), JsonValue::String("Error".into()));
     object.insert("message".into(), JsonValue::String(error.to_string()));

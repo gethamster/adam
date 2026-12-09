@@ -1,5 +1,6 @@
 //! Model view and durable history for one step (`harness/current-messages.ts`).
 
+use crate::session_history::SessionHistory;
 use adam_context::keys::HistoryState;
 use adam_model::SystemMessage;
 use adam_protocol::{ModelMessage, ToolContentPart, UserMessageKind};
@@ -9,7 +10,7 @@ use crate::messages::create_framework_user_message;
 /// The current messages of one step: system instructions, the non-system model view, and the
 /// durable history with framework announcements inserted.
 pub struct CurrentMessages {
-    durable_messages: Vec<ModelMessage>,
+    durable_messages: SessionHistory,
     history_state: HistoryState,
     system_messages: Vec<SystemMessage>,
     non_system_messages: Vec<ModelMessage>,
@@ -22,17 +23,18 @@ pub struct CurrentMessages {
 impl CurrentMessages {
     /// Builds the model view and durable history for one step.
     pub fn new(
-        history: &[ModelMessage],
+        history: impl Into<SessionHistory>,
         history_state: Option<&HistoryState>,
         current_turn_messages: &[ModelMessage],
         projected_messages: Option<&[ModelMessage]>,
     ) -> Self {
-        let durable_messages = history.to_vec();
+        let history = history.into();
+        let durable_messages = history.clone();
         let history_state = history_state.cloned().unwrap_or_default();
         let mut system_messages = Vec::new();
         let mut non_system_messages = Vec::new();
         let mut current_turn_insertion_index: Option<usize> = None;
-        for message in projected_messages.unwrap_or(history) {
+        for message in projected_messages.unwrap_or(&history) {
             if current_turn_insertion_index.is_none() && current_turn_messages.contains(message) {
                 current_turn_insertion_index = Some(non_system_messages.len());
             }
@@ -161,7 +163,7 @@ impl CurrentMessages {
     pub fn non_system_messages(&self) -> Vec<ModelMessage> {
         self.non_system_messages.clone()
     }
-    pub fn history(&self) -> Vec<ModelMessage> {
+    pub fn history(&self) -> SessionHistory {
         self.durable_messages.clone()
     }
 
@@ -542,7 +544,7 @@ mod tests {
         assert!(view.system_messages().is_empty());
         assert_eq!(view.history_state().announcements["silent"], "recorded");
         let recorded = view.history_state();
-        let mut next = CurrentMessages::new(&view.history(), Some(&recorded), &[], None);
+        let mut next = CurrentMessages::new(view.history(), Some(&recorded), &[], None);
         next.add_keyed_announcements(&pending);
         assert_eq!(next.history(), view.history());
         next.add_keyed_announcements(&std::collections::BTreeMap::from([(
@@ -590,5 +592,43 @@ mod tests {
         let mut next = current(&[user("next")]);
         next.add_keyed_announcements(&announcements);
         assert_eq!(next.history_state().announcements["connections"], "v1");
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    use crate::session_history::{HistoryAnchor, SessionHistory};
+
+    #[test]
+    fn model_preparation_keeps_unchanged_durable_history_identity() {
+        let history = SessionHistory::from(vec![
+            ModelMessage::user_text("original"),
+            ModelMessage::assistant_text("saved answer"),
+        ]);
+        history
+            .mark_persisted(HistoryAnchor {
+                run_id: "run".into(),
+                digest: "0123456789abcdef0123456789abcdef".into(),
+                messages: history.len(),
+                segment_start: 0,
+            })
+            .unwrap();
+        let mut current = CurrentMessages::new(&history, None, &[], None);
+        assert_eq!(
+            current.history().as_ptr(),
+            history.as_ptr(),
+            "creating a model view does not copy durable history"
+        );
+        assert_eq!(
+            current.history().persisted_prefix("run"),
+            history.persisted_prefix("run")
+        );
+        current.add("new instruction", UserMessageKind::ContextInstruction, true);
+        let next = current.history();
+        assert_eq!(next.persisted_prefix("run").unwrap().messages, 2);
+        assert_eq!(&next[..2], &history[..]);
+        assert_eq!(next.len(), 3);
+        assert_eq!(history.len(), 2, "prior immutable history is still exact");
     }
 }

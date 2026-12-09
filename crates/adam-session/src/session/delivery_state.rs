@@ -28,8 +28,10 @@ pub struct DeliveryOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceBinding {
-    /// 1: the binding carries the publisher step's whole input, as every stored record does.
-    /// 2: it carries the input's digest instead: the in-memory form of a verified turn record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<adam_workflow::store::SessionProjectionBatch>,
+    /// 1: the publisher step's whole input (legacy records and small current steps).
+    /// 2: native content-addressed input identity, persisted without whole-history copies.
     pub schema: u32,
     pub run_id: String,
     pub publisher_step_id: String,
@@ -40,8 +42,7 @@ pub(crate) struct SourceBinding {
         skip_serializing_if = "Option::is_none"
     )]
     pub original_input: Option<JsonValue>,
-    /// Schema 2 only, in memory: [`input_digest`] of the publisher step's input. A verified turn
-    /// step record keeps this instead of its whole input, which only an equality check reads.
+    /// Schema 2 uses the native journal value identity, without copying the full input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_digest: Option<String>,
     pub completed: Vec<adam_workflow::store::SessionCompletedSource>,
@@ -66,63 +67,53 @@ impl SourceBinding {
     pub(crate) fn input_matches(&self, input: &JsonValue) -> bool {
         match (self.schema, &self.original_input, &self.input_digest) {
             (1, Some(original), None) => original == input,
-            (2, None, Some(digest)) => *digest == input_digest(input),
+            (2, None, Some(digest)) => {
+                adam_workflow::store::session_value_identity(input)
+                    .ok()
+                    .as_ref()
+                    == Some(digest)
+            }
             _ => false,
         }
     }
-
-    /// A schema 1 binding with its step input replaced by the input's digest (schema 2). A
-    /// verified turn step record keeps this form in memory, never the whole input.
-    fn compacted(&self) -> Option<Self> {
-        let original = self.original_input.as_ref()?;
-        Some(Self {
-            schema: 2,
-            run_id: self.run_id.clone(),
-            publisher_step_id: self.publisher_step_id.clone(),
-            original_input: None,
-            input_digest: Some(input_digest(original)),
-            completed: self.completed.clone(),
-            detail: self.detail.clone(),
-        })
-    }
 }
 
-/// SHA-256, in hex, of `input` as canonical JSON: object keys sorted at every level, no
-/// whitespace. The same input always has the same digest, whatever its key order.
-pub(crate) fn input_digest(input: &JsonValue) -> String {
-    use sha2::Digest;
-    fn write(value: &JsonValue, hasher: &mut sha2::Sha256) {
-        match value {
-            JsonValue::Object(map) => {
-                hasher.update(b"{");
-                let mut keys: Vec<&String> = map.keys().collect();
-                keys.sort();
-                for (index, key) in keys.into_iter().enumerate() {
-                    if index > 0 {
-                        hasher.update(b",");
-                    }
-                    hasher.update(serde_json::to_string(key).unwrap_or_default().as_bytes());
-                    hasher.update(b":");
-                    write(&map[key], hasher);
-                }
-                hasher.update(b"}");
-            }
-            JsonValue::Array(items) => {
-                hasher.update(b"[");
-                for (index, item) in items.iter().enumerate() {
-                    if index > 0 {
-                        hasher.update(b",");
-                    }
-                    write(item, hasher);
-                }
-                hasher.update(b"]");
-            }
-            scalar => hasher.update(serde_json::to_string(scalar).unwrap_or_default().as_bytes()),
+/// Output bodies remain in the public stream and current session history. Publication folds
+/// need only tool identity/status, so verified cached records do not retain another copy.
+fn compact_tool_output(
+    binding: &mut SourceBinding,
+    record: &mut adam_workflow::store::PublicationRecord,
+) {
+    fn result(value: &mut RuntimeActionResult) {
+        if let RuntimeActionResult::ToolResult(tool) = value {
+            tool.output = JsonValue::Null;
         }
     }
-    let mut hasher = sha2::Sha256::new();
-    write(input, &mut hasher);
-    hex::encode(hasher.finalize())
+    let calls = match &mut binding.detail {
+        SourceDetail::Normalized { event, calls, .. } => {
+            match &mut event.body {
+                StreamEventBody::ActionResult(data) => result(&mut data.result),
+                StreamEventBody::ActionPartial(data) => data.result.output = JsonValue::Null,
+                _ => return,
+            }
+            // This comparison was proved against the actual stream before compaction. Keep
+            // the small corresponding bytes for prefix coverage and leave stored bytes intact.
+            for append in &mut record.appends {
+                if append.name == "default" {
+                    append.chunks =
+                        vec![adam_protocol::encode_message_stream_event(event).to_vec()];
+                }
+            }
+            calls.as_deref_mut()
+        }
+        SourceDetail::CallSuppressed { calls } => Some(calls.as_mut()),
+        _ => None,
+    };
+    if let Some(calls) = calls
+        && let NativeCallEvent::Result { result: value, .. } = &mut calls.original
+    {
+        result(value);
+    }
 }
 
 /// Rewrites a verified publication record in memory so it holds `compact` (its binding with the
@@ -167,30 +158,50 @@ struct TransitionSource<'a> {
 // the same canonical typed binding without allocating a second tree of private source values.
 fn transition_source_matches(
     binding: &SourceBinding,
-    binding_bytes: &[u8],
+    _binding_bytes: &[u8],
     transition: &[u8],
 ) -> SessionResult<bool> {
     let source: TransitionSource<'_> = serde_json::from_slice(transition).map_err(|_| invalid())?;
-    let canonical = serde_json::to_vec(binding)?;
-    if source.source.get().as_bytes() == binding_bytes && canonical.as_slice() == binding_bytes {
-        return Ok(true);
-    }
-    // Preserve field-order/whitespace acceptance and typed default/omission semantics.
+    // Equal raw copies are not enough: typed omitted fields and floating-point values may
+    // normalize differently. Compare the same semantic values the original verifier checked.
+    // Schema-2 bindings contain input identities, so this never expands session history.
     let actual: JsonValue = serde_json::from_str(source.source.get()).map_err(|_| invalid())?;
     let expected = serde_json::to_value(binding)?;
     Ok(actual == expected)
 }
 
+#[path = "current_working_set.rs"]
+pub(crate) mod current_working_set;
+
+#[path = "provider_current.rs"]
+mod provider_current;
+
 #[path = "delivery_state_cache.rs"]
 pub mod cache;
 
 pub(crate) struct DeliveryState {
+    pub accounted_sources: BTreeSet<String>,
+    pub pending_outcomes: Vec<super::turn_outcome_current::PendingOutcome>,
     pub terminal: SessionTerminalState,
-    pub records: Vec<SessionJournalRecord>,
+    pub sources: Vec<adam_workflow::store::SessionStepSource>,
+    /// Shared with the kept prefix, so a load never copies the run's journal records.
+    pub records: std::sync::Arc<Vec<SessionJournalRecord>>,
     /// Shared with the kept prefix, so a load never copies the run's events.
     pub events: std::sync::Arc<Vec<Event>>,
-    pub steps: Vec<Step>,
+    /// Shared with the store's step memo, so a load never clones whole-history step inputs.
+    pub steps: Vec<std::sync::Arc<Step>>,
     parsed_bindings: cache::ParsedBindings,
+    pub(crate) model_turns: Option<std::sync::Arc<BTreeMap<String, bool>>>,
+    pub(crate) current_models: bool,
+    pub(crate) current_calls: bool,
+    native_calls: Option<std::sync::Arc<NativeCallProjection>>,
+    current_native_calls: bool,
+    pub(crate) call_rows: Option<
+        std::sync::Arc<BTreeMap<String, super::delivery_publication::call_publication::CallRow>>,
+    >,
+    pub(crate) model_rows: Option<
+        std::sync::Arc<BTreeMap<String, super::delivery_publication::model_publication::ModelRow>>,
+    >,
 }
 
 /// Parses one publication's source binding and verifies it against the run's actual steps and
@@ -198,24 +209,31 @@ pub(crate) struct DeliveryState {
 fn verified_binding(
     run_id: &str,
     record: &adam_workflow::store::PublicationRecord,
-    events: &[Event],
-    steps: &[Step],
+    _events: &[Event],
+    sources: &[adam_workflow::store::SessionStepSource],
 ) -> SessionResult<SourceBinding> {
     let binding: SourceBinding = serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
-    // Stored records carry the whole input (schema 1). The digest form exists only in memory,
-    // for records already verified here.
-    if binding.schema != 1
-        || binding.original_input.is_none()
-        || binding.run_id != run_id
-        || binding.publisher_step_id != record.key.step_id
-    {
+    if binding.run_id != run_id || binding.publisher_step_id != record.key.step_id {
         return Err(invalid());
     }
-    let native = steps
+    let native = sources
         .iter()
-        .find(|step| step.step_id == binding.publisher_step_id && step.run_id == run_id)
+        .find(|source| {
+            source.step.step_id == binding.publisher_step_id && source.step.run_id == run_id
+        })
         .ok_or_else(invalid)?;
-    if !binding.input_matches(&native.input) {
+    let matched = match (
+        binding.schema,
+        &binding.original_input,
+        &binding.input_digest,
+    ) {
+        (1, Some(input), None) => {
+            adam_workflow::store::session_value_identity(input)? == native.proof.input
+        }
+        (2, None, Some(digest)) => *digest == native.proof.input,
+        _ => false,
+    };
+    if !matched {
         return Err(invalid());
     }
     if let SourceDetail::Normalized { event, .. } = &binding.detail {
@@ -229,7 +247,12 @@ fn verified_binding(
         }
     }
     for completed in &binding.completed {
-        verify_completed(run_id, completed, steps, events)?;
+        if !sources
+            .iter()
+            .any(|native| native.step.run_id == run_id && native.matches(completed))
+        {
+            return Err(invalid());
+        }
     }
     if !transition_source_matches(&binding, &record.binding, &record.transition)? {
         return Err(invalid());
@@ -254,9 +277,6 @@ pub fn forget_for_test(run_id: &str) {
     cache::forget(run_id);
 }
 
-/// The step whose input is the whole session state, and whose publications carry its digest.
-pub(crate) const TURN_STEP: &str = "turnStep";
-
 /// Journal records a load reads, verifies and compacts at a time.
 const RECORDS_PER_PAGE: u64 = 16;
 
@@ -280,7 +300,27 @@ pub(crate) fn invalid() -> SessionError {
     SessionError::message("The native Session delivery publication could not be verified.")
 }
 
+pub(crate) fn journal_position(record: &SessionJournalRecord) -> usize {
+    match record {
+        SessionJournalRecord::Publication(record) => record.receipt.receipt_index as usize,
+        SessionJournalRecord::NativeStart(record)
+        | SessionJournalRecord::NativeIngress(record)
+        | SessionJournalRecord::NativeTerminal(record) => record.receipt_index as usize,
+    }
+}
+
 impl DeliveryState {
+    pub(crate) fn next_receipt(&self) -> usize {
+        (self.terminal.private_tail + 1) as usize
+    }
+    pub(crate) fn records_before(
+        &self,
+        before: usize,
+    ) -> impl Iterator<Item = &SessionJournalRecord> {
+        self.records
+            .iter()
+            .filter(move |record| journal_position(record) < before)
+    }
     // Exact bytes key the parsed evidence. A binding is kept with the verified journal prefix
     // (see `cache`), never used to skip source or ownership validation of a new record.
     pub(crate) fn source_binding<'a>(
@@ -298,6 +338,23 @@ impl DeliveryState {
             )),
         }
     }
+    /// Compares the persisted identity with native metadata, without expanding history.
+    pub(crate) fn step_input_matches(
+        &self,
+        binding: &SourceBinding,
+        step: &std::sync::Arc<Step>,
+    ) -> bool {
+        if binding.schema == 2 && !self.sources.is_empty() {
+            return binding.original_input.is_none()
+                && self.sources.iter().any(|source| {
+                    source.step.step_id == step.step_id
+                        && source.step.run_id == step.run_id
+                        && binding.input_digest.as_ref() == Some(&source.proof.input)
+                });
+        }
+        binding.input_matches(&step.input)
+    }
+
     pub(crate) async fn load(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
         // Loads of one run take turns, so concurrent steps (such as those respawned at startup)
         // share one rebuild through the kept prefix instead of each rebuilding the journal.
@@ -311,7 +368,194 @@ impl DeliveryState {
         loaded
     }
 
+    pub(crate) async fn load_selected(
+        store: &SharedStore,
+        run_id: &str,
+        extra: &[String],
+        include_completed: bool,
+    ) -> SessionResult<Option<Self>> {
+        if let Some(state) =
+            Box::pin(Self::load_current(store, run_id, extra, include_completed)).await?
+        {
+            return Ok(Some(state));
+        }
+        Self::load(store, run_id).await
+    }
+
+    async fn load_current(
+        store: &SharedStore,
+        run_id: &str,
+        extra: &[String],
+        include_completed: bool,
+    ) -> SessionResult<Option<Self>> {
+        let Some(mut view) = store
+            .session_delivery_view(run_id, extra, include_completed)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut records = BTreeMap::new();
+        let mut bindings = cache::ParsedBindings::new();
+        let mut interaction_sources = BTreeSet::new();
+        for interaction in &view.terminal.interactions {
+            let Some((entry, value)) = current_working_set::entry(
+                store,
+                run_id,
+                "interaction-source",
+                &interaction.interaction_id,
+            )
+            .await?
+            else {
+                return Err(invalid());
+            };
+            if entry.partition != interaction.interaction_id || entry.active {
+                return Err(invalid());
+            }
+            let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
+            interaction_sources.insert(key.step_id);
+        }
+        for (entry, value) in
+            current_working_set::entries(store, run_id, "approval-admission-source", &[]).await?
+        {
+            if !entry.active {
+                return Err(invalid());
+            }
+            let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
+            interaction_sources.insert(key.step_id);
+        }
+        interaction_sources
+            .retain(|id| !view.sources.iter().any(|source| &source.step.step_id == id));
+        if !interaction_sources.is_empty() {
+            let extra = extra
+                .iter()
+                .cloned()
+                .chain(interaction_sources)
+                .collect::<Vec<_>>();
+            view = store
+                .session_delivery_view(run_id, &extra, include_completed)
+                .await?
+                .ok_or_else(invalid)?;
+        }
+        let partitions = view
+            .sources
+            .iter()
+            .map(|source| source.step.step_id.clone())
+            .collect::<Vec<_>>();
+        for partition in partitions {
+            let mut after = None;
+            loop {
+                let page = store
+                    .session_projection_entries(
+                        run_id,
+                        "source-record",
+                        Some(&partition),
+                        false,
+                        after.as_deref(),
+                        128,
+                    )
+                    .await?;
+                if page.is_empty() {
+                    break;
+                }
+                for entry in page {
+                    if entry.group != "source-record"
+                        || entry.partition != partition
+                        || after.as_ref().is_some_and(|key| key >= &entry.key)
+                    {
+                        return Err(invalid());
+                    }
+                    after = Some(entry.key.clone());
+                    let key: adam_workflow::store::PublicationKey = serde_json::from_value(
+                        store.get_journal_value(run_id, &entry.value).await?,
+                    )?;
+                    let mut record = store
+                        .session_publication(run_id, &key)
+                        .await?
+                        .ok_or_else(invalid)?;
+                    if record.key.step_id != partition
+                        || entry.key != format!("{:020}", record.receipt.receipt_index)
+                    {
+                        return Err(invalid());
+                    }
+                    let binding: SourceBinding = serde_json::from_slice(&record.binding)?;
+                    let needed = binding
+                        .completed
+                        .iter()
+                        .map(|source| source.step_id.clone())
+                        .filter(|id| !view.sources.iter().any(|source| &source.step.step_id == id))
+                        .collect::<BTreeSet<_>>();
+                    for ids in needed.into_iter().collect::<Vec<_>>().chunks(500) {
+                        view.sources
+                            .extend(store.session_step_sources_by_id(run_id, ids).await?);
+                    }
+                    let mut binding =
+                        verified_binding(run_id, &record, &view.events, &view.sources)?;
+                    // Release the full public tool body before reading the next source, even
+                    // when one settlement selects many previously completed steps.
+                    compact_tool_output(&mut binding, &mut record);
+                    compact_record(&mut record, &binding)?;
+                    let bytes = cache::binding_bytes(&record.binding, &binding);
+                    bindings.insert(
+                        (
+                            record.key.step_id.clone(),
+                            record.key.attempt,
+                            record.key.ordinal,
+                        ),
+                        std::sync::Arc::new((record.binding.clone(), binding, bytes)),
+                    );
+                    records.insert(record.receipt.receipt_index, record);
+                }
+            }
+        }
+        let mut kept = view.native_records;
+        kept.extend(records.into_values().map(SessionJournalRecord::Publication));
+        kept.sort_by_key(journal_position);
+        let steps = view
+            .sources
+            .iter()
+            .map(|source| source.step.clone())
+            .collect();
+        let mut state = Self {
+            pending_outcomes: if include_completed {
+                super::turn_outcome_current::load(store, run_id).await?
+            } else {
+                Vec::new()
+            },
+            accounted_sources: view.accounted_sources,
+            terminal: view.terminal,
+            sources: view.sources,
+            events: std::sync::Arc::new(view.events),
+            records: std::sync::Arc::new(kept),
+            steps,
+            parsed_bindings: bindings,
+            model_rows: None,
+            model_turns: None,
+            current_models: false,
+            current_calls: false,
+            native_calls: None,
+            current_native_calls: false,
+            call_rows: None,
+        };
+        if !super::delivery_publication::model_publication::load_current(&mut state, store).await?
+            || !super::delivery_publication::call_publication::load_current(&mut state, store)
+                .await?
+        {
+            return Err(invalid());
+        }
+        NativeCallProjection::load_current(&mut state, store).await?;
+        if !state.current_native_calls
+            || store.session_projection_tail(run_id).await? != Some(state.terminal.private_tail)
+        {
+            return Err(invalid());
+        }
+        Ok(Some(state))
+    }
+
     async fn load_with_prefix(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
+        if let Some(state) = Box::pin(Self::load_current(store, run_id, &[], false)).await? {
+            cache::forget(run_id);
+            return Ok(Some(state));
+        }
         let info = store
             .stream_info(run_id, PUBLICATION_RECEIPTS_STREAM)
             .await?;
@@ -329,7 +573,7 @@ impl DeliveryState {
                     .await?;
                 if page.start_index == count - 1
                     && page.chunks.len() == 1
-                    && page.chunks[0].as_ref() == prefix.last_record.as_slice()
+                    && cache::sha256_bytes(page.chunks[0].as_ref()) == prefix.last_record_sha256
                 {
                     reused = Some(prefix);
                 }
@@ -353,23 +597,40 @@ impl DeliveryState {
         let (events, events_bytes) = match kept_events {
             Some(kept) => kept,
             None => {
-                let events = adam_workflow::store::load_all_events(store.as_ref(), run_id).await?;
+                let mut events = Vec::new();
+                loop {
+                    let after = events.last().map_or(0, |event: &Event| event.slot);
+                    let page = store.list_session_events(run_id, after, 500).await?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    events.extend(page);
+                }
                 let bytes = cache::events_bytes(&events);
                 (std::sync::Arc::new(events), bytes)
             }
         };
-        let steps = store.list_steps(run_id).await?;
+        let sources = store.session_step_sources(run_id).await?;
+        let steps = sources
+            .iter()
+            .map(|source| source.step.clone())
+            .collect::<Vec<_>>();
         let start = reused
             .as_ref()
             .map_or(0, |prefix| prefix.records.len() as u64);
-        let (mut records, mut last_record, mut terminal, mut bindings) = match reused {
+        let (mut records, mut last_record_sha256, mut terminal, mut bindings) = match reused {
             Some(prefix) => (
                 prefix.records,
-                prefix.last_record,
+                prefix.last_record_sha256,
                 prefix.terminal,
                 prefix.bindings,
             ),
-            None => (Vec::new(), Vec::new(), None, cache::ParsedBindings::new()),
+            None => (
+                std::sync::Arc::new(Vec::new()),
+                [0u8; 32],
+                None,
+                cache::ParsedBindings::new(),
+            ),
         };
         // Read, verify and compact the new records a page at a time, so a rebuild holds at most
         // one page of records as stored; verified records keep only their compact form.
@@ -386,7 +647,8 @@ impl DeliveryState {
             if page.start_index != next || page.chunks.is_empty() {
                 return Err(invalid());
             }
-            let page_start = records.len();
+            let records_mut = std::sync::Arc::make_mut(&mut records);
+            let page_start = records_mut.len();
             for bytes in page.chunks {
                 let record = SessionJournalRecord::decode(&bytes, next)?;
                 for (append, range) in record.appends().iter().zip(record.ranges()) {
@@ -409,8 +671,8 @@ impl DeliveryState {
                         return Err(invalid());
                     }
                 }
-                records.push(record);
-                last_record = bytes.to_vec();
+                records_mut.push(record);
+                last_record_sha256 = cache::sha256_bytes(bytes.as_ref());
                 next += 1;
                 if next > end {
                     return Err(invalid());
@@ -418,29 +680,44 @@ impl DeliveryState {
             }
             terminal = Some(Self::verify_records(
                 run_id,
-                &mut records,
+                records_mut,
                 page_start,
                 terminal,
                 &mut bindings,
                 &events,
-                &steps,
+                &sources,
             )?);
         }
         let terminal = terminal.ok_or_else(invalid)?;
-        let state = Self {
+        let mut state = Self {
+            accounted_sources: BTreeSet::new(),
+            pending_outcomes: Vec::new(),
+            model_rows: None,
+            model_turns: None,
+            current_models: false,
+            current_calls: false,
+            native_calls: None,
+            current_native_calls: false,
+            call_rows: None,
+            sources,
             parsed_bindings: bindings,
             terminal,
             records,
             events,
             steps,
         };
-        super::delivery_publication::validate_model_publications(&state)?;
-        super::delivery_publication::validate_call_publications(&state)?;
+        if !super::delivery_publication::model_publication::load_current(&mut state, store).await? {
+            super::delivery_publication::validate_model_publications(&mut state)?;
+        }
+        if !super::delivery_publication::call_publication::load_current(&mut state, store).await? {
+            super::delivery_publication::validate_call_publications(&mut state)?;
+        }
+        NativeCallProjection::load_current(&mut state, store).await?;
         cache::keep(
             store,
             run_id,
-            state.records.clone(),
-            last_record,
+            std::sync::Arc::clone(&state.records),
+            last_record_sha256,
             Some(state.terminal.clone()),
             state.parsed_bindings.clone(),
             state.events.clone(),
@@ -453,6 +730,7 @@ impl DeliveryState {
     /// (its fold `terminal` and parsed `bindings`), with the same checks a full rebuild applies
     /// to each record. Each verified publication is then kept in its compact form: its step
     /// input is replaced by the input's digest, in memory only.
+    #[allow(clippy::too_many_arguments)]
     fn verify_records(
         run_id: &str,
         records: &mut [SessionJournalRecord],
@@ -460,29 +738,32 @@ impl DeliveryState {
         terminal: Option<SessionTerminalState>,
         parsed_bindings: &mut cache::ParsedBindings,
         events: &[Event],
-        steps: &[Step],
+        sources: &[adam_workflow::store::SessionStepSource],
     ) -> SessionResult<SessionTerminalState> {
-        let Some(terminal) = SessionTerminalState::fold_from(
+        let Some(terminal) = SessionTerminalState::fold_from_sources(
             run_id,
             terminal,
             start,
             &records[start..],
             events,
-            steps,
+            sources,
         )?
         else {
             return Err(invalid());
         };
         for record in &mut records[start..] {
             if let SessionJournalRecord::Publication(record) = record {
-                let mut binding = verified_binding(run_id, record, events, steps)?;
-                let turn_step = steps.iter().any(|step| {
-                    step.step_id == binding.publisher_step_id && step.step_name == TURN_STEP
-                });
-                if let Some(compact) = binding.compacted().filter(|_| turn_step) {
-                    compact_record(record, &compact)?;
-                    binding = compact;
+                let mut binding = verified_binding(run_id, record, events, sources)?;
+                if let Some(native) = sources.iter().find(|source| {
+                    source.step.step_id == binding.publisher_step_id
+                        && adam_workflow::store::compact_session_step(&source.step.step_name)
+                }) {
+                    binding.schema = 2;
+                    binding.original_input = None;
+                    binding.input_digest = Some(native.proof.input.clone());
                 }
+                compact_tool_output(&mut binding, record);
+                compact_record(record, &binding)?;
                 parsed_bindings.insert(
                     (
                         record.key.step_id.clone(),
@@ -497,6 +778,27 @@ impl DeliveryState {
             }
         }
         Ok(terminal)
+    }
+
+    pub(crate) fn verify_completed(
+        &self,
+        source: &adam_workflow::store::SessionCompletedSource,
+    ) -> SessionResult<()> {
+        if self.sources.is_empty() {
+            return verify_completed(
+                &self.terminal.session_run_id,
+                source,
+                &self.steps,
+                &self.events,
+            );
+        }
+        if self.sources.iter().any(|native| {
+            native.step.run_id == self.terminal.session_run_id && native.matches(source)
+        }) {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
     }
 
     pub(crate) fn origin_ids(&self, origins: &[DeliveryOrigin]) -> SessionResult<Vec<String>> {
@@ -544,16 +846,34 @@ impl DeliveryState {
     }
 }
 
-pub(crate) fn verify_completed(
+pub(crate) fn verify_completed<S: std::borrow::Borrow<Step>>(
     run_id: &str,
     source: &adam_workflow::store::SessionCompletedSource,
-    steps: &[Step],
+    steps: &[S],
     events: &[Event],
 ) -> SessionResult<()> {
     let step = steps
         .iter()
+        .map(std::borrow::Borrow::borrow)
         .find(|step| step.run_id == run_id && step.step_id == source.step_id)
         .ok_or_else(invalid)?;
+    if source.proof.is_some() {
+        let output = step.output.as_ref().unwrap_or(&JsonValue::Null);
+        let native = adam_workflow::store::SessionStepSource {
+            step: std::sync::Arc::new(step.clone()),
+            proof: adam_workflow::store::SessionSourceProof {
+                input: adam_workflow::store::session_value_identity(&step.input)?,
+                output: adam_workflow::store::session_value_identity(output)?,
+            },
+            completed: events.iter().any(|event| event.run_id == run_id && event.correlation_id.as_deref() == Some(&step.step_id)
+                && matches!(&event.data, EventData::StepCompleted {result,..} if result == output)),
+        };
+        return if native.matches(source) {
+            Ok(())
+        } else {
+            Err(invalid())
+        };
+    }
     let matches_output = match &step.output {
         Some(output) => output == &source.output,
         None => source.output.is_null(),
@@ -811,12 +1131,15 @@ impl NativeCallEvent {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProviderEntry {
     call: NativeProviderCall,
     terminal: bool,
     suppressed: bool,
 }
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PartialCall {
     owner: ProviderCallOwner,
     tool: String,
@@ -825,11 +1148,13 @@ struct PartialCall {
     turn_id: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct NativeCallProjection {
     coverage: bool,
     provider: BTreeMap<String, ProviderEntry>,
     unbound: BTreeSet<String>,
     partial: BTreeMap<String, PartialCall>,
+    publications: BTreeMap<(String, u32, u64), bool>,
 }
 
 fn request_tool(request: &RuntimeActionRequest) -> Option<&str> {
@@ -876,7 +1201,7 @@ pub(crate) fn publication_owner(
         || owner.attempt == 0
         || owner.attempt > step.attempt
         || step.step_name != "turnStep"
-        || !binding.input_matches(&step.input)
+        || !state.step_input_matches(binding, step)
     {
         return Err(invalid());
     }
@@ -884,122 +1209,152 @@ pub(crate) fn publication_owner(
 }
 
 impl NativeCallProjection {
+    pub(crate) fn acknowledged(
+        &self,
+        owner: &ProviderCallOwner,
+        ordinal: u64,
+    ) -> SessionResult<bool> {
+        self.publications
+            .get(&(owner.step_id.clone(), owner.attempt, ordinal))
+            .copied()
+            .ok_or_else(invalid)
+    }
     pub(crate) fn covered(&self) -> bool {
         self.coverage
     }
-    pub(crate) fn fold(state: &DeliveryState) -> SessionResult<Self> {
-        let mut projection = Self {
+    pub(crate) fn fold(state: &DeliveryState) -> SessionResult<std::sync::Arc<Self>> {
+        if let Some(projection) = &state.native_calls {
+            return Ok(projection.clone());
+        }
+        Self::legacy(state).map(std::sync::Arc::new)
+    }
+    fn empty() -> Self {
+        Self {
             coverage: false,
             provider: BTreeMap::new(),
             unbound: BTreeSet::new(),
             partial: BTreeMap::new(),
-        };
-        let first = state
-            .events
-            .iter()
-            .filter(|event| event.run_id == state.terminal.session_run_id)
-            .filter_map(|event| match &event.data {
-                EventData::StepCreated { step_name, .. } if step_name == "turnStep" => {
-                    event.correlation_id.as_ref().map(|id| (event.slot, id))
-                }
-                _ => None,
-            })
-            .min_by_key(|(slot, _)| *slot)
-            .map(|(_, id)| id);
-        let mut publications = BTreeSet::new();
-        let mut acknowledgements = BTreeSet::new();
-        for row in &state.records {
-            let SessionJournalRecord::Publication(record) = row else {
-                continue;
-            };
-            let binding = state.source_binding(record)?;
-            match &binding.detail {
-                SourceDetail::CallCoverage { owner } => {
-                    if projection.coverage
-                        || publication_owner(state, &binding, record)? != *owner
-                        || owner.attempt != 1
-                        || first != Some(&owner.step_id)
-                    {
-                        return Err(invalid());
-                    }
-                    projection.coverage = true;
-                }
-                SourceDetail::CallAcknowledged { owner, ordinal } => {
-                    if publication_owner(state, &binding, record)? != *owner
-                        || !publications.contains(&(owner.step_id.clone(), owner.attempt, *ordinal))
-                        || !acknowledgements.insert((
-                            owner.step_id.clone(),
-                            owner.attempt,
-                            *ordinal,
-                        ))
-                    {
-                        return Err(invalid());
-                    }
-                }
-                SourceDetail::Normalized {
-                    event,
-                    calls: Some(calls),
-                    ..
-                } => {
-                    let owner = publication_owner(state, &binding, record)?;
-                    projection.validate(&owner, calls, Some(event))?;
-                    projection.apply(&owner, calls, Some(event))?;
-                    publications.insert((owner.step_id, owner.attempt, record.key.ordinal));
-                }
-                SourceDetail::CallSuppressed { calls } => {
-                    let owner = publication_owner(state, &binding, record)?;
-                    if !record
-                        .appends
-                        .iter()
-                        .all(|append| append.name != "default" || append.chunks.is_empty())
-                    {
-                        return Err(invalid());
-                    }
-                    projection.validate(&owner, calls, None)?;
-                    projection.apply(&owner, calls, None)?;
-                    publications.insert((owner.step_id, owner.attempt, record.key.ordinal));
-                }
-                SourceDetail::Normalized {
-                    event, calls: None, ..
-                } => {
-                    if let Some(call) = NativeCallEvent::from_event(&event.body) {
-                        projection
-                            .unbound
-                            .extend(call.ids().into_iter().map(str::to_owned));
-                    }
-                    if let StreamEventBody::ActionInputAppended(data) = &event.body {
-                        let owner = publication_owner(state, &binding, record)?;
-                        if let Some(prior) = projection.partial.get(&data.call_id) {
-                            if prior.owner != owner
-                                || prior.tool != data.tool_name
-                                || (prior.sequence, prior.step_index, prior.turn_id.as_str())
-                                    != (data.sequence, data.step_index, data.turn_id.as_str())
-                            {
-                                projection.unbound.insert(data.call_id.clone());
-                            }
-                        } else {
-                            projection.partial.insert(
-                                data.call_id.clone(),
-                                PartialCall {
-                                    owner,
-                                    tool: data.tool_name.clone(),
-                                    sequence: data.sequence,
-                                    step_index: data.step_index,
-                                    turn_id: data.turn_id.clone(),
-                                },
-                            );
-                        }
-                    }
-                    if let StreamEventBody::ActionPartial(data) = &event.body
-                        && !projection.provider.contains_key(&data.result.call_id)
-                    {
-                        projection.unbound.insert(data.result.call_id.clone());
-                    }
-                }
-                _ => {}
-            }
+            publications: BTreeMap::new(),
+        }
+    }
+    fn legacy(state: &DeliveryState) -> SessionResult<Self> {
+        let mut projection = Self::empty();
+        for record in state.records.iter() {
+            projection.apply_record(state, record)?;
         }
         Ok(projection)
+    }
+    fn apply_record(
+        &mut self,
+        state: &DeliveryState,
+        entry: &SessionJournalRecord,
+    ) -> SessionResult<()> {
+        let SessionJournalRecord::Publication(record) = entry else {
+            return Ok(());
+        };
+        let binding = state.source_binding(record)?;
+        match &binding.detail {
+            SourceDetail::CallCoverage { owner } => {
+                let first = state
+                    .events
+                    .iter()
+                    .filter(|event| event.run_id == state.terminal.session_run_id)
+                    .filter_map(|event| match &event.data {
+                        EventData::StepCreated { step_name, .. } if step_name == "turnStep" => {
+                            event.correlation_id.as_ref().map(|id| (event.slot, id))
+                        }
+                        _ => None,
+                    })
+                    .min_by_key(|(slot, _)| *slot)
+                    .map(|(_, id)| id);
+                if self.coverage
+                    || publication_owner(state, &binding, record)? != *owner
+                    || owner.attempt != 1
+                    || first != Some(&owner.step_id)
+                {
+                    return Err(invalid());
+                }
+                self.coverage = true;
+            }
+            SourceDetail::CallAcknowledged { owner, ordinal } => {
+                if publication_owner(state, &binding, record)? != *owner
+                    || !self.publications.contains_key(&(
+                        owner.step_id.clone(),
+                        owner.attempt,
+                        *ordinal,
+                    ))
+                    || self
+                        .publications
+                        .insert((owner.step_id.clone(), owner.attempt, *ordinal), true)
+                        != Some(false)
+                {
+                    return Err(invalid());
+                }
+            }
+            SourceDetail::Normalized {
+                event,
+                calls: Some(calls),
+                ..
+            } => {
+                let owner = publication_owner(state, &binding, record)?;
+                self.validate(&owner, calls, Some(event))?;
+                self.apply(&owner, calls, Some(event))?;
+                self.publications
+                    .insert((owner.step_id, owner.attempt, record.key.ordinal), false);
+            }
+            SourceDetail::CallSuppressed { calls } => {
+                let owner = publication_owner(state, &binding, record)?;
+                if !record
+                    .appends
+                    .iter()
+                    .all(|append| append.name != "default" || append.chunks.is_empty())
+                {
+                    return Err(invalid());
+                }
+                self.validate(&owner, calls, None)?;
+                self.apply(&owner, calls, None)?;
+                self.publications
+                    .insert((owner.step_id, owner.attempt, record.key.ordinal), false);
+            }
+            SourceDetail::Normalized {
+                event, calls: None, ..
+            } => {
+                if let Some(call) = NativeCallEvent::from_event(&event.body) {
+                    self.unbound
+                        .extend(call.ids().into_iter().map(str::to_owned));
+                }
+                if let StreamEventBody::ActionInputAppended(data) = &event.body {
+                    let owner = publication_owner(state, &binding, record)?;
+                    if let Some(prior) = self.partial.get(&data.call_id) {
+                        if prior.owner != owner
+                            || prior.tool != data.tool_name
+                            || (prior.sequence, prior.step_index, prior.turn_id.as_str())
+                                != (data.sequence, data.step_index, data.turn_id.as_str())
+                        {
+                            self.unbound.insert(data.call_id.clone());
+                        }
+                    } else {
+                        self.partial.insert(
+                            data.call_id.clone(),
+                            PartialCall {
+                                owner,
+                                tool: data.tool_name.clone(),
+                                sequence: data.sequence,
+                                step_index: data.step_index,
+                                turn_id: data.turn_id.clone(),
+                            },
+                        );
+                    }
+                }
+                if let StreamEventBody::ActionPartial(data) = &event.body
+                    && !self.provider.contains_key(&data.result.call_id)
+                {
+                    self.unbound.insert(data.result.call_id.clone());
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
     pub(crate) fn lookup(
         &self,
@@ -1218,12 +1573,18 @@ impl DeliveryState {
         store: &'a SharedStore,
     ) -> futures::future::BoxFuture<'a, SessionResult<bool>> {
         Box::pin(async move {
+            if let Some(covered) = store
+                .session_call_stream_coverage(&self.terminal.session_run_id)
+                .await?
+            {
+                return Ok(covered);
+            }
             let info = store
                 .stream_info(&self.terminal.session_run_id, "default")
                 .await?;
             let end = u64::try_from(info.tail_index + 1).map_err(|_| invalid())?;
             let mut covered = BTreeSet::new();
-            for row in &self.records {
+            for row in self.records.iter() {
                 let SessionJournalRecord::Publication(record) = row else {
                     continue;
                 };
@@ -1789,6 +2150,7 @@ mod normalized_source_tests {
     #[test]
     fn source_comparison_preserves_semantics_and_refuses_noncanonical_default_claims() {
         let binding = SourceBinding {
+            current: None,
             schema: 1,
             run_id: "run".into(),
             publisher_step_id: "step".into(),
@@ -1910,6 +2272,7 @@ mod normalized_source_tests {
                 "owner_turn": "turn"}
         });
         let binding = SourceBinding {
+            current: None,
             schema: 1,
             run_id: "run".into(),
             publisher_step_id: "step".into(),
@@ -1961,6 +2324,7 @@ mod completed_source_tests {
         }))
         .unwrap();
         let source = SessionCompletedSource {
+            proof: None,
             step_id: step.step_id.clone(),
             input: step.input.clone(),
             output: JsonValue::Null,
@@ -1989,6 +2353,7 @@ mod completed_source_tests {
             .is_err()
         );
         let nonnull = SessionCompletedSource {
+            proof: None,
             output: json!("not-null"),
             ..source.clone()
         };
@@ -2002,6 +2367,7 @@ mod completed_source_tests {
             .is_err()
         );
         let foreign = SessionCompletedSource {
+            proof: None,
             input: json!({"foreign":"input"}),
             ..source.clone()
         };
@@ -2190,6 +2556,7 @@ mod native_call_projection_tests {
             ordinal,
         };
         let binding = SourceBinding {
+            current: None,
             schema: 1,
             run_id: owner.run_id,
             publisher_step_id: owner.step_id,
@@ -2246,6 +2613,16 @@ mod native_call_projection_tests {
             spec_version: 1,
         };
         DeliveryState {
+            accounted_sources: BTreeSet::new(),
+            pending_outcomes: Vec::new(),
+            model_rows: None,
+            model_turns: None,
+            current_models: false,
+            current_calls: false,
+            native_calls: None,
+            current_native_calls: false,
+            call_rows: None,
+            sources: Vec::new(),
             parsed_bindings: Default::default(),
             terminal: SessionTerminalState {
                 schema: 1,
@@ -2259,9 +2636,9 @@ mod native_call_projection_tests {
                 ready: None,
                 private_tail: records.len() as i64 - 1,
             },
-            records,
+            records: std::sync::Arc::new(records),
             events: std::sync::Arc::new(vec![event]),
-            steps: vec![step],
+            steps: vec![std::sync::Arc::new(step)],
         }
     }
     fn coverage() -> SessionJournalRecord {
@@ -2304,7 +2681,7 @@ mod native_call_projection_tests {
                 .is_err()
         );
         let (calls, event) = result();
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             2,
             SourceDetail::Normalized {
                 event: Box::new(event.clone()),
@@ -2429,7 +2806,7 @@ mod native_call_projection_tests {
                 .unwrap(),
             ProviderCallLookup::Unavailable
         ));
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             2,
             SourceDetail::CallSuppressed {
                 calls: Box::new(result().0),
@@ -2443,7 +2820,7 @@ mod native_call_projection_tests {
                 .unwrap(),
             ProviderCallLookup::Settled(_)
         ));
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             3,
             SourceDetail::CallAcknowledged {
                 owner: owner(),
@@ -2452,7 +2829,7 @@ mod native_call_projection_tests {
             None,
         ));
         NativeCallProjection::fold(&state).unwrap();
-        state.records.push(row(
+        std::sync::Arc::make_mut(&mut state.records).push(row(
             4,
             SourceDetail::CallAcknowledged {
                 owner: owner(),
@@ -2515,17 +2892,17 @@ mod native_call_projection_tests {
     #[test]
     fn abandoned_requires_current_older_attempt_or_actual_failed_source() {
         let mut state = state(vec![coverage(), introduction()]);
-        state.steps[0].attempt = 2;
+        std::sync::Arc::make_mut(&mut state.steps[0]).attempt = 2;
         let projection = NativeCallProjection::fold(&state).unwrap();
         let mut current = owner();
         current.attempt = 2;
         assert_eq!(projection.abandoned(&state, &current).unwrap().len(), 1);
-        state.steps[0].status = StepStatus::Completed;
-        let mut next = state.steps[0].clone();
+        std::sync::Arc::make_mut(&mut state.steps[0]).status = StepStatus::Completed;
+        let mut next = (*state.steps[0]).clone();
         next.step_id = "native-b".into();
         next.attempt = 1;
         next.status = StepStatus::Running;
-        state.steps.push(next);
+        state.steps.push(std::sync::Arc::new(next));
         current.step_id = "native-b".into();
         current.attempt = 1;
         assert!(
@@ -2567,7 +2944,15 @@ pub(crate) async fn verify_relay_source_for_run(
     expected_names: &[&str],
 ) -> SessionResult<Vec<adam_workflow::Event>> {
     let native = store.get_step(run_id, &source.step_id).await?;
-    let events = adam_workflow::store::load_all_events(store.as_ref(), run_id).await?;
+    let mut events = Vec::new();
+    loop {
+        let after = events.last().map_or(0, |event: &Event| event.slot);
+        let page = store.list_session_events(run_id, after, 500).await?;
+        if page.is_empty() {
+            break;
+        }
+        events.extend(page);
+    }
     if !expected_names.contains(&native.step_name.as_str())
         || source
             .output
@@ -2591,7 +2976,7 @@ pub(crate) fn relay_owner_turn(
         return Ok(None);
     }
     let mut matched = BTreeSet::new();
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -2675,7 +3060,7 @@ pub(crate) fn relay_interaction_owner(
             .then_some(owner.turn_id));
     }
     let mut owners = BTreeSet::new();
-    for record in &state.records {
+    for record in state.records.iter() {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
@@ -2770,6 +3155,7 @@ pub(crate) fn native_relay_parent(
             return Err(invalid());
         }
         let source = adam_workflow::store::SessionCompletedSource {
+            proof: None,
             step_id: native.step_id.clone(),
             input: native.input.clone(),
             output: output.clone(),
@@ -2819,11 +3205,17 @@ mod compact_record_tests {
 
     fn compact() -> SourceBinding {
         SourceBinding {
+            current: None,
             schema: 2,
             run_id: "run".into(),
             publisher_step_id: "step".into(),
             original_input: None,
-            input_digest: Some(input_digest(&serde_json::json!({"input": "whole"}))),
+            input_digest: Some(
+                adam_workflow::store::session_value_identity(
+                    &serde_json::json!({"input": "whole"}),
+                )
+                .unwrap(),
+            ),
             completed: Vec::new(),
             detail: SourceDetail::Transition,
         }

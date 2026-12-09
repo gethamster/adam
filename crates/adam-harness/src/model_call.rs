@@ -1981,6 +1981,7 @@ async fn drive(
             } => {
                 if let Some(observation) = &settings.usage_observation {
                     observation.observe(&usage, provider_metadata.as_ref());
+                    observation.checkpoint_usage().await?;
                 }
                 finish = Some((finish_reason, usage, provider_metadata));
             }

@@ -1223,3 +1223,41 @@ mod fresh_dispatch {
         }
     }
 }
+
+#[tokio::test]
+async fn completed_provider_contexts_release_every_growing_session_snapshot() {
+    use adam_context::ContextReaderExt;
+    use adam_context::provider::FrameworkContextProvider;
+    use adam_session::tasks::parent::tool_execution::BackgroundToolExecutionProvider;
+    let (_, outcome) = support::run_ctx("provider-lifetime", |workflow_ctx| async move {
+        let provider = BackgroundToolExecutionProvider { workflow_ctx };
+        let mut session = HarnessSession::default();
+        for index in 0..100 {
+            session
+                .history
+                .push(adam_protocol::ModelMessage::user_text(format!(
+                    "{index}: {}",
+                    "x".repeat(1024)
+                )));
+            let context = share(ContextContainer::new());
+            let lifetime = Arc::downgrade(&context);
+            provider.create(&context, &session).await.unwrap();
+            let executor = context
+                .lock()
+                .get(&adam_harness::background_tools::BACKGROUND_TOOL_EXECUTOR_KEY)
+                .cloned()
+                .unwrap();
+            let executor_lifetime = Arc::downgrade(&executor);
+            drop(context);
+            assert!(
+                lifetime.upgrade().is_none(),
+                "step {index} retained its context and history through its provider"
+            );
+            drop(executor);
+            assert!(executor_lifetime.upgrade().is_none());
+        }
+        Ok(serde_json::json!(true))
+    })
+    .await;
+    assert_eq!(outcome.unwrap(), serde_json::json!(true));
+}

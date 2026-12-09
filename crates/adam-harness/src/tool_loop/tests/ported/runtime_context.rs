@@ -68,7 +68,8 @@ async fn merges_runtime_context_before_emitting_step_started() {
     session.history = vec![
         ModelMessage::user_text("visible"),
         ModelMessage::user_text("HIDE_FROM_INSTRUMENTATION"),
-    ];
+    ]
+    .into();
 
     ToolLoopHarness::new(config)
         .run_step(session, Some(user_input("hi")))

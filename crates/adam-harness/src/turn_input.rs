@@ -307,7 +307,7 @@ mod tests {
             ),
         );
         let session = HarnessSession {
-            history: vec![old.clone()],
+            history: vec![old.clone()].into(),
             ..Default::default()
         };
         assert_eq!(
@@ -316,7 +316,9 @@ mod tests {
         );
         let input = vec![ModelMessage::user_text("Refused input")];
         let session = admit(&session, "turn", session.history.len(), &input);
-        let session = session.with_history([session.history.clone(), input].concat());
+        let mut history = session.history.clone();
+        history.extend(input);
+        let session = session.with_history(history);
         let rewritten = without_refused_input(&session, "turn");
         assert_eq!(rewritten.history[0], old);
         assert_eq!(rewritten.history.len(), 2);
@@ -335,7 +337,7 @@ mod tests {
         let prior = ModelMessage::user_text("Same human request");
         let input = vec![prior.clone()];
         let session = HarnessSession {
-            history: vec![prior.clone()],
+            history: vec![prior.clone()].into(),
             ..Default::default()
         };
         let session = admit(&session, "owned-turn", 1, &input);

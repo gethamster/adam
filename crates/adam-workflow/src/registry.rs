@@ -12,6 +12,22 @@ use crate::model::JsonValue;
 
 /// A durable workflow body. Bodies are deterministic: every effect goes through the context.
 pub trait Workflow: Send + Sync + 'static {
+    /// Native Sessions opt into explicit continuations. Authored workflows keep replay semantics.
+    fn supports_session_continuations(&self) -> bool {
+        false
+    }
+
+    /// Resolve only the selected current state, outside deterministic body polling. Implementors
+    /// can return a typed application state for `WorkflowCtx::session_resume`.
+    fn prepare_session_resume(
+        &self,
+        _engine: Arc<crate::Engine>,
+        _run_id: String,
+        resume: crate::SessionResume,
+    ) -> BoxFuture<'static, Result<crate::PreparedSessionResume, crate::WorldError>> {
+        Box::pin(async move { Ok(Arc::new(resume) as crate::PreparedSessionResume) })
+    }
+
     /// Stable workflow id, e.g. `workflow//adam//workflowEntry`.
     fn id(&self) -> &str;
     fn run(

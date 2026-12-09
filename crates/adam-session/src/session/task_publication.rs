@@ -90,10 +90,9 @@ fn verify_start(
         .iter()
         .find(|s| s.step_id == source.step_id)
         .ok_or_else(invalid)?;
-    let snapshot: crate::durable_session_store::DurableSessionState =
-        serde_json::from_value(source.output["backgroundTaskState"].clone())?;
-    let tasks: Vec<adam_harness::types::StartedBackgroundTask> =
-        serde_json::from_value(source.output["backgroundTasks"].clone())?;
+    let result = super::super::turn_step_codec::result_metadata(&source.output)?;
+    let snapshot = result.fields.background_task_state.ok_or_else(invalid)?;
+    let tasks = result.fields.background_tasks.ok_or_else(invalid)?;
     let indexed = find_background_workflow_tool_run(snapshot.session_state(), &entry.task.task_id)
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
@@ -228,8 +227,19 @@ pub(super) fn fold(
             let row = rows.get_mut(&entry.call_id).ok_or_else(invalid)?;
             let source = binding.completed.first().ok_or_else(invalid)?;
             verify_start(state, source, entry, row, run_input)?;
-            if binding.completed != [source.clone()] || (*binding.input()) != json!({"sourceStepId":source.step_id,"taskId":entry.task.task_id})
-                || facts != start_facts(state, row, entry, state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?)? { return Err(invalid()); }
+            if binding.completed != [source.clone()]
+                || (*binding.input())
+                    != json!({"sourceStepId":source.step_id,"taskId":entry.task.task_id})
+                || facts
+                    != start_facts(
+                        state,
+                        row,
+                        entry,
+                        usize::try_from(record.receipt.receipt_index).map_err(|_| invalid())?,
+                    )?
+            {
+                return Err(invalid());
+            }
             row.started = true;
             row.task_id = Some(entry.task.task_id.clone());
             row.task_run_id = Some(entry.address.run_id.clone());
@@ -261,7 +271,13 @@ pub(super) fn fold(
                 || source.output["childSource"]["input"] != *summary
                 || source.output["childSource"]["output"] != *summary
                 || row.outcome.is_some()
-                || facts != end_facts(state, state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?, row, &source.output)?
+                || facts
+                    != end_facts(
+                        state,
+                        usize::try_from(record.receipt.receipt_index).map_err(|_| invalid())?,
+                        row,
+                        &source.output,
+                    )?
             {
                 return Err(invalid());
             }
@@ -301,12 +317,15 @@ pub(crate) async fn publish_started(
                         .find(|s| input["sourceStepId"] == s.step_id)
                         .ok_or_else(invalid)?;
                     let source = SessionCompletedSource {
+                        proof: None,
                         step_id: native.step_id.clone(),
                         input: native.input.clone(),
                         output: native.output.clone().ok_or_else(invalid)?,
                     };
-                    let snapshot: crate::durable_session_store::DurableSessionState =
-                        serde_json::from_value(source.output["backgroundTaskState"].clone())?;
+                    let snapshot = super::super::turn_step_codec::result_metadata(&source.output)?
+                        .fields
+                        .background_task_state
+                        .ok_or_else(invalid)?;
                     let task_id = input["taskId"].as_str().ok_or_else(invalid)?;
                     let entry =
                         find_background_workflow_tool_run(snapshot.session_state(), task_id)
@@ -328,7 +347,7 @@ pub(crate) async fn publish_started(
                     }
                     let run_input: WorkflowToolRunInput = serde_json::from_value(run.input)?;
                     verify_start(&state, &source, &entry, row, &run_input)?;
-                    let facts = start_facts(&state, row, &entry, state.records.len())?;
+                    let facts = start_facts(&state, row, &entry, state.next_receipt())?;
                     let mut delta = SessionTerminalDelta::default();
                     for fact in &facts {
                         if fact["type"] == "interaction.settled" {
@@ -405,6 +424,7 @@ async fn read_terminal(
         return Err(invalid());
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
         output: marker.output.clone().ok_or_else(invalid)?,
@@ -478,6 +498,7 @@ pub(crate) async fn publish_ended(
         return Ok(false);
     }
     let source = SessionCompletedSource {
+        proof: None,
         step_id,
         input,
         output,
@@ -501,7 +522,7 @@ pub(crate) async fn publish_ended(
                 if row.outcome.is_some() {
                     return Ok(());
                 }
-                let facts = end_facts(&state, state.records.len(), row, &source.output)?;
+                let facts = end_facts(&state, state.next_receipt(), row, &source.output)?;
                 let mut delta = SessionTerminalDelta::default();
                 for fact in &facts {
                     if fact["type"] != "interaction.settled" {

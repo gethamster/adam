@@ -73,7 +73,7 @@ fn initial_session(session_id: &str) -> HarnessSession {
             ..CompactionConfig::default()
         },
         continuation_token: format!("subagent:{session_id}"),
-        history: prior_history(),
+        history: prior_history().into(),
         session_id: session_id.into(),
         ..HarnessSession::default()
     }

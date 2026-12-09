@@ -352,3 +352,131 @@ async fn second_large_turn_step_does_not_need_a_temp_file() {
     let step2 = store.get_step(&run_id, "step_000010").await.unwrap();
     assert_eq!(step2.output, Some(step2_output));
 }
+
+#[tokio::test]
+async fn session_sources_keep_native_proof_without_retaining_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sources.sqlite");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let run_id = start(&store).await;
+    for index in 0..100 {
+        turn_step(&store, &run_id, index, index * 2).await;
+    }
+    drop(store);
+    let store = SqliteStore::open(&path).await.unwrap();
+    let store = std::sync::Arc::new(store);
+    let engine = adam_workflow::Engine::new(
+        store.clone(),
+        adam_workflow::WorkflowRegistry::new(),
+        adam_workflow::EngineConfig::for_deployment("source-proof"),
+    );
+    let sources = engine.store().session_step_sources(&run_id).await.unwrap();
+    assert_eq!(sources.len(), 100);
+    assert_eq!(
+        store.cached_runs().1,
+        0,
+        "metadata reads must not populate full-history step caches through the runtime wrapper"
+    );
+    for source in &sources {
+        assert!(source.step.input.is_null());
+        assert!(source.step.output.is_none());
+        let raw = store.get_step(&run_id, &source.step.step_id).await.unwrap();
+        let full = adam_workflow::store::SessionCompletedSource {
+            step_id: raw.step_id,
+            input: raw.input,
+            output: raw.output.unwrap(),
+            proof: None,
+        };
+        assert!(
+            source.matches(&full),
+            "full original source survives reopen"
+        );
+        assert!(
+            source.matches(&source.compact()),
+            "compact proof binds actual completion"
+        );
+        let mut forged = source.compact();
+        forged.proof.as_mut().unwrap().output.push('0');
+        assert!(!source.matches(&forged));
+        let mut forged = source.compact();
+        forged.input = json!({"foreign": true});
+        assert!(!source.matches(&forged));
+    }
+    let events = store.list_replay_events(&run_id, 0, 1000).await.unwrap();
+    for event in events {
+        match event.data {
+            EventData::StepCreated { input, .. } => assert!(input.is_null()),
+            EventData::StepCompleted { result, .. } => assert!(result.is_null()),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn content_references_share_native_nodes_survive_reopen_and_reject_corruption() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("content.sqlite");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let run_id = start(&store).await;
+    let lease = store
+        .claim_run(&run_id, "content-owner", chrono::Utc::now(), 60_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = adam_workflow::ExecutionOwner { lease, step: None };
+    let value = history(20);
+    let reference = store
+        .put_journal_value_owned(&run_id, value.clone(), &owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        reference.identity().unwrap(),
+        adam_workflow::session_value_identity(&value).unwrap()
+    );
+    let first_bytes = bytes(&store).await;
+    assert_eq!(
+        store
+            .put_journal_value_owned(&run_id, value.clone(), &owner)
+            .await
+            .unwrap(),
+        reference
+    );
+    assert_eq!(
+        bytes(&store).await,
+        first_bytes,
+        "idempotent content writes retain no duplicate snapshot"
+    );
+    let mut stale = owner.clone();
+    stale.lease.generation.push_str("-stale");
+    assert!(matches!(
+        store
+            .put_journal_value_owned(&run_id, json!({"stale": true}), &stale)
+            .await,
+        Err(adam_workflow::WorldError::ExecutionOwnershipLost)
+    ));
+    drop(store);
+    let store = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.get_journal_value(&run_id, &reference).await.unwrap(),
+        value
+    );
+    let other = start(&store).await;
+    assert!(
+        store.get_journal_value(&other, &reference).await.is_err(),
+        "references cannot cross runs"
+    );
+    sqlx::query("UPDATE journal_values SET data = '{}' WHERE run_id = ? AND hash = ?")
+        .bind(&run_id)
+        .bind(&reference.digest)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .get_journal_value(&run_id, &reference)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("digest")
+    );
+}

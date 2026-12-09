@@ -32,7 +32,7 @@ pub(crate) type ParsedBindings =
 /// What one parsed binding entry holds: its exact bytes and its parsed form, whose step input is
 /// the turn's whole input as a JSON tree.
 pub(crate) fn binding_bytes(bytes: &[u8], binding: &SourceBinding) -> usize {
-    bytes.len() + adam_workflow::retained::json_value_bytes(binding.input())
+    bytes.len() + adam_workflow::retained::parsed_json_bytes(std::slice::from_ref(binding))
 }
 
 /// Runs whose prefix is kept. Beyond this, the least recently kept run's prefix is dropped.
@@ -45,10 +45,11 @@ const MAX_RETAINED_BYTES: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 
 pub(crate) struct VerifiedPrefix {
     store: Weak<dyn WorldStore>,
-    /// The verified records, in journal order; never empty.
-    pub(crate) records: Vec<SessionJournalRecord>,
-    /// The exact bytes of the last verified record, compared against the journal on reuse.
-    pub(crate) last_record: Vec<u8>,
+    /// The verified records, in journal order; never empty. Shared with the loaded state so
+    /// reusing a prefix never clones the whole journal.
+    pub(crate) records: Arc<Vec<SessionJournalRecord>>,
+    /// The SHA-256 digest of the last verified record, compared against the journal on reuse.
+    pub(crate) last_record_sha256: [u8; 32],
     /// The fold of `records`.
     pub(crate) terminal: Option<SessionTerminalState>,
     pub(crate) bindings: ParsedBindings,
@@ -58,11 +59,18 @@ pub(crate) struct VerifiedPrefix {
     pub(crate) events_bytes: usize,
 }
 
-/// What a prefix holds in memory: its records, the last record's bytes, the parsed bindings and
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// What a prefix holds in memory: its records, the last record's digest, the parsed bindings and
 /// the events.
 fn retained_bytes(
     records: &[SessionJournalRecord],
-    last_record: &[u8],
     bindings: &ParsedBindings,
     events_bytes: usize,
 ) -> usize {
@@ -70,7 +78,7 @@ fn retained_bytes(
         .iter()
         .map(SessionJournalRecord::retained_bytes)
         .sum::<usize>()
-        + last_record.len()
+        + 32
         + bindings.values().map(|entry| entry.2).sum::<usize>()
         + events_bytes
 }
@@ -142,28 +150,27 @@ pub fn kept_runs() -> (usize, usize) {
 pub(crate) fn keep(
     store: &SharedStore,
     run_id: &str,
-    records: Vec<SessionJournalRecord>,
-    last_record: Vec<u8>,
+    records: Arc<Vec<SessionJournalRecord>>,
+    last_record_sha256: [u8; 32],
     terminal: Option<SessionTerminalState>,
     bindings: ParsedBindings,
     events: Arc<Vec<adam_workflow::Event>>,
     events_bytes: usize,
 ) {
     let key = key(store, run_id);
-    let bytes = retained_bytes(&records, &last_record, &bindings, events_bytes);
+    let bytes = retained_bytes(&records, &bindings, events_bytes);
     let mut kept = KEPT.lock();
     // An ended run keeps nothing, even when this load took its prefix before the end.
     if records.is_empty() || kept.ended.get(&run_id.to_string()).is_some() {
         kept.prefixes.remove(&key);
         return;
     }
-    // A prefix over the budget on its own is not kept: its run rebuilds on each load.
     kept.prefixes.keep(
         key,
         VerifiedPrefix {
             store: Arc::downgrade(store),
             records,
-            last_record,
+            last_record_sha256,
             terminal,
             bindings,
             events,
@@ -200,7 +207,7 @@ pub fn kept_bindings(run_id: &str) -> (usize, usize) {
         let Some((prefix, _)) = kept.prefixes.get(key) else {
             continue;
         };
-        for record in &prefix.records {
+        for record in prefix.records.iter() {
             if let SessionJournalRecord::Publication(record) = record {
                 match serde_json::from_slice::<SourceBinding>(&record.binding) {
                     Ok(binding) if binding.input_digest.is_some() => counts.0 += 1,
@@ -232,7 +239,7 @@ pub(crate) async fn extend_events(
     let mut after = last.slot.saturating_sub(1);
     let mut fresh = Vec::new();
     loop {
-        let page = store.list_events(run_id, after, 500).await?;
+        let page = store.list_session_events(run_id, after, 500).await?;
         let Some(tail) = page.last() else { break };
         after = tail.slot;
         fresh.extend(page);
@@ -282,8 +289,8 @@ mod tests {
         keep(
             store,
             run_id,
-            vec![record(bytes)],
-            b"last".to_vec(),
+            Arc::new(vec![record(bytes)]),
+            sha256_bytes(b"last"),
             None,
             ParsedBindings::new(),
             Arc::new(Vec::new()),
@@ -299,10 +306,12 @@ mod tests {
         keep_run(&store, "budget-newer", half);
         // Two prefixes over the budget together: the least recently kept one goes.
         assert!(take(&store, "budget-older").is_none());
-        // A prefix over the budget on its own is not kept; its run rebuilds on each load.
+        // An oversized legacy prefix is not retained and does not evict a useful working set.
+        // Native continuation/current-state correctness never depends on keeping this cache.
         keep_run(&store, "budget-huge", MAX_RETAINED_BYTES + 1);
+        assert!(take(&store, "budget-newer").is_some());
         assert!(take(&store, "budget-huge").is_none());
-        assert!(KEPT.lock().prefixes.held_bytes() <= MAX_RETAINED_BYTES);
+        assert_eq!(KEPT.lock().prefixes.held_bytes(), 0);
     }
 
     #[test]

@@ -286,10 +286,12 @@ pub(crate) async fn compact_messages_with_start(
     let observation = summary_usage
         .map(crate::attempt_usage::SummaryUsage::begin)
         .transpose()?;
+    crate::usage_handoff::checkpoint_current().await?;
     let result = model.generate(request).await?;
     // Credit only a completed native receipt, before blank/fit validation can fail.
     if let (Some(usage), Some(observation)) = (summary_usage, observation) {
         usage.complete(observation, &result);
+        crate::usage_handoff::checkpoint_current().await?;
     }
     let text = result.text();
     if text.trim().is_empty() {

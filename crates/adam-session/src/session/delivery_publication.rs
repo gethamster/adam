@@ -1,8 +1,10 @@
 //! One native publisher for admission, consumption and completed-source settlement.
 #[path = "call_publication.rs"]
-mod call_publication;
+pub(super) mod call_publication;
 #[path = "model_publication.rs"]
 pub(super) mod model_publication;
+#[path = "source_current.rs"]
+mod source_current;
 #[path = "task_publication.rs"]
 pub(crate) mod task_publication;
 #[path = "workflow_call_publication.rs"]
@@ -21,7 +23,7 @@ use adam_harness::usage_handoff::{
 use adam_protocol::{CommitLine, JsonValue, SessionRecord, SessionScope, StoredSessionLine};
 use adam_workflow::store::{
     OwnedPublication, PublicationAppend, PublicationKey, PublicationReceipt, SESSION_LINES_STREAM,
-    SessionCompletedSource, SessionPublicationTransition, SessionTerminalDelta,
+    SessionCompletedSource, SessionTerminalDelta,
 };
 use adam_workflow::{StepCtx, WorkflowCtx};
 use bytes::Bytes;
@@ -37,11 +39,11 @@ pub(crate) fn fact(kind: &str, data: JsonValue, turn: Option<&str>) -> SessionRe
     })?)
 }
 
-pub(crate) fn validate_call_publications(state: &DeliveryState) -> SessionResult<()> {
+pub(crate) fn validate_call_publications(state: &mut DeliveryState) -> SessionResult<()> {
     call_publication::validate(state)
 }
 
-pub(crate) fn validate_model_publications(state: &DeliveryState) -> SessionResult<()> {
+pub(crate) fn validate_model_publications(state: &mut DeliveryState) -> SessionResult<()> {
     model_publication::validate(state)
 }
 
@@ -77,7 +79,13 @@ async fn publish_with_detail(
     extra: Vec<PublicationAppend>,
 ) -> SessionResult<Option<PublicationReceipt>> {
     let store = step.engine.store();
-    let Some(state) = DeliveryState::load(store, &step.run_id).await? else {
+    let selected = completed
+        .iter()
+        .map(|source| source.step_id.clone())
+        .chain(std::iter::once(step.step_id.clone()))
+        .collect::<Vec<_>>();
+    let Some(state) = DeliveryState::load_selected(store, &step.run_id, &selected, false).await?
+    else {
         return Ok(None);
     };
     let owner = step.owner.as_ref().ok_or_else(invalid)?;
@@ -88,7 +96,7 @@ async fn publish_with_detail(
     let writer = step.writable(Some(SESSION_LINES_STREAM))?;
     writer.write_many(Vec::new()).await?;
     for source in &completed {
-        super::delivery_state::verify_completed(&step.run_id, source, &state.steps, &state.events)?;
+        state.verify_completed(source)?;
     }
     let mut request = build_owned_publication(
         step,
@@ -104,6 +112,32 @@ async fn publish_with_detail(
             extra,
         },
     )?;
+    if let Some(saved) = store
+        .session_publication(&step.run_id, &request.key)
+        .await?
+    {
+        // Derived current rows already describe the post-commit state. Reusing the exact
+        // recorded batch must precede trying to apply the same state transition again.
+        let mut saved_binding: SourceBinding = serde_json::from_slice(&saved.binding)?;
+        saved_binding.current = None;
+        let fresh_binding: SourceBinding = serde_json::from_slice(&request.binding)?;
+        let saved_transition: adam_workflow::store::SessionPublicationTransition =
+            serde_json::from_slice(&saved.transition)?;
+        let fresh_transition: adam_workflow::store::SessionPublicationTransition =
+            serde_json::from_slice(&request.transition)?;
+        if serde_json::to_value(saved_binding)? != serde_json::to_value(fresh_binding)?
+            || serde_json::to_value(saved_transition.terminal)?
+                != serde_json::to_value(fresh_transition.terminal)?
+        {
+            return Err(invalid());
+        }
+        request.binding = Bytes::from(saved.binding);
+        request.transition = Bytes::from(saved.transition);
+    } else if store.supports_session_cursor()
+        && store.load_session_cursor(&step.run_id).await?.is_some()
+    {
+        attach_current_projection(step, &state, &mut request).await?;
+    }
     loop {
         match store
             .publish_owned(&step.run_id, request.clone(), owner)
@@ -113,42 +147,16 @@ async fn publish_with_detail(
             Err(original) => {
                 // A transaction may have committed before its ACK was lost. Read exact stored
                 // framing and bytes, then fence again; never infer completion from the error.
-                let recovered = DeliveryState::load(store, &step.run_id).await?;
                 writer.write_many(Vec::new()).await?;
-                let found = recovered.as_ref().and_then(|state| {
-                    state
-                        .records
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, record)| match record {
-                            adam_workflow::store::SessionJournalRecord::Publication(record)
-                                if record.key == request.key =>
-                            {
-                                Some(index as u64)
-                            }
-                            _ => None,
-                        })
-                });
-                if let Some(index) = found {
-                    // A loaded record is compacted in memory: compare the request with the
-                    // record's exact stored bytes, read back for this one record.
-                    let page = store
-                        .stream_chunks(
-                            &step.run_id,
-                            adam_workflow::store::PUBLICATION_RECEIPTS_STREAM,
-                            index,
-                            1,
-                        )
-                        .await?;
-                    if page.start_index != index || page.chunks.len() != 1 {
-                        return Err(invalid());
-                    }
-                    let record =
-                        adam_workflow::store::PublicationRecord::decode(&page.chunks[0], index)?;
+                if let Some(record) = store
+                    .session_publication(&step.run_id, &request.key)
+                    .await?
+                {
                     if record.key != request.key {
                         return Err(invalid());
                     }
-                    if record.binding == request.binding.as_ref()
+                    if record.close == request.close
+                        && record.binding == request.binding.as_ref()
                         && record.transition == request.transition.as_ref()
                         && record.appends.len() == request.appends.len()
                         && record
@@ -167,33 +175,132 @@ async fn publish_with_detail(
                     }
                     return Err(invalid());
                 }
+                let recovered = DeliveryState::load(store, &step.run_id).await?;
                 if matches!(&original, adam_workflow::WorldError::EntityConflict(_))
                     && let Some(recovered) = recovered
+                    && recovered.terminal.private_tail > request.expected_receipt_tail
+                    && only_new_ingress(
+                        store,
+                        &step.run_id,
+                        request.expected_receipt_tail,
+                        recovered.terminal.private_tail,
+                    )
+                    .await?
                 {
-                    let suffix = (request.expected_receipt_tail + 1) as usize;
-                    if recovered.terminal.private_tail > request.expected_receipt_tail
-                        && recovered.records.get(suffix..).is_some_and(|records| {
-                            !records.is_empty()
-                                && records.iter().all(|record| {
-                                    matches!(
-                                        record,
-                                        adam_workflow::store::SessionJournalRecord::NativeIngress(
-                                            _
-                                        )
-                                    )
-                                })
-                        })
+                    // Only verified registrations raced this unchanged transition. Retry the
+                    // same guarded append; never rerun a model, adapter, or authored hook.
+                    request.expected_receipt_tail = recovered.terminal.private_tail;
+                    if serde_json::from_slice::<SourceBinding>(&request.binding)?
+                        .current
+                        .is_some()
                     {
-                        // Only verified registrations raced this unchanged transition. Retry the
-                        // same guarded append; never rerun a model, adapter, or authored hook.
-                        request.expected_receipt_tail = recovered.terminal.private_tail;
-                        continue;
+                        attach_current_projection(step, &recovered, &mut request).await?;
                     }
+                    continue;
                 }
                 return Err(original.into());
             }
         }
     }
+}
+
+async fn only_new_ingress(
+    store: &adam_workflow::SharedStore,
+    run: &str,
+    previous: i64,
+    current: i64,
+) -> SessionResult<bool> {
+    if previous < -1 || current <= previous {
+        return Ok(false);
+    }
+    let mut next = (previous + 1) as u64;
+    let end = (current + 1) as u64;
+    while next < end {
+        let page = store
+            .stream_chunks(
+                run,
+                adam_workflow::store::PUBLICATION_RECEIPTS_STREAM,
+                next,
+                (end - next).min(16) as usize,
+            )
+            .await?;
+        if page.start_index != next || page.chunks.is_empty() {
+            return Err(invalid());
+        }
+        for bytes in page.chunks {
+            if next >= end {
+                return Err(invalid());
+            }
+            let record = adam_workflow::store::SessionJournalRecord::decode(&bytes, next)?;
+            if !matches!(
+                record,
+                adam_workflow::store::SessionJournalRecord::NativeIngress(_)
+            ) {
+                return Ok(false);
+            }
+            next += 1;
+        }
+    }
+    Ok(true)
+}
+
+async fn attach_current_projection(
+    step: &StepCtx,
+    state: &DeliveryState,
+    request: &mut OwnedPublication,
+) -> SessionResult<()> {
+    // An ingress race moves the receipt position. Re-derive current rows at that position;
+    // an immutable old batch must not leave model ownership ordered against a stale tail.
+    let mut source: SourceBinding = serde_json::from_slice(&request.binding)?;
+    source.current = None;
+    let mut transition: adam_workflow::store::SessionPublicationTransition =
+        serde_json::from_slice(&request.transition)?;
+    transition.source = serde_json::to_value(&source)?;
+    request.binding = Bytes::from(serde_json::to_vec(&source)?);
+    request.transition = Bytes::from(serde_json::to_vec(&transition)?);
+    let preview = adam_workflow::store::PublicationRecord {
+        version: 1,
+        key: request.key.clone(),
+        binding: request.binding.to_vec(),
+        transition: request.transition.to_vec(),
+        appends: request
+            .appends
+            .iter()
+            .map(|append| adam_workflow::store::PublicationStoredAppend {
+                name: append.name.clone(),
+                chunks: append.chunks.iter().map(|chunk| chunk.to_vec()).collect(),
+            })
+            .collect(),
+        close: request.close.clone(),
+        receipt: PublicationReceipt {
+            key: request.key.clone(),
+            committed_attempt: step.attempt,
+            receipt_index: (request.expected_receipt_tail + 1) as u64,
+            ranges: Vec::new(),
+        },
+    };
+    let mut current = model_publication::current_updates(state, step, &preview).await?;
+    current
+        .entries
+        .extend(call_publication::current_updates(state, step, &preview).await?);
+    current
+        .entries
+        .extend(NativeCallProjection::current_updates(state, step, &preview).await?);
+    current
+        .entries
+        .extend(source_current::updates(state, step, &preview).await?);
+    let mut binding: SourceBinding = serde_json::from_slice(&request.binding)?;
+    binding.current = Some(current);
+    let transition: adam_workflow::store::SessionPublicationTransition =
+        serde_json::from_slice(&request.transition)?;
+    request.binding = Bytes::from(serde_json::to_vec(&binding)?);
+    request.transition = Bytes::from(serde_json::to_vec(
+        &adam_workflow::store::SessionPublicationTransition {
+            terminal: transition.terminal,
+            source: serde_json::to_value(&binding)?,
+        },
+    )?);
+    Ok(())
 }
 
 struct PublicationParts {
@@ -226,19 +333,35 @@ fn build_owned_publication(
     } else {
         Some(step.attempt)
     };
+    let compact = adam_workflow::store::compact_session_step(&native.step_name);
+    let identity = state
+        .sources
+        .iter()
+        .find(|source| source.step.step_id == native.step_id)
+        .map(|source| source.proof.input.clone());
     let binding = SourceBinding {
-        schema: 1,
+        current: None,
+        schema: if compact { 2 } else { 1 },
         run_id: step.run_id.clone(),
         publisher_step_id: step.step_id.clone(),
-        original_input: Some(input.clone()),
-        input_digest: None,
+        original_input: (!compact).then(|| input.clone()),
+        input_digest: if compact {
+            Some(identity.ok_or_else(invalid)?)
+        } else {
+            None
+        },
         completed,
         detail,
     };
-    let transition = SessionPublicationTransition {
-        terminal: delta,
-        source: serde_json::to_value(&binding)?,
-    };
+    let binding_bytes = serde_json::to_vec(&binding)?;
+    let delta_bytes = serde_json::to_vec(&delta)?;
+    let mut transition_bytes =
+        Vec::with_capacity(12 + delta_bytes.len() + 10 + binding_bytes.len() + 1);
+    transition_bytes.extend_from_slice(b"{\"terminal\":");
+    transition_bytes.extend_from_slice(&delta_bytes);
+    transition_bytes.extend_from_slice(b",\"source\":");
+    transition_bytes.extend_from_slice(&binding_bytes);
+    transition_bytes.push(b'}');
     let mut appends = if facts.is_empty() {
         Vec::new()
     } else {
@@ -262,8 +385,8 @@ fn build_owned_publication(
             ordinal,
         },
         expected_receipt_tail: state.terminal.private_tail,
-        binding: Bytes::from(serde_json::to_vec(&binding)?),
-        transition: Bytes::from(serde_json::to_vec(&transition)?),
+        binding: Bytes::from(binding_bytes),
+        transition: Bytes::from(transition_bytes),
         appends,
         close: Vec::new(),
     })
@@ -540,8 +663,13 @@ impl DeliveryCapture {
             .iter()
             .find(|native| native.step_id == step.step_id && native.run_id == step.run_id)
             .ok_or_else(invalid)?;
-        if native.input != *input
-            || native.attempt != step.attempt
+        if !state.sources.iter().any(|source| {
+            source.step.step_id == native.step_id
+                && adam_workflow::store::session_value_identity(input)
+                    .ok()
+                    .as_ref()
+                    == Some(&source.proof.input)
+        }) || native.attempt != step.attempt
             || native.status != adam_workflow::StepStatus::Running
         {
             return Err(invalid());
@@ -635,8 +763,8 @@ impl DeliveryCapture {
             if content.is_empty() {
                 return Ok(());
             }
-            let original: super::turn_step_types::TurnStepJournalInput =
-                serde_json::from_value(self.0.input.clone()).map_err(|_| {
+            let original =
+                super::turn_step_codec::input_descriptor(&self.0.input).map_err(|_| {
                     adam_harness::HarnessError::message("Invalid native consumption source.")
                 })?;
             let mut origins = Vec::new();
@@ -773,7 +901,14 @@ impl DeliveryCapture {
                 {
                     return Ok(ProviderCallLookup::Unavailable);
                 }
-                NativeCallProjection::fold(&state)?.lookup(&call_id, parent.as_deref(), &tool)
+                NativeCallProjection::lookup_current(
+                    &state,
+                    capture.0.step.engine().store(),
+                    &call_id,
+                    parent.as_deref(),
+                    &tool,
+                )
+                .await
             });
             self.observe_provider_task(handle, false).await
         })
@@ -959,7 +1094,14 @@ impl DeliveryCapture {
             return Err(invalid());
         }
         let owner = self.native_provider_owner();
-        NativeCallProjection::fold(&state)?.validate(&owner, &calls, normalized.as_ref())?;
+        NativeCallProjection::validate_current(
+            &state,
+            self.0.step.engine().store(),
+            &owner,
+            &calls,
+            normalized.as_ref(),
+        )
+        .await?;
         let (detail, extra) = match (normalized, bytes) {
             (Some(event), Some(bytes))
                 if adam_protocol::encode_message_stream_event(&event) == bytes =>
@@ -1036,45 +1178,38 @@ impl DeliveryCapture {
         if commit.owner != self.native_provider_owner() {
             return Err(invalid());
         }
-        let mut found = false;
-        for record in &state.records {
-            let adam_workflow::store::SessionJournalRecord::Publication(record) = record else {
-                continue;
-            };
-            let binding: SourceBinding = serde_json::from_slice(&record.binding)?;
-            if record.key.step_id == commit.owner.step_id
-                && record.key.attempt == Some(commit.owner.attempt)
-                && record.key.ordinal == commit.ordinal
-            {
-                if !matches!(
-                    &binding.detail,
-                    SourceDetail::Normalized { calls: Some(_), .. }
-                        | SourceDetail::CallSuppressed { .. }
-                ) || record.receipt.committed_attempt != commit.owner.attempt
-                    || record
-                        .receipt
-                        .ranges
-                        .iter()
-                        .find(|range| range.name == "default")
-                        .map(|range| range.first_index)
-                        != commit.position
-                {
-                    return Err(invalid());
-                }
-                found = true;
-            }
-            if let SourceDetail::CallAcknowledged {
-                owner,
-                ordinal: acknowledged,
-            } = binding.detail
-                && owner == commit.owner
-                && acknowledged == commit.ordinal
-            {
-                return if found { Ok(()) } else { Err(invalid()) };
-            }
-        }
-        if !found {
+        let record = self
+            .0
+            .step
+            .engine()
+            .store()
+            .session_publication(
+                &self.0.step.run_id,
+                &PublicationKey {
+                    step_id: commit.owner.step_id.clone(),
+                    attempt: Some(commit.owner.attempt),
+                    ordinal: commit.ordinal,
+                },
+            )
+            .await?
+            .ok_or_else(invalid)?;
+        let binding: SourceBinding = serde_json::from_slice(&record.binding)?;
+        if !matches!(
+            &binding.detail,
+            SourceDetail::Normalized { calls: Some(_), .. } | SourceDetail::CallSuppressed { .. }
+        ) || record.receipt.committed_attempt != commit.owner.attempt
+            || record
+                .receipt
+                .ranges
+                .iter()
+                .find(|range| range.name == "default")
+                .map(|range| range.first_index)
+                != commit.position
+        {
             return Err(invalid());
+        }
+        if NativeCallProjection::fold(&state)?.acknowledged(&commit.owner, commit.ordinal)? {
+            return Ok(());
         }
         publish_with_detail(
             &self.0.step,
@@ -1337,9 +1472,8 @@ pub(crate) async fn begin_step(
             turn_id: owner_turn.clone(),
             settled: false,
         });
-        let original: super::turn_step_types::TurnStepJournalInput =
-            serde_json::from_value(input.clone())?;
-        let follows = if original.session_state.snapshot.session.history.is_empty() {
+        let original = super::turn_step_codec::input_descriptor(input)?;
+        let follows = if original.history_messages == 0 {
             None
         } else {
             state

@@ -15,6 +15,7 @@ use adam_workflow::{
 
 fn log(store: SharedStore, run_id: &str) -> CompletionLog {
     CompletionLog {
+        native: None,
         writable: RunWritable::new(store, run_id.to_string(), Some(NAMESPACE)),
     }
 }
@@ -436,4 +437,149 @@ async fn dead_session_writer_does_not_acknowledge_or_hide_an_existing_pending_in
     );
     assert_eq!(log.records().await.unwrap().len(), 1);
     harness_admission(log, true, false).await;
+}
+
+#[tokio::test]
+async fn native_effects_keep_only_pending_operations_and_exact_acknowledgements() {
+    use adam_workflow::{SessionCursorCommit, StartOptions};
+    for store in [
+        Arc::new(MemoryStore::new()) as SharedStore,
+        Arc::new(SqliteStore::in_memory().await.unwrap()) as SharedStore,
+    ] {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn("native-inline-test", |ctx, _| {
+            Box::pin(async move {
+                ctx.step("turnStep", serde_json::json!({}), |step, _| async move {
+                    let store = step.engine().store();
+                    let owner = step.owner.as_ref().unwrap();
+                    let value = store
+                        .put_journal_value_owned(
+                            &step.run_id,
+                            serde_json::json!({"current":true}),
+                            owner,
+                        )
+                        .await
+                        .unwrap();
+                    store
+                        .commit_session_cursor_owned(
+                            &step.run_id,
+                            SessionCursorCommit {
+                                key: "initial".into(),
+                                expected_revision: 0,
+                                state: value.clone(),
+                                continuation: value,
+                                effects: Vec::new(),
+                            },
+                            owner,
+                        )
+                        .await
+                        .unwrap();
+                    let native = CompletionLog {
+                        writable: step.writable(Some(NAMESPACE)).unwrap(),
+                        native: Some(step.clone()),
+                    };
+                    for index in 0..128 {
+                        let mut original = binding(&step.run_id, &format!("lease-{index}"));
+                        original.tool_call_id = format!("call-{index}");
+                        native.validate_tool_begin(&original).await.unwrap();
+                        native
+                            .append(Record::Begin {
+                                binding: original.clone(),
+                            })
+                            .await
+                            .unwrap();
+                        assert_eq!(native.records().await.unwrap().len(), 1);
+                        assert!(native.check_admission().await.is_err());
+                        let mut foreign = original.clone();
+                        foreign.lease_id.push_str("-foreign");
+                        assert!(
+                            native
+                                .append(Record::Acknowledge { binding: foreign })
+                                .await
+                                .is_err()
+                        );
+                        native
+                            .append(Record::Acknowledge {
+                                binding: original.clone(),
+                            })
+                            .await
+                            .unwrap();
+                        native
+                            .append(Record::Acknowledge {
+                                binding: original.clone(),
+                            })
+                            .await
+                            .unwrap();
+                        native.check_admission().await.unwrap();
+                        assert!(native.records().await.unwrap().is_empty());
+                        assert!(native.validate_tool_begin(&original).await.is_err());
+                    }
+                    assert_eq!(
+                        native.writable.tail_index().await.unwrap(),
+                        -1,
+                        "native operations do not write a second completion journal"
+                    );
+                    Ok(serde_json::json!("indexed"))
+                })
+                .await
+            })
+        });
+        let engine = Engine::new(
+            store,
+            registry,
+            EngineConfig::for_deployment("native-inline-test"),
+        );
+        let run = engine
+            .start(
+                "native-inline-test",
+                serde_json::json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        engine.drive(run.run_id()).await.unwrap();
+        assert_eq!(
+            run.return_value().await.unwrap(),
+            serde_json::json!("indexed")
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_import_refuses_unconfirmed_operations_without_changing_evidence() {
+    for store in [
+        Arc::new(MemoryStore::new()) as SharedStore,
+        Arc::new(SqliteStore::in_memory().await.unwrap()) as SharedStore,
+    ] {
+        let log = log(store.clone(), "legacy-import");
+        let original = binding("legacy-import", "unknown-lease");
+        log.append(Record::Begin {
+            binding: original.clone(),
+        })
+        .await
+        .unwrap();
+        let before = log.writable.read_chunks(0, 16).await.unwrap().chunks;
+        assert!(
+            verify_legacy_boundary(store.clone(), "legacy-import")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            log.writable.read_chunks(0, 16).await.unwrap().chunks,
+            before
+        );
+        assert!(
+            store
+                .load_session_cursor("legacy-import")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        log.append(Record::Acknowledge { binding: original })
+            .await
+            .unwrap();
+        verify_legacy_boundary(store, "legacy-import")
+            .await
+            .unwrap();
+    }
 }

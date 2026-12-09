@@ -26,8 +26,8 @@ use tokio::sync::broadcast;
 
 use crate::model::*;
 use crate::store::{
-    ExecutionOwner, ListRunsParams, OwnedPublication, Page, PublicationReceipt, RunLease,
-    SharedStore, StoreNotice, StoreResult, WorldStore,
+    ExecutionOwner, JournalValueRef, ListRunsParams, OwnedPublication, Page, PublicationReceipt,
+    RunLease, SessionStepSource, SharedStore, StoreNotice, StoreResult, WorldStore,
 };
 
 thread_local! {
@@ -82,12 +82,157 @@ pub(crate) fn guard(store: SharedStore) -> SharedStore {
 pub struct GuardedStore(SharedStore);
 
 impl WorldStore for GuardedStore {
+    fn session_call_names_imported<'a>(&'a self, run: &'a str) -> BoxFuture<'a, StoreResult<bool>> {
+        assert_outside_body("session_call_names_imported");
+        self.0.session_call_names_imported(run)
+    }
+    fn reserve_session_call_name_owned<'a>(
+        &'a self,
+        run: &'a str,
+        known: Vec<String>,
+        raw: Option<String>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+        assert_outside_body("reserve_session_call_name_owned");
+        self.0
+            .reserve_session_call_name_owned(run, known, raw, owner)
+    }
+
+    fn put_journal_value_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        value: adam_protocol::JsonValue,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<JournalValueRef>> {
+        assert_outside_body("put_journal_value_owned");
+        self.0.put_journal_value_owned(run_id, value, owner)
+    }
+
+    fn get_journal_values<'a>(
+        &'a self,
+        run_id: &'a str,
+        references: &'a [JournalValueRef],
+    ) -> BoxFuture<'a, StoreResult<Vec<adam_protocol::JsonValue>>> {
+        assert_outside_body("get_journal_values");
+        self.0.get_journal_values(run_id, references)
+    }
+
+    fn get_journal_value<'a>(
+        &'a self,
+        run_id: &'a str,
+        reference: &'a JournalValueRef,
+    ) -> BoxFuture<'a, StoreResult<adam_protocol::JsonValue>> {
+        assert_outside_body("get_journal_value");
+        self.0.get_journal_value(run_id, reference)
+    }
+
     fn supports_atomic_start_hook(&self) -> bool {
         self.0.supports_atomic_start_hook()
     }
 
     fn supports_atomic_publication(&self) -> bool {
         self.0.supports_atomic_publication()
+    }
+
+    fn supports_session_cursor(&self) -> bool {
+        self.0.supports_session_cursor()
+    }
+    fn load_session_cursor<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionCursor>>> {
+        assert_outside_body("load_session_cursor");
+        self.0.load_session_cursor(run_id)
+    }
+    fn load_session_effect<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a crate::SessionEffectKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectRecord>>> {
+        assert_outside_body("load_session_effect");
+        self.0.load_session_effect(run_id, key)
+    }
+    fn pending_session_effects<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: Option<&'a crate::SessionEffectKey>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectRecord>>> {
+        assert_outside_body("pending_session_effects");
+        self.0.pending_session_effects(run_id, after, limit)
+    }
+    fn session_cursor_receipts<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionCursorReceipt>>> {
+        assert_outside_body("session_cursor_receipts");
+        self.0.session_cursor_receipts(run_id, after, limit)
+    }
+    fn commit_session_cursor_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        commit: crate::SessionCursorCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionCursorReceipt>> {
+        assert_outside_body("commit_session_cursor_owned");
+        self.0.commit_session_cursor_owned(run_id, commit, owner)
+    }
+
+    fn commit_session_effects_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        commit: crate::SessionEffectCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionEffectReceipt>> {
+        assert_outside_body("commit_session_effects_owned");
+        self.0.commit_session_effects_owned(run_id, commit, owner)
+    }
+    fn load_session_effect_receipt<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectReceipt>>> {
+        assert_outside_body("load_session_effect_receipt");
+        self.0.load_session_effect_receipt(run_id, key)
+    }
+    fn session_effect_receipts<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectReceipt>>> {
+        assert_outside_body("session_effect_receipts");
+        self.0.session_effect_receipts(run_id, after, limit)
+    }
+
+    fn session_delivery_view<'a>(
+        &'a self,
+        run_id: &'a str,
+        extra_steps: &'a [String],
+        include_completed: bool,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::SessionDeliveryView>>> {
+        assert_outside_body("session_delivery_view");
+        self.0
+            .session_delivery_view(run_id, extra_steps, include_completed)
+    }
+    fn session_step_sources_by_id<'a>(
+        &'a self,
+        run_id: &'a str,
+        ids: &'a [String],
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::store::SessionStepSource>>> {
+        assert_outside_body("session_step_sources_by_id");
+        self.0.session_step_sources_by_id(run_id, ids)
+    }
+
+    fn session_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a crate::store::PublicationKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::PublicationRecord>>> {
+        assert_outside_body("session_publication");
+        self.0.session_publication(run_id, key)
     }
 
     fn publish_owned<'a>(
@@ -148,6 +293,80 @@ impl WorldStore for GuardedStore {
     ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
         assert_outside_body("list_events");
         self.0.list_events(run_id, after_slot, limit)
+    }
+
+    fn list_replay_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        assert_outside_body("list_replay_events");
+        self.0.list_replay_events(run_id, after_slot, limit)
+    }
+
+    fn list_session_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        assert_outside_body("list_session_events");
+        self.0.list_session_events(run_id, after_slot, limit)
+    }
+
+    fn session_projection_tail<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<i64>>> {
+        assert_outside_body("session_projection_tail");
+        self.0.session_projection_tail(run_id)
+    }
+    fn session_projection_entry<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::store::SessionProjectionEntry>>> {
+        assert_outside_body("session_projection_entry");
+        self.0.session_projection_entry(run_id, group, key)
+    }
+    fn session_projection_entries<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        partition: Option<&'a str>,
+        active_only: bool,
+        after: Option<&'a str>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::store::SessionProjectionEntry>>> {
+        assert_outside_body("session_projection_entries");
+        self.0
+            .session_projection_entries(run_id, group, partition, active_only, after, limit)
+    }
+
+    fn session_call_stream_coverage<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<bool>>> {
+        assert_outside_body("session_call_stream_coverage");
+        self.0.session_call_stream_coverage(run_id)
+    }
+
+    fn session_step_sources<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionStepSource>>> {
+        assert_outside_body("session_step_sources");
+        self.0.session_step_sources(run_id)
+    }
+
+    fn list_steps_shared<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Vec<std::sync::Arc<Step>>>> {
+        assert_outside_body("list_steps_shared");
+        self.0.list_steps_shared(run_id)
     }
 
     fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {

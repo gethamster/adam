@@ -11,7 +11,7 @@ pub(crate) fn retired_calls(
         return Ok(Vec::new());
     }
     let mut active = BTreeMap::new();
-    for entry in state.records.iter().take(before) {
+    for entry in state.records_before(before) {
         let SessionJournalRecord::Publication(record) = entry else {
             continue;
         };

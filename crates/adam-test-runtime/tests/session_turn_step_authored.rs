@@ -412,7 +412,8 @@ async fn prepares_current_history_before_dynamic_evaluation_and_the_model_call()
         message(json!({"content":"first","kind":"user","role":"user"})),
         hidden.clone(),
         message(json!({"content":"second","role":"assistant"})),
-    ];
+    ]
+    .into();
     let (result, _) = turn_step(
         &runtime,
         Step {
@@ -489,7 +490,8 @@ async fn fails_history_projection_before_authored_delivery_or_runtime_callbacks_
     let mut session = stub_session();
     session.history = vec![message(
         json!({ "content": "raw", "kind": "user", "role": "user" }),
-    )];
+    )]
+    .into();
     let executed = Arc::new(AtomicUsize::new(0));
     let ran = executed.clone();
     let delivers_before = PROJECTION_FAILURE_DELIVERS.load(Ordering::SeqCst);
@@ -754,7 +756,8 @@ async fn auth_resume(with_memory: bool, input_kind: AuthInput) {
     session.history = vec![
         message(json!({ "content": "visible", "kind": "user", "role": "user" })),
         hidden.clone(),
-    ];
+    ]
+    .into();
     let mut state = JsonObject::new();
     state.insert("retained".into(), json!("yes"));
     let state = adam_harness::authorization::set_pending_authorization(Some(&state), &[challenge]);

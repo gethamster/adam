@@ -1,5 +1,6 @@
 //! `harness/hitl/approval-input-requests.ts`.
 
+use crate::session_history::SessionHistory;
 use std::collections::HashSet;
 
 use adam_protocol::{
@@ -36,12 +37,12 @@ pub type ResolveApprovalKeyFn<'a> = &'a dyn Fn(&InputRequest) -> Option<String>;
 /// Withdraw unanswered approvals while preserving answered siblings and their withheld history.
 pub(crate) fn retire_unanswered_approvals(
     session: &HarnessSession,
-    history: &[ModelMessage],
+    history: &SessionHistory,
     responses: &[InputResponse],
 ) -> Option<ResolvePendingInputResult> {
     let mut result = ResolvePendingInputResult::simple(
         ResolutionOutcome::Continue,
-        history.to_vec(),
+        history.clone(),
         session.clone(),
     );
     let mut remaining = Vec::new();
@@ -388,7 +389,7 @@ struct ResolvedApprovalBatch {
 
 fn resolve_approval_batch(
     batch: &PendingInputBatch,
-    messages: &mut Vec<ModelMessage>,
+    messages: &mut crate::session_history::SessionHistory,
     resolve_approval_key: Option<ResolveApprovalKeyFn<'_>>,
     responses: &[InputResponse],
     session: &HarnessSession,

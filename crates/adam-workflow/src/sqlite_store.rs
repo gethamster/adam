@@ -26,6 +26,11 @@ use crate::retained::RetainedRuns;
 use crate::sqlite_journal_values as journal_values;
 use crate::store::*;
 
+#[path = "sqlite_session_cursor.rs"]
+mod session_cursor_store;
+#[path = "sqlite_session_projection.rs"]
+mod session_projection_store;
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY,
@@ -69,6 +74,8 @@ CREATE TABLE IF NOT EXISTS events (
     PRIMARY KEY (run_id, slot)
 );
 CREATE INDEX IF NOT EXISTS events_resume ON events(run_id, resume_id);
+CREATE INDEX IF NOT EXISTS events_source ON events(run_id, correlation_id, event_type);
+CREATE INDEX IF NOT EXISTS events_identity ON events(run_id, event_id);
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL,
     step_id TEXT NOT NULL,
@@ -108,10 +115,49 @@ CREATE TABLE IF NOT EXISTS stream_chunks (
     bytes BLOB NOT NULL,
     PRIMARY KEY (run_id, name, idx)
 );
+-- Coverage is maintained with the stream write, not rebuilt when a Session resumes.
+-- Existing runs deliberately have no marker and retain the verified legacy reader.
+CREATE TABLE IF NOT EXISTS session_call_streams (
+    run_id TEXT PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS session_uncovered_call_chunks (
+    run_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    PRIMARY KEY (run_id, idx)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS session_call_stream_created AFTER INSERT ON runs
+BEGIN
+    INSERT INTO session_call_streams(run_id) VALUES(NEW.run_id);
+END;
+CREATE TRIGGER IF NOT EXISTS session_call_chunk_inserted AFTER INSERT ON stream_chunks
+WHEN NEW.name = 'default' AND CASE WHEN json_valid(CAST(NEW.bytes AS TEXT))
+ THEN json_extract(CAST(NEW.bytes AS TEXT), '$.type') IN
+ ('actions.requested','action.result','action.input.appended','action.partial')
+ ELSE 1 END
+BEGIN
+    INSERT OR IGNORE INTO session_uncovered_call_chunks(run_id,idx)
+    VALUES(NEW.run_id,NEW.idx);
+END;
+-- Out-of-contract mutation can deny coverage, never restore it.
+CREATE TRIGGER IF NOT EXISTS session_call_chunk_changed AFTER UPDATE ON stream_chunks
+WHEN OLD.name = 'default' OR NEW.name = 'default'
+BEGIN
+    INSERT OR IGNORE INTO session_uncovered_call_chunks(run_id,idx) VALUES(OLD.run_id,-1);
+    INSERT OR IGNORE INTO session_uncovered_call_chunks(run_id,idx) VALUES(NEW.run_id,-1);
+END;
+CREATE TRIGGER IF NOT EXISTS session_call_chunk_deleted AFTER DELETE ON stream_chunks
+WHEN OLD.name = 'default'
+BEGIN
+    INSERT OR IGNORE INTO session_uncovered_call_chunks(run_id,idx) VALUES(OLD.run_id,-1);
+END;
 "#;
 
 /// The SQLite store.
 pub struct SqliteStore {
+    #[cfg(feature = "test-seams")]
+    stream_read_bytes: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(crate) publication_replay_reads: std::sync::atomic::AtomicUsize,
     pool: SqlitePool,
     notices: broadcast::Sender<StoreNotice>,
     clock: SharedClock,
@@ -134,13 +180,15 @@ pub struct SqliteStore {
     /// file, removed when the last clone of the store is dropped.
     _scratch: Option<Arc<tempfile::TempDir>>,
     /// Per run, the private journal records this store instance already verified, with the
-    /// exact bytes of the last one. A read reuses them only while that record is unchanged.
+    /// SHA-256 digest of the last one and its incrementally folded terminal state. A read reuses
+    /// them only while that record is unchanged.
     /// Like the event and step caches, it holds a run until the run ends (see
     /// [`WorldStore::release_run_caches`]), within a byte budget.
     journal_prefixes: Arc<parking_lot::Mutex<RetainedRuns<String, JournalPrefix>>>,
-    /// Per run, the events this store instance already parsed for Session journal checks.
-    event_prefixes: Arc<parking_lot::Mutex<RetainedRuns<String, Vec<Event>>>>,
-    /// Per run, each step decoded from its exact stored encoding (see [`Self::run_steps`]).
+    /// Per run, the non-step Session control/lifecycle events this store instance already parsed
+    /// for Session journal checks.
+    event_prefixes: Arc<parking_lot::Mutex<RetainedRuns<String, Arc<Vec<Event>>>>>,
+    /// Per run, each step decoded from its exact stored encoding (see [`Self::run_steps_shared`]).
     step_memo: Arc<parking_lot::Mutex<RetainedRuns<String, StepMemo>>>,
     /// Runs whose caches were released because they ended, so a read that took an entry before
     /// the release does not keep it again. Bounded; an ended run is never read again.
@@ -151,7 +199,7 @@ pub struct SqliteStore {
 const MAX_ENDED_RUNS: usize = 4096;
 
 /// Each decoded step, by its exact stored encoding, with the bytes it holds in memory.
-type StepMemo = std::collections::HashMap<(String, i64), (Step, usize)>;
+type StepMemo = std::collections::HashMap<(String, i64), (Arc<Step>, usize)>;
 
 /// Runs whose verified journal, parsed events or decoded steps one store instance keeps.
 const MAX_KEPT_RUNS: usize = 256;
@@ -167,19 +215,32 @@ const MAX_KEPT_STEP_BYTES: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 /// Journal records a read fetches from storage at a time.
 const JOURNAL_RECORDS_PER_PAGE: i64 = 16;
 
+/// SQL filter for events that Session journal folding and validation read without `ready.sources`.
+const SESSION_CONTROL_EVENT_FILTER: &str = "event_type NOT IN ('step_created', 'step_started', 'step_completed', 'step_failed', 'step_retrying')";
+
 struct JournalPrefix {
-    records: Vec<SessionJournalRecord>,
-    keys: Vec<PublicationKey>,
-    last_record: Vec<u8>,
+    records: Arc<Vec<SessionJournalRecord>>,
+    keys: std::collections::HashSet<PublicationKey>,
+    last_record_sha256: [u8; 32],
+    terminal: Option<SessionTerminalState>,
+    folded_len: usize,
+}
+
+fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
 }
 
 /// What a verified journal prefix holds, as [`SessionJournalRecord::retained_bytes`] counts it.
-fn journal_bytes(records: &[SessionJournalRecord], last_record: &[u8]) -> usize {
+fn journal_bytes(records: &[SessionJournalRecord]) -> usize {
     records
         .iter()
         .map(SessionJournalRecord::retained_bytes)
         .sum::<usize>()
-        + last_record.len()
+        + 32
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -302,23 +363,6 @@ async fn events_from_rows(
     rows.iter()
         .zip(data)
         .map(|(row, data)| row_to_event(row, data))
-        .collect()
-}
-
-/// Steps of one run (rows selecting `data, encoding`), with shared journal values put back.
-async fn steps_from_rows(
-    conn: &mut SqliteConnection,
-    run_id: &str,
-    rows: &[SqliteRow],
-) -> Result<Vec<Step>, WorldError> {
-    let encoded = rows
-        .iter()
-        .map(encoded_data)
-        .collect::<Result<Vec<_>, _>>()?;
-    journal_values::decode_rows(conn, run_id, encoded)
-        .await?
-        .into_iter()
-        .map(|data| serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string())))
         .collect()
 }
 
@@ -508,12 +552,24 @@ impl SqliteStore {
             .execute(&pool)
             .await
             .map_err(storage)?;
+        sqlx::raw_sql(session_projection_store::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(storage)?;
+        sqlx::raw_sql(session_cursor_store::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(storage)?;
         // Rows written before shared journal values read as plain JSON (encoding 0).
         for table in ["events", "steps"] {
             add_column_if_missing(&pool, table, "encoding", "INTEGER NOT NULL DEFAULT 0").await?;
         }
         let (notices, _) = broadcast::channel(4096);
         Ok(Self {
+            #[cfg(test)]
+            publication_replay_reads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "test-seams")]
+            stream_read_bytes: std::sync::atomic::AtomicU64::new(0),
             pool,
             notices,
             clock: Arc::new(SystemClock),
@@ -788,10 +844,26 @@ async fn purge_run_payloads(
         "events",
         "steps",
         "journal_values",
+        "session_cursors",
+        "session_effects",
+        "session_cursor_commits",
+        "session_effect_commits",
+        "session_writer_leases",
+        "session_terminal_projection",
+        "session_publication_keys",
+        "session_native_publication_keys",
+        "session_pending_turn_sources",
+        "session_execution_projection",
+        "session_execution_projection_head",
+        "session_call_names",
+        "session_call_suffixes",
+        "session_call_name_imports",
         "waits",
         "hooks",
         "streams",
         "stream_chunks",
+        "session_uncovered_call_chunks",
+        "session_call_streams",
     ] {
         sqlx::query(&format!("DELETE FROM {table} WHERE run_id = ?"))
             .bind(run_id)
@@ -916,7 +988,12 @@ impl SqliteStore {
                             .fetch_all(&mut *tx)
                             .await
                             .map_err(storage)?;
-                            steps_from_rows(&mut tx, run_id, &rows).await?.pop()
+                            match rows.first() {
+                                Some(row) => Some(
+                                    (*self.run_step_shared(&mut tx, run_id, row).await?).clone(),
+                                ),
+                                None => None,
+                            }
                         }
                         None => None,
                     };
@@ -1082,6 +1159,24 @@ impl SqliteStore {
                     .await?;
             }
             tx.commit().await.map_err(storage)?;
+            if let Some(step) = &result.step {
+                // A changed step invalidates its previous decoded value immediately. In
+                // particular, a completed native step must not retain its previous model
+                // context until a whole-run cache budget is reached.
+                let key = result.run.run_id.clone();
+                let mut cache = self.step_memo.lock();
+                if let Some((mut memo, mut bytes)) = cache.take(&key) {
+                    memo.retain(|_, (known, size)| {
+                        if known.step_id == step.step_id {
+                            bytes = bytes.saturating_sub(*size);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    cache.keep(key, memo, bytes);
+                }
+            }
             if result.run.is_terminal() {
                 // An ended run is never read through these caches again.
                 self.end_run_caches(&result.run.run_id);
@@ -1235,15 +1330,128 @@ impl SqliteStore {
 }
 
 impl SqliteStore {
-    /// [`steps_from_rows`] for one run, decoding only rows whose exact stored encoding this
+    async fn session_step_sources_inner(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        run_id: &str,
+    ) -> StoreResult<Vec<SessionStepSource>> {
+        let rows =
+            sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ? ORDER BY step_id")
+                .bind(run_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(storage)?;
+        let event_rows = sqlx::query("SELECT correlation_id, data, encoding FROM events WHERE run_id = ? AND event_type = 'step_completed'")
+            .bind(run_id).fetch_all(&mut **tx).await.map_err(storage)?;
+        let mut completed = std::collections::HashMap::new();
+        for row in event_rows {
+            let (data, encoding) = encoded_data(&row)?;
+            let data: JsonValue = parse(&data)?;
+            let identity = if encoding == journal_values::ENCODING_SHARED {
+                journal_values::encoded_identity(&data["result"])
+            } else {
+                session_value_identity(&data["result"])?
+            };
+            let id: String = row.try_get("correlation_id").map_err(storage)?;
+            completed.insert(id, identity);
+        }
+        let mut sources = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (text, encoding) = encoded_data(&row)?;
+            let mut data: JsonValue = parse(&text)?;
+            let identity = |value: &JsonValue| -> StoreResult<String> {
+                if encoding == journal_values::ENCODING_SHARED {
+                    Ok(journal_values::encoded_identity(value))
+                } else {
+                    session_value_identity(value)
+                }
+            };
+            let proof = SessionSourceProof {
+                input: identity(&data["input"])?,
+                output: identity(&data["output"])?,
+            };
+            let name = data["stepName"].as_str().unwrap_or_default();
+            if compact_session_step(name) {
+                data["input"] = JsonValue::Null;
+                data["output"] = JsonValue::Null;
+            }
+            let mut values =
+                journal_values::decode_rows(tx, run_id, vec![(json(&data)?, encoding)]).await?;
+            let step: Step = serde_json::from_value(values.pop().expect("one row"))
+                .map_err(|e| WorldError::Storage(e.to_string()))?;
+            let verified = completed.get(&step.step_id) == Some(&proof.output);
+            sources.push(SessionStepSource {
+                step: Arc::new(step),
+                proof,
+                completed: verified,
+            });
+        }
+        Ok(sources)
+    }
+
+    /// Decodes a single step row of `run_id`, reusing the run's `step_memo` entry when the exact
+    /// stored encoding has already been decoded.
+    async fn run_step_shared(
+        &self,
+        conn: &mut SqliteConnection,
+        run_id: &str,
+        row: &SqliteRow,
+    ) -> Result<Arc<Step>, WorldError> {
+        let key = encoded_data(row)?;
+        {
+            let memo = self.step_memo.lock();
+            if let Some((known, _)) = memo.get(&run_id.to_string())
+                && let Some((step, _)) = known.get(&key)
+            {
+                return Ok(Arc::clone(step));
+            }
+        }
+        let mut decoded = journal_values::decode_rows(conn, run_id, vec![key.clone()]).await?;
+        let data = decoded
+            .pop()
+            .ok_or_else(|| WorldError::Storage("step row decoded to nothing".into()))?;
+        let bytes = crate::retained::json_value_bytes(&data);
+        let step: Step =
+            serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string()))?;
+        let shared = Arc::new(step);
+        let taken = self.step_memo.lock().take(&run_id.to_string());
+        let (mut memo, mut total_bytes) = taken.unwrap_or_else(|| (StepMemo::new(), 0));
+        // Keep recent decoded steps within the existing budget. Evict individual snapshots,
+        // not the entire run once accumulated historical snapshots cross that budget.
+        memo.retain(|_, (known, size)| {
+            if known.step_id == shared.step_id {
+                total_bytes = total_bytes.saturating_sub(*size);
+                false
+            } else {
+                true
+            }
+        });
+        while !memo.is_empty() && total_bytes.saturating_add(bytes) > MAX_KEPT_STEP_BYTES {
+            let oldest = memo
+                .iter()
+                .min_by_key(|(_, (step, _))| step.updated_at)
+                .map(|(key, _)| key.clone());
+            if let Some((_, size)) = oldest.and_then(|key| memo.remove(&key)) {
+                total_bytes = total_bytes.saturating_sub(size);
+            }
+        }
+        if !compact_session_step(&shared.step_name) || shared.status == StepStatus::Running {
+            memo.insert(key, (Arc::clone(&shared), bytes));
+            total_bytes += bytes;
+        }
+        self.keep_while_running(&self.step_memo, run_id, memo, total_bytes);
+        Ok(shared)
+    }
+
+    /// Decodes steps for one run, reusing only rows whose exact stored encoding this
     /// store has not decoded before. A step's row changes only when the step changes, and the
-    /// same encoding always decodes to the same step.
-    async fn run_steps(
+    /// same encoding always decodes to the same step. Returns shared [`Arc<Step>`] handles so
+    /// neither the memo nor callers clone whole-history step inputs.
+    async fn run_steps_shared(
         &self,
         conn: &mut SqliteConnection,
         run_id: &str,
         rows: &[SqliteRow],
-    ) -> Result<Vec<Step>, WorldError> {
+    ) -> Result<Vec<Arc<Step>>, WorldError> {
         let encoded = rows
             .iter()
             .map(encoded_data)
@@ -1254,7 +1462,7 @@ impl SqliteStore {
             .lock()
             .take(&run_id.to_string())
             .map(|(memo, _)| memo);
-        let mut steps: Vec<Option<(Step, usize)>> = encoded
+        let mut steps: Vec<Option<(Arc<Step>, usize)>> = encoded
             .iter()
             .map(|key| known.as_ref().and_then(|known| known.get(key)).cloned())
             .collect();
@@ -1268,13 +1476,12 @@ impl SqliteStore {
             .await?;
             for (&index, data) in missing.iter().zip(decoded) {
                 let bytes = crate::retained::json_value_bytes(&data);
-                steps[index] = Some((
-                    serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string()))?,
-                    bytes,
-                ));
+                let step: Step =
+                    serde_json::from_value(data).map_err(|e| WorldError::Storage(e.to_string()))?;
+                steps[index] = Some((Arc::new(step), bytes));
             }
         }
-        let steps: Vec<(Step, usize)> = steps
+        let steps: Vec<(Arc<Step>, usize)> = steps
             .into_iter()
             .map(|step| step.expect("decoded"))
             .collect();
@@ -1288,7 +1495,14 @@ impl SqliteStore {
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         run_id: &str,
-    ) -> StoreResult<Vec<SessionJournalRecord>> {
+    ) -> StoreResult<(
+        Arc<Vec<SessionJournalRecord>>,
+        Option<SessionTerminalState>,
+        usize,
+    )> {
+        #[cfg(test)]
+        self.publication_replay_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let private =
             sqlx::query("SELECT closed,chunk_count FROM streams WHERE run_id = ? AND name = ?")
                 .bind(run_id)
@@ -1318,7 +1532,13 @@ impl SqliteStore {
             .take(&run_id.to_string())
             .map(|(prefix, _)| prefix);
         let mut start = 0i64;
-        let (mut records, mut keys, mut last_record) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut records, mut keys, mut last_record_sha256, mut terminal, mut folded_len) = (
+            Arc::new(Vec::new()),
+            std::collections::HashSet::new(),
+            [0u8; 32],
+            None,
+            0usize,
+        );
         if let Some(prefix) = kept {
             let verified = prefix.records.len() as i64;
             if verified > 0 && verified <= count {
@@ -1331,11 +1551,13 @@ impl SqliteStore {
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(storage)?;
-                if last.as_deref() == Some(prefix.last_record.as_slice()) {
+                if last.as_deref().map(sha256_bytes) == Some(prefix.last_record_sha256) {
                     start = verified;
                     records = prefix.records;
                     keys = prefix.keys;
-                    last_record = prefix.last_record;
+                    last_record_sha256 = prefix.last_record_sha256;
+                    terminal = prefix.terminal;
+                    folded_len = prefix.folded_len;
                 }
             }
         }
@@ -1357,114 +1579,142 @@ impl SqliteStore {
         // read holds at most one page of records as stored.
         let mut rows = Vec::new().into_iter();
         let mut index = start as usize;
-        while (index as i64) < count {
-            let Some(row) = rows.next() else {
-                rows = sqlx::query(
-                    "SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? ORDER BY idx LIMIT ?",
-                )
-                .bind(run_id)
-                .bind(PUBLICATION_RECEIPTS_STREAM)
-                .bind(index as i64)
-                .bind(JOURNAL_RECORDS_PER_PAGE)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(storage)?
-                .into_iter();
-                if rows.len() == 0 {
+        if (index as i64) < count {
+            let records_mut = Arc::make_mut(&mut records);
+            while (index as i64) < count {
+                let Some(row) = rows.next() else {
+                    rows = sqlx::query(
+                        "SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? ORDER BY idx LIMIT ?",
+                    )
+                    .bind(run_id)
+                    .bind(PUBLICATION_RECEIPTS_STREAM)
+                    .bind(index as i64)
+                    .bind(JOURNAL_RECORDS_PER_PAGE)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(storage)?
+                    .into_iter();
+                    if rows.len() == 0 {
+                        return Err(WorldError::Storage(
+                            "Publication journal has missing chunks".into(),
+                        ));
+                    }
+                    continue;
+                };
+                if row.try_get::<i64, _>("idx").map_err(storage)? != index as i64 {
                     return Err(WorldError::Storage(
-                        "Publication journal has missing chunks".into(),
+                        "Publication journal is not contiguous".into(),
                     ));
                 }
-                continue;
-            };
-            if row.try_get::<i64, _>("idx").map_err(storage)? != index as i64 {
-                return Err(WorldError::Storage(
-                    "Publication journal is not contiguous".into(),
-                ));
-            }
-            let bytes: Vec<u8> = row.try_get("bytes").map_err(storage)?;
-            let record = SessionJournalRecord::decode(&bytes, index as u64)?;
-            if let SessionJournalRecord::Publication(publication) = &record {
-                if keys.contains(&publication.key) {
+                let bytes: Vec<u8> = row.try_get("bytes").map_err(storage)?;
+                let record = SessionJournalRecord::decode(&bytes, index as u64)?;
+                if let SessionJournalRecord::Publication(publication) = &record
+                    && !keys.insert(publication.key.clone())
+                {
                     return Err(WorldError::Storage("Duplicate publication key".into()));
                 }
-                keys.push(publication.key.clone());
-            }
-            for (append, range) in record.appends().iter().zip(record.ranges()) {
-                let end = range
-                    .first_index
-                    .checked_add(range.chunk_count)
-                    .filter(|end| *end <= i64::MAX as u64)
-                    .ok_or_else(|| WorldError::Storage("Invalid publication range".into()))?;
-                let count: Option<i64> = sqlx::query_scalar(
-                    "SELECT chunk_count FROM streams WHERE run_id = ? AND name = ?",
-                )
-                .bind(run_id)
-                .bind(&append.name)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(storage)?;
-                if !count.is_some_and(|count| count >= 0 && count as u64 >= end) {
-                    return Err(WorldError::Storage(
-                        "Missing publication range metadata".into(),
-                    ));
-                }
-                let actual = sqlx::query("SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? AND idx < ? ORDER BY idx").bind(run_id).bind(&append.name).bind(range.first_index as i64).bind(end as i64).fetch_all(&mut **tx).await.map_err(storage)?;
-                if actual.len() != append.chunks.len() {
-                    return Err(WorldError::Storage("Missing publication range".into()));
-                }
-                for (offset, (row, expected)) in actual.iter().zip(&append.chunks).enumerate() {
-                    let index: i64 = row.try_get("idx").map_err(storage)?;
-                    let bytes: Vec<u8> = row.try_get("bytes").map_err(storage)?;
-                    if index != (range.first_index + offset as u64) as i64 || bytes != *expected {
-                        return Err(WorldError::Storage("Publication range bytes differ".into()));
+                for (append, range) in record.appends().iter().zip(record.ranges()) {
+                    let end = range
+                        .first_index
+                        .checked_add(range.chunk_count)
+                        .filter(|end| *end <= i64::MAX as u64)
+                        .ok_or_else(|| WorldError::Storage("Invalid publication range".into()))?;
+                    let count: Option<i64> = sqlx::query_scalar(
+                        "SELECT chunk_count FROM streams WHERE run_id = ? AND name = ?",
+                    )
+                    .bind(run_id)
+                    .bind(&append.name)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(storage)?;
+                    if !count.is_some_and(|count| count >= 0 && count as u64 >= end) {
+                        return Err(WorldError::Storage(
+                            "Missing publication range metadata".into(),
+                        ));
+                    }
+                    let actual = sqlx::query("SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? AND idx < ? ORDER BY idx").bind(run_id).bind(&append.name).bind(range.first_index as i64).bind(end as i64).fetch_all(&mut **tx).await.map_err(storage)?;
+                    if actual.len() != append.chunks.len() {
+                        return Err(WorldError::Storage("Missing publication range".into()));
+                    }
+                    for (offset, (row, expected)) in actual.iter().zip(&append.chunks).enumerate() {
+                        let index: i64 = row.try_get("idx").map_err(storage)?;
+                        let bytes: Vec<u8> = row.try_get("bytes").map_err(storage)?;
+                        if index != (range.first_index + offset as u64) as i64 || bytes != *expected
+                        {
+                            return Err(WorldError::Storage(
+                                "Publication range bytes differ".into(),
+                            ));
+                        }
                     }
                 }
-            }
-            for name in record.close() {
-                let closed: Option<i64> =
-                    sqlx::query_scalar("SELECT closed FROM streams WHERE run_id = ? AND name = ?")
-                        .bind(run_id)
-                        .bind(name)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(storage)?;
-                if closed != Some(1) {
-                    return Err(WorldError::Storage("Publication close is missing".into()));
+                for name in record.close() {
+                    let closed: Option<i64> = sqlx::query_scalar(
+                        "SELECT closed FROM streams WHERE run_id = ? AND name = ?",
+                    )
+                    .bind(run_id)
+                    .bind(name)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(storage)?;
+                    if closed != Some(1) {
+                        return Err(WorldError::Storage("Publication close is missing".into()));
+                    }
                 }
+                let mut record = record;
+                if let SessionJournalRecord::Publication(publication) = &mut record {
+                    publication.compact()?;
+                }
+                records_mut.push(record);
+                last_record_sha256 = sha256_bytes(&bytes);
+                index += 1;
             }
-            let mut record = record;
-            if let SessionJournalRecord::Publication(publication) = &mut record {
-                publication.compact()?;
-            }
-            records.push(record);
-            last_record = bytes;
-            index += 1;
         }
         if !records.is_empty() {
-            let bytes = journal_bytes(&records, &last_record);
+            let bytes = journal_bytes(&records);
             self.keep_while_running(
                 &self.journal_prefixes,
                 run_id,
                 JournalPrefix {
-                    records: records.clone(),
+                    records: Arc::clone(&records),
                     keys,
-                    last_record,
+                    last_record_sha256,
+                    terminal: terminal.clone(),
+                    folded_len,
                 },
                 bytes,
             );
         }
-        Ok(records)
+        Ok((records, terminal, folded_len))
     }
 
-    async fn session_sources(
+    /// Updates the cached folded terminal state on `journal_prefixes` when its record count still
+    /// matches `folded_len`.
+    fn update_journal_terminal(
+        &self,
+        run_id: &str,
+        terminal: &Option<SessionTerminalState>,
+        folded_len: usize,
+    ) {
+        let taken = self.journal_prefixes.lock().take(&run_id.to_string());
+        if let Some((mut prefix, _)) = taken {
+            if prefix.records.len() == folded_len {
+                prefix.terminal = terminal.clone();
+                prefix.folded_len = folded_len;
+            }
+            let bytes = journal_bytes(&prefix.records);
+            self.keep_while_running(&self.journal_prefixes, run_id, prefix, bytes);
+        }
+    }
+
+    /// Loads only the Session control/lifecycle events (never `StepCreated`/`StepStarted`/etc.)
+    /// incrementally, plus the run's step IDs (without decoding any step JSON).
+    async fn session_control_sources(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         run_id: &str,
-    ) -> StoreResult<(Vec<Event>, Vec<Step>)> {
-        // The event log is append-only: parse only events after those this store already
+    ) -> StoreResult<(Arc<Vec<Event>>, std::collections::HashSet<String>)> {
+        // The event log is append-only: parse only non-step events after those this store already
         // parsed, while the last of them is still present unchanged at its slot.
-        // Take the run's events out while this read extends them; they are kept again below.
         let kept = self.event_prefixes.lock().take(&run_id.to_string());
         let kept_bytes = kept.as_ref().map_or(0, |(_, bytes)| *bytes);
         let kept = kept.map(|(events, _)| events);
@@ -1473,7 +1723,7 @@ impl SqliteStore {
             .and_then(|events| events.last())
             .map_or(0, |last| last.slot as i64);
         let rows = sqlx::query(&format!(
-            "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? AND slot >= ? ORDER BY slot"
+            "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? AND slot >= ? AND {SESSION_CONTROL_EVENT_FILTER} ORDER BY slot"
         ))
         .bind(run_id)
         .bind(from)
@@ -1484,16 +1734,16 @@ impl SqliteStore {
         let (events, bytes) = match kept {
             Some(mut kept) if fresh.first() == kept.last() => {
                 let added = crate::retained::parsed_json_bytes(fresh.get(1..).unwrap_or_default());
-                kept.extend(fresh.into_iter().skip(1));
+                Arc::make_mut(&mut kept).extend(fresh.into_iter().skip(1));
                 (kept, kept_bytes + added)
             }
             _ if from == 0 => {
                 let bytes = crate::retained::parsed_json_bytes(&fresh);
-                (fresh, bytes)
+                (Arc::new(fresh), bytes)
             }
             _ => {
                 let rows = sqlx::query(&format!(
-                    "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? ORDER BY slot"
+                    "SELECT {EVENT_COLUMNS} FROM events WHERE run_id = ? AND {SESSION_CONTROL_EVENT_FILTER} ORDER BY slot"
                 ))
                 .bind(run_id)
                 .fetch_all(&mut **tx)
@@ -1501,17 +1751,102 @@ impl SqliteStore {
                 .map_err(storage)?;
                 let events = events_from_rows(tx, run_id, &rows).await?;
                 let bytes = crate::retained::parsed_json_bytes(&events);
-                (events, bytes)
+                (Arc::new(events), bytes)
             }
         };
-        self.keep_while_running(&self.event_prefixes, run_id, events.clone(), bytes);
-        let rows = sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ?")
-            .bind(run_id)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(storage)?;
-        let steps = self.run_steps(tx, run_id, &rows).await?;
-        Ok((events, steps))
+        self.keep_while_running(&self.event_prefixes, run_id, Arc::clone(&events), bytes);
+        let step_ids: std::collections::HashSet<String> =
+            sqlx::query_scalar("SELECT step_id FROM steps WHERE run_id = ?")
+                .bind(run_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(storage)?
+                .into_iter()
+                .collect();
+        Ok((events, step_ids))
+    }
+
+    /// Loads the specific `Step` rows and `StepCompleted` events referenced by `ready.sources`.
+    /// Empty for every normal turn publication.
+    async fn load_ready_sources(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        run_id: &str,
+        ready_step_ids: &[String],
+    ) -> StoreResult<(Vec<Event>, Vec<SessionStepSource>)> {
+        if ready_step_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let sources = Self::session_selected_step_sources(
+            tx,
+            run_id,
+            ready_step_ids.iter().map(String::as_str),
+        )
+        .await?;
+        Ok((Vec::new(), sources))
+    }
+
+    /// Incrementally folds any newly verified journal records onto the cached terminal state,
+    /// loading `ready.sources` steps/events only when a new record or `extra_ready_step_ids`
+    /// actually requires `verify_completed`.
+    async fn fold_session_journal(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        run_id: &str,
+        extra_ready_step_ids: &[String],
+    ) -> StoreResult<(
+        Arc<Vec<SessionJournalRecord>>,
+        Option<SessionTerminalState>,
+        Arc<Vec<Event>>,
+        Vec<Event>,
+        std::collections::HashSet<String>,
+        Vec<SessionStepSource>,
+    )> {
+        let (records, terminal, folded_len) = self.session_journal(tx, run_id).await?;
+        let (control_events, step_ids) = self.session_control_sources(tx, run_id).await?;
+        let mut ready_step_ids: Vec<String> = extra_ready_step_ids.to_vec();
+        for record in &records[folded_len..] {
+            if let SessionJournalRecord::Publication(pub_rec) = record {
+                ready_step_ids.extend(transition_ready_step_ids(&pub_rec.transition));
+            }
+        }
+        let (ready_events, ready_steps) =
+            Self::load_ready_sources(tx, run_id, &ready_step_ids).await?;
+        let terminal = if folded_len < records.len() {
+            let combined_events;
+            let events_slice: &[Event] = if ready_events.is_empty() {
+                control_events.as_slice()
+            } else {
+                let mut merged = Vec::with_capacity(control_events.len() + ready_events.len());
+                merged.extend(control_events.iter().cloned());
+                merged.extend(ready_events.iter().cloned());
+                combined_events = merged;
+                combined_events.as_slice()
+            };
+            let lookup = StepLookup::Indexed {
+                ids: &step_ids,
+                sources: &ready_steps,
+            };
+            let next = SessionTerminalState::fold_from_with_lookup(
+                run_id,
+                terminal,
+                folded_len,
+                &records[folded_len..],
+                events_slice,
+                lookup,
+            )?;
+            self.update_journal_terminal(run_id, &next, records.len());
+            next
+        } else {
+            terminal
+        };
+        Ok((
+            records,
+            terminal,
+            control_events,
+            ready_events,
+            step_ids,
+            ready_steps,
+        ))
     }
 
     fn apply_session_native<'a>(
@@ -1546,17 +1881,70 @@ impl SqliteStore {
             if !may_publish_session_native_record(event, hook.as_ref(), projection) {
                 return Ok(Vec::new());
             }
-            let records = self.session_journal(tx, run_id).await?;
-            let (events, steps) = self.session_sources(tx, run_id).await?;
-            let Some(mut record) = prepare_session_native_record(
+            let (records, terminal, control_events, mut ready_events, step_ids, mut ready_steps) =
+                if let Some((records, state, events, sources)) =
+                    Self::current_terminal_for_native(tx, run_id, event, projection).await?
+                {
+                    let ids = sources
+                        .iter()
+                        .map(|source| source.step.step_id.clone())
+                        .collect();
+                    (
+                        Arc::new(records),
+                        Some(state),
+                        Arc::new(events),
+                        Vec::new(),
+                        ids,
+                        sources,
+                    )
+                } else {
+                    self.fold_session_journal(tx, run_id, &[]).await?
+                };
+            let next_index = terminal
+                .as_ref()
+                .map_or(records.len(), |state| (state.private_tail + 1) as usize);
+            if matches!(event.data, EventData::RunCompleted { .. })
+                && let Some(ready) = terminal.as_ref().and_then(|s| s.ready.as_ref())
+            {
+                let needed: Vec<String> = ready
+                    .sources
+                    .iter()
+                    .map(|source| source.step_id.clone())
+                    .collect();
+                if !needed.is_empty() && ready_steps.is_empty() {
+                    let (ev, st) = Self::load_ready_sources(tx, run_id, &needed).await?;
+                    ready_events = ev;
+                    ready_steps = st;
+                }
+            }
+            let combined_events;
+            let events_slice: &[Event] = if ready_events.is_empty() {
+                control_events.as_slice()
+            } else {
+                let mut merged = Vec::with_capacity(control_events.len() + ready_events.len());
+                merged.extend(control_events.iter().cloned());
+                merged.extend(ready_events.iter().cloned());
+                combined_events = merged;
+                combined_events.as_slice()
+            };
+            let lookup = StepLookup::Indexed {
+                ids: &step_ids,
+                sources: &ready_steps,
+            };
+            let had_terminal_projection: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM session_terminal_projection WHERE run_id=? AND kind='head' AND entry_key='' AND json_extract(data,'$.private_tail')=?)",
+            ).bind(run_id).bind(next_index as i64 - 1).fetch_one(&mut **tx).await.map_err(storage)?;
+            let previous_terminal = terminal.clone();
+            let Some(mut record) = prepare_session_native_record_with_state(
                 &result.run,
                 event,
                 hook.as_ref(),
                 params,
                 projection,
                 &records,
-                &events,
-                &steps,
+                terminal,
+                events_slice,
+                lookup,
             )?
             else {
                 return Ok(Vec::new());
@@ -1630,8 +2018,52 @@ impl SqliteStore {
                     name: name.clone(),
                 });
             }
+            let next_terminal = SessionTerminalState::fold_from_with_lookup(
+                run_id,
+                previous_terminal.clone(),
+                next_index,
+                std::slice::from_ref(&record),
+                events_slice,
+                lookup,
+            )?;
+            if let Some(state) = &next_terminal {
+                Self::save_terminal_projection(
+                    tx,
+                    had_terminal_projection
+                        .then_some(previous_terminal.as_ref())
+                        .flatten(),
+                    state,
+                )
+                .await?;
+                if !had_terminal_projection {
+                    for (index, row) in records.iter().enumerate() {
+                        if let SessionJournalRecord::Publication(row) = row {
+                            sqlx::query("INSERT OR IGNORE INTO session_publication_keys(run_id,publication_key,receipt_index) VALUES(?,?,?)")
+                                .bind(run_id).bind(json(&row.key)?).bind(index as i64)
+                                .execute(&mut **tx).await.map_err(storage)?;
+                        }
+                    }
+                }
+            }
             let bytes = record.encode()?;
-            let count = records.len() as i64;
+            let count = next_index as i64;
+            let native_event = match &record {
+                SessionJournalRecord::NativeStart(record)
+                | SessionJournalRecord::NativeIngress(record)
+                | SessionJournalRecord::NativeTerminal(record) => &record.event_id,
+                _ => return Err(WorldError::Storage("Invalid native Session receipt".into())),
+            };
+            sqlx::query("INSERT INTO session_native_publication_keys(run_id,event_id,receipt_index) VALUES(?,?,?)")
+                .bind(run_id).bind(native_event).bind(count).execute(&mut **tx).await.map_err(storage)?;
+            sqlx::query(
+                "UPDATE session_execution_projection_head SET tail=? WHERE run_id=? AND tail=?",
+            )
+            .bind(count)
+            .bind(run_id)
+            .bind(count - 1)
+            .execute(&mut **tx)
+            .await
+            .map_err(storage)?;
             sqlx::query("INSERT INTO stream_chunks (run_id,name,idx,bytes) VALUES (?,?,?,?)")
                 .bind(run_id)
                 .bind(PUBLICATION_RECEIPTS_STREAM)
@@ -1644,19 +2076,375 @@ impl SqliteStore {
             notices.push(StoreNotice::StreamChunk {
                 run_id: run_id.clone(),
                 name: PUBLICATION_RECEIPTS_STREAM.to_string(),
-                index: records.len() as u64,
+                index: next_index as u64,
             });
             Ok(notices)
         })
     }
 }
+/// The index proves only exact physical coverage. Native source/owner validation remains
+/// with the Session adapter; an arbitrary JSON lookalike cannot create that authority.
+fn exact_normalized_default(request: &OwnedPublication) -> bool {
+    let Ok(binding) = serde_json::from_slice::<JsonValue>(&request.binding) else {
+        return false;
+    };
+    if binding["detail"]["kind"] != "normalized" {
+        return false;
+    }
+    let Ok(event) =
+        serde_json::from_value::<adam_protocol::StreamEvent>(binding["detail"]["event"].clone())
+    else {
+        return false;
+    };
+    let expected = adam_protocol::encode_message_stream_event(&event);
+    request.appends.iter().any(|append| {
+        append.name == "default"
+            && append.chunks.len() == 1
+            && append.chunks[0].as_ref() == expected.as_ref()
+    })
+}
+
 impl WorldStore for SqliteStore {
+    fn put_journal_value_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        value: JsonValue,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<JournalValueRef>> {
+        Box::pin(async move {
+            let encoded = journal_values::encode_content(value)?;
+            let (mut tx, _permit) = self.write_transaction().await?;
+            self.ensure_owner(&mut tx, run_id, owner, None).await?;
+            encoded.store_values(&mut tx, run_id).await?;
+            self.ensure_owner(&mut tx, run_id, owner, None).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(JournalValueRef {
+                version: 2,
+                digest: encoded.text,
+            })
+        })
+    }
+
+    fn get_journal_value<'a>(
+        &'a self,
+        run_id: &'a str,
+        reference: &'a JournalValueRef,
+    ) -> BoxFuture<'a, StoreResult<JsonValue>> {
+        Box::pin(async move {
+            reference.identity()?;
+            if self.get_run_metadata(run_id).await?.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.to_owned()));
+            }
+            let root = serde_json::json!({"$adam.value": reference.digest}).to_string();
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut values = journal_values::decode_rows(
+                &mut tx,
+                run_id,
+                vec![(root, journal_values::ENCODING_SHARED)],
+            )
+            .await?;
+            tx.commit().await.map_err(storage)?;
+            values
+                .pop()
+                .ok_or_else(|| WorldError::Storage("Stored session content is missing.".into()))
+        })
+    }
+
+    fn get_journal_values<'a>(
+        &'a self,
+        run_id: &'a str,
+        references: &'a [JournalValueRef],
+    ) -> BoxFuture<'a, StoreResult<Vec<JsonValue>>> {
+        Box::pin(async move {
+            if references.len() > 500 {
+                return Err(WorldError::InvalidRequest(
+                    "Session content page exceeds 500 values".into(),
+                ));
+            }
+            if self.get_run_metadata(run_id).await?.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.into()));
+            }
+            let mut roots = Vec::with_capacity(references.len());
+            for reference in references {
+                reference.identity()?;
+                roots.push((
+                    serde_json::json!({"$adam.value":reference.digest}).to_string(),
+                    journal_values::ENCODING_SHARED,
+                ));
+            }
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let values = journal_values::decode_rows(&mut tx, run_id, roots).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(values)
+        })
+    }
+
+    fn session_call_names_imported<'a>(&'a self, run: &'a str) -> BoxFuture<'a, StoreResult<bool>> {
+        Box::pin(self.call_names_imported(run))
+    }
+    fn reserve_session_call_name_owned<'a>(
+        &'a self,
+        run: &'a str,
+        known: Vec<String>,
+        raw: Option<String>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+        Box::pin(self.reserve_call_name(run, known, raw, owner))
+    }
+    fn supports_session_cursor(&self) -> bool {
+        true
+    }
+    fn load_session_cursor<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionCursor>>> {
+        Box::pin(self.session_cursor_read(run_id))
+    }
+    fn load_session_effect<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a crate::SessionEffectKey,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectRecord>>> {
+        Box::pin(self.session_effect_read(run_id, key))
+    }
+    fn pending_session_effects<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: Option<&'a crate::SessionEffectKey>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectRecord>>> {
+        Box::pin(self.session_effects_pending(run_id, after, limit))
+    }
+    fn session_cursor_receipts<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionCursorReceipt>>> {
+        Box::pin(self.session_cursor_audit(run_id, after, limit))
+    }
+    fn commit_session_cursor_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        commit: crate::SessionCursorCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionCursorReceipt>> {
+        Box::pin(self.session_cursor_commit(run_id, commit, owner))
+    }
+
+    fn commit_session_effects_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        commit: crate::SessionEffectCommit,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<crate::SessionEffectReceipt>> {
+        Box::pin(self.session_effect_commit(run_id, commit, owner))
+    }
+    fn load_session_effect_receipt<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<crate::SessionEffectReceipt>>> {
+        Box::pin(self.session_effect_receipt(run_id, key))
+    }
+    fn session_effect_receipts<'a>(
+        &'a self,
+        run_id: &'a str,
+        after: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<crate::SessionEffectReceipt>>> {
+        Box::pin(self.session_effect_audit(run_id, after, limit))
+    }
+
     fn supports_atomic_start_hook(&self) -> bool {
         true
     }
 
     fn supports_atomic_publication(&self) -> bool {
         true
+    }
+
+    fn session_projection_tail<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<i64>>> {
+        Box::pin(async move {
+            sqlx::query_scalar("SELECT tail FROM session_execution_projection_head WHERE run_id=?")
+                .bind(run_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)
+        })
+    }
+    fn session_projection_entry<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<SessionProjectionEntry>>> {
+        Box::pin(async move {
+            let data: Option<String> = sqlx::query_scalar("SELECT data FROM session_execution_projection WHERE run_id=? AND kind=? AND entry_key=?")
+                .bind(run_id).bind(group).bind(key).fetch_optional(&self.pool).await.map_err(storage)?;
+            data.as_deref().map(parse).transpose()
+        })
+    }
+    fn session_projection_entries<'a>(
+        &'a self,
+        run_id: &'a str,
+        group: &'a str,
+        partition: Option<&'a str>,
+        active_only: bool,
+        after: Option<&'a str>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionProjectionEntry>>> {
+        Box::pin(async move {
+            if !(1..=500).contains(&limit) {
+                return Err(WorldError::InvalidRequest(
+                    "Session page size must be between 1 and 500".into(),
+                ));
+            }
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT data FROM session_execution_projection WHERE run_id=",
+            );
+            query.push_bind(run_id).push(" AND kind=").push_bind(group);
+            if let Some(partition) = partition {
+                query.push(" AND partition_key=").push_bind(partition);
+            }
+            if active_only {
+                query.push(" AND active=1");
+            }
+            if let Some(after) = after {
+                query.push(" AND entry_key>").push_bind(after);
+            }
+            query
+                .push(" ORDER BY entry_key LIMIT ")
+                .push_bind(limit as i64);
+            let rows: Vec<String> = query
+                .build_query_scalar()
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            rows.iter().map(|data| parse(data)).collect()
+        })
+    }
+
+    fn session_call_stream_coverage<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Option<bool>>> {
+        Box::pin(async move {
+            let covered: Option<bool> = sqlx::query_scalar(
+                "SELECT NOT EXISTS (SELECT 1 FROM session_uncovered_call_chunks WHERE run_id = ?) FROM session_call_streams WHERE run_id = ?",
+            ).bind(run_id).bind(run_id).fetch_optional(&self.pool).await.map_err(storage)?;
+            Ok(covered)
+        })
+    }
+
+    fn session_delivery_view<'a>(
+        &'a self,
+        run_id: &'a str,
+        extra_steps: &'a [String],
+        include_completed: bool,
+    ) -> BoxFuture<'a, StoreResult<Option<SessionDeliveryView>>> {
+        Box::pin(self.current_delivery_view(run_id, extra_steps, include_completed))
+    }
+    fn session_step_sources_by_id<'a>(
+        &'a self,
+        run_id: &'a str,
+        ids: &'a [String],
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionStepSource>>> {
+        Box::pin(async move {
+            if ids.len() > 500 {
+                return Err(WorldError::InvalidRequest(
+                    "Session source selection exceeds 500 steps".into(),
+                ));
+            }
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let sources = Self::session_selected_step_sources(
+                &mut tx,
+                run_id,
+                ids.iter().map(String::as_str),
+            )
+            .await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(sources)
+        })
+    }
+
+    fn session_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+        key: &'a PublicationKey,
+    ) -> BoxFuture<'a, StoreResult<Option<PublicationRecord>>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let expired: Option<String> =
+                sqlx::query_scalar("SELECT expired_at FROM runs WHERE run_id=?")
+                    .bind(run_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            if expired.is_some() {
+                return Err(WorldError::RunExpired(run_id.into()));
+            }
+            let position:Option<i64>=sqlx::query_scalar("SELECT receipt_index FROM session_publication_keys WHERE run_id=? AND publication_key=?")
+                .bind(run_id).bind(json(key)?).fetch_optional(&mut *tx).await.map_err(storage)?;
+            if let Some(position) = position {
+                let bytes: Vec<u8> = sqlx::query_scalar(
+                    "SELECT bytes FROM stream_chunks WHERE run_id=? AND name=? AND idx=?",
+                )
+                .bind(run_id)
+                .bind(PUBLICATION_RECEIPTS_STREAM)
+                .bind(position)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage)?;
+                let record = PublicationRecord::decode(
+                    &bytes,
+                    u64::try_from(position).map_err(|e| WorldError::Storage(e.to_string()))?,
+                )?;
+                if record.key != *key {
+                    return Err(WorldError::Storage(
+                        "Session publication index differs".into(),
+                    ));
+                }
+                tx.commit().await.map_err(storage)?;
+                verify_publication_ranges(self, run_id, &record).await?;
+                return Ok(Some(record));
+            }
+            let indexed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM session_terminal_projection AS p JOIN streams AS s ON s.run_id=p.run_id AND s.name=? WHERE p.run_id=? AND p.kind='head' AND p.entry_key='' AND json_extract(p.data,'$.private_tail')+1=s.chunk_count)")
+                .bind(PUBLICATION_RECEIPTS_STREAM).bind(run_id).fetch_one(&mut *tx).await.map_err(storage)?;
+            if indexed {
+                return Ok(None);
+            }
+            // Schema 1 predates the index. Bound reads while finding its exact receipt.
+            let mut next = 0_i64;
+            loop {
+                let rows=sqlx::query("SELECT idx,bytes FROM stream_chunks WHERE run_id=? AND name=? AND idx>=? ORDER BY idx LIMIT 16")
+                    .bind(run_id).bind(PUBLICATION_RECEIPTS_STREAM).bind(next).fetch_all(&mut *tx).await.map_err(storage)?;
+                if rows.is_empty() {
+                    return Ok(None);
+                }
+                for row in rows {
+                    let index: i64 = row.try_get("idx").map_err(storage)?;
+                    if index != next {
+                        return Err(WorldError::Storage(
+                            "Session publication page changed".into(),
+                        ));
+                    }
+                    let bytes: Vec<u8> = row.try_get("bytes").map_err(storage)?;
+                    if let SessionJournalRecord::Publication(record) =
+                        SessionJournalRecord::decode(&bytes, next as u64)?
+                        && record.key == *key
+                    {
+                        tx.commit().await.map_err(storage)?;
+                        verify_publication_ranges(self, run_id, &record).await?;
+                        return Ok(Some(record));
+                    }
+                    next += 1;
+                }
+            }
+        })
     }
 
     fn publish_owned<'a>(
@@ -1679,14 +2467,77 @@ impl WorldStore for SqliteStore {
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(storage)?;
-            let step: Step = steps_from_rows(&mut tx, run_id, &rows)
-                .await?
-                .pop()
-                .ok_or(WorldError::ExecutionOwnershipLost)?;
+            let step = match rows.first() {
+                Some(row) => self.run_step_shared(&mut tx, run_id, row).await?,
+                None => return Err(WorldError::ExecutionOwnershipLost),
+            };
             request.validate(owner, &step)?;
-            let records = self.session_journal(&mut tx, run_id).await?;
-            let count = i64::try_from(records.len())
-                .map_err(|_| WorldError::Storage("Publication journal overflow".into()))?;
+            let request_ready_steps = transition_ready_step_ids(&request.transition);
+            let current = Self::current_terminal_for_publication(&mut tx, run_id, &request).await?;
+            let indexed = current.is_some();
+            let (records, terminal, control_events, ready_events, step_ids, ready_steps) =
+                if let Some((state, events, sources)) = current {
+                    let ids = sources
+                        .iter()
+                        .map(|source| source.step.step_id.clone())
+                        .collect();
+                    (
+                        Arc::new(Vec::new()),
+                        Some(state),
+                        Arc::new(events),
+                        Vec::new(),
+                        ids,
+                        sources,
+                    )
+                } else {
+                    self.fold_session_journal(&mut tx, run_id, &request_ready_steps)
+                        .await?
+                };
+            let count = if indexed {
+                terminal
+                    .as_ref()
+                    .expect("indexed state")
+                    .private_tail
+                    .checked_add(1)
+            } else {
+                i64::try_from(records.len()).ok()
+            }
+            .ok_or_else(|| WorldError::Storage("Publication journal overflow".into()))?;
+            let existing: Option<i64> = sqlx::query_scalar(
+                "SELECT receipt_index FROM session_publication_keys WHERE run_id=? AND publication_key=?",
+            ).bind(run_id).bind(json(&request.key)?).fetch_optional(&mut *tx).await.map_err(storage)?;
+            if let Some(index) = existing {
+                let bytes: Vec<u8> = sqlx::query_scalar(
+                    "SELECT bytes FROM stream_chunks WHERE run_id=? AND name=? AND idx=?",
+                )
+                .bind(run_id)
+                .bind(PUBLICATION_RECEIPTS_STREAM)
+                .bind(index)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage)?;
+                let record = PublicationRecord::decode(&bytes, index as u64)?;
+                if !record.matches(&request) {
+                    return Err(WorldError::EntityConflict(
+                        "Publication key already has different bytes".into(),
+                    ));
+                }
+                for (append, range) in record.appends.iter().zip(&record.receipt.ranges) {
+                    let actual: Vec<Vec<u8>> = sqlx::query_scalar(
+                        "SELECT bytes FROM stream_chunks WHERE run_id=? AND name=? AND idx>=? AND idx<? ORDER BY idx",
+                    ).bind(run_id).bind(&range.name).bind(range.first_index as i64)
+                        .bind((range.first_index + range.chunk_count) as i64)
+                        .fetch_all(&mut *tx).await.map_err(storage)?;
+                    if actual != append.chunks {
+                        return Err(WorldError::Storage(
+                            "Publication range differs from its receipt".into(),
+                        ));
+                    }
+                }
+                self.ensure_owner(&mut tx, run_id, owner, None).await?;
+                tx.commit().await.map_err(storage)?;
+                return Ok(record.receipt);
+            }
             for (index, record) in records.iter().enumerate() {
                 if let SessionJournalRecord::Publication(record) = record
                     && record.key == request.key
@@ -1717,9 +2568,26 @@ impl WorldStore for SqliteStore {
                     return Ok(record.receipt.clone());
                 }
             }
-            let (events, steps) = self.session_sources(&mut tx, run_id).await?;
-            let terminal = SessionTerminalState::fold(run_id, &records, &events, &steps)?;
-            validate_session_transition(terminal, &request, &events, &steps)?;
+            let combined_events;
+            let events_slice: &[Event] = if ready_events.is_empty() {
+                control_events.as_slice()
+            } else {
+                let mut merged = Vec::with_capacity(control_events.len() + ready_events.len());
+                merged.extend(control_events.iter().cloned());
+                merged.extend(ready_events.iter().cloned());
+                combined_events = merged;
+                combined_events.as_slice()
+            };
+            let lookup = StepLookup::Indexed {
+                ids: &step_ids,
+                sources: &ready_steps,
+            };
+            validate_session_transition_with_lookup(
+                terminal.clone(),
+                &request,
+                events_slice,
+                lookup,
+            )?;
             if request.expected_receipt_tail != count - 1 {
                 return Err(WorldError::EntityConflict(
                     "Publication receipt tail changed".into(),
@@ -1763,7 +2631,40 @@ impl WorldStore for SqliteStore {
                 receipt_index: count as u64,
                 ranges,
             };
-            let bytes = PublicationRecord::new(&request, receipt.clone()).encode()?;
+            let record = PublicationRecord::new(&request, receipt.clone());
+            let next_terminal = SessionTerminalState::fold_from_with_lookup(
+                run_id,
+                terminal.clone(),
+                count as usize,
+                &[SessionJournalRecord::Publication(record.clone())],
+                events_slice,
+                lookup,
+            )?;
+            if let Some(state) = &next_terminal {
+                Self::save_terminal_projection(
+                    &mut tx,
+                    indexed.then_some(terminal.as_ref()).flatten(),
+                    state,
+                )
+                .await?;
+            }
+            // A legacy import indexes its verified receipts once; subsequent writes use only
+            // the selected key and current rows, including after a process restart.
+            if !indexed {
+                for (index, row) in records.iter().enumerate() {
+                    if let SessionJournalRecord::Publication(row) = row {
+                        sqlx::query("INSERT OR IGNORE INTO session_publication_keys(run_id,publication_key,receipt_index) VALUES(?,?,?)")
+                            .bind(run_id).bind(json(&row.key)?).bind(index as i64)
+                            .execute(&mut *tx).await.map_err(storage)?;
+                    }
+                }
+            }
+            sqlx::query("INSERT INTO session_publication_keys(run_id,publication_key,receipt_index) VALUES(?,?,?)")
+                .bind(run_id).bind(json(&request.key)?).bind(count)
+                .execute(&mut *tx).await.map_err(storage)?;
+            let bytes = record.encode()?;
+            let covered_default = exact_normalized_default(&request);
+
             for (append, range) in request.appends.iter().zip(&receipt.ranges) {
                 for (offset, chunk) in append.chunks.iter().enumerate() {
                     if let Err(error) = sqlx::query(
@@ -1802,6 +2703,23 @@ impl WorldStore for SqliteStore {
                 .execute(&mut *tx).await {
                     return Err(rollback_publication_write(tx, error).await);
                 }
+            Self::commit_execution_projection(&mut tx, run_id, &request, count).await?;
+            if covered_default {
+                for range in receipt
+                    .ranges
+                    .iter()
+                    .filter(|range| range.name == "default")
+                {
+                    sqlx::query(
+                        "DELETE FROM session_uncovered_call_chunks WHERE run_id = ? AND idx = ?",
+                    )
+                    .bind(run_id)
+                    .bind(range.first_index as i64)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                }
+            }
             for name in &request.close {
                 if let Err(error) = sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 1, 0) ON CONFLICT(run_id, name) DO UPDATE SET closed = 1")
                     .bind(run_id).bind(name).execute(&mut *tx).await {
@@ -1853,9 +2771,25 @@ impl WorldStore for SqliteStore {
                 tx.commit().await.map_err(storage)?;
                 return Ok(());
             }
-            let records = self.session_journal(&mut tx, run_id).await?;
-            let (events, steps) = self.session_sources(&mut tx, run_id).await?;
-            verify_terminal_records(&run, &records, &events, &steps)?;
+            let (records, _, _) = self.session_journal(&mut tx, run_id).await?;
+            let (control_events, _) = self.session_control_sources(&mut tx, run_id).await?;
+            let mut ready_step_ids = Vec::new();
+            for record in records.iter() {
+                if let SessionJournalRecord::Publication(pub_rec) = record {
+                    ready_step_ids.extend(transition_ready_step_ids(&pub_rec.transition));
+                }
+            }
+            let (ready_events, _ready_steps) =
+                Self::load_ready_sources(&mut tx, run_id, &ready_step_ids).await?;
+            let sources = Self::session_step_sources_inner(&mut tx, run_id).await?;
+            let mut events = (*control_events).clone();
+            events.extend(ready_events);
+            verify_terminal_records_with_lookup(
+                &run,
+                &records,
+                &events,
+                StepLookup::Sources(&sources),
+            )?;
             tx.commit().await.map_err(storage)?;
             Ok(())
         })
@@ -1901,7 +2835,81 @@ impl WorldStore for SqliteStore {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(storage)?;
-            events_from_rows(&mut tx, run_id, &rows).await
+            let events = events_from_rows(&mut tx, run_id, &rows).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(events)
+        })
+    }
+
+    fn list_replay_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        Box::pin(async move {
+            let run = Self::load_run(&self.pool, run_id).await?;
+            if run.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.to_string()));
+            }
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            // Remove the shared-value reference before expansion, so replay never loads all
+            // historical snapshots merely to retain their event identities.
+            let columns = EVENT_COLUMNS.replace(", data,", ", CASE event_type WHEN 'step_created' THEN json_set(data, '$.input', NULL) WHEN 'step_completed' THEN json_set(data, '$.result', NULL) ELSE data END AS data,");
+            let rows = sqlx::query(&format!(
+                "SELECT {columns} FROM events WHERE run_id = ? AND slot > ? ORDER BY slot LIMIT ?"
+            ))
+            .bind(run_id)
+            .bind(after_slot as i64)
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+            let events = events_from_rows(&mut tx, run_id, &rows).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(events)
+        })
+    }
+
+    fn list_session_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        Box::pin(async move {
+            let run = Self::load_run(&self.pool, run_id).await?;
+            if run.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.to_string()));
+            }
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            // Remove the shared-value reference before expansion, so replay never loads all
+            // historical snapshots merely to retain their event identities.
+            let columns = EVENT_COLUMNS.replace(", data,", ", CASE event_type WHEN 'step_created' THEN json_set(data, '$.input', NULL) WHEN 'step_completed' THEN CASE WHEN json_extract(data, '$.stepName') IN ('turnStep', 'settleSessionDeliveries', 'stageSessionTerminalReady') THEN json_set(data, '$.result', NULL) ELSE data END ELSE data END AS data,");
+            let rows = sqlx::query(&format!(
+                "SELECT {columns} FROM events WHERE run_id = ? AND slot > ? ORDER BY slot LIMIT ?"
+            ))
+            .bind(run_id)
+            .bind(after_slot as i64)
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+            let events = events_from_rows(&mut tx, run_id, &rows).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(events)
+        })
+    }
+
+    fn session_step_sources<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Vec<SessionStepSource>>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let sources = Self::session_step_sources_inner(&mut tx, run_id).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(sources)
         })
     }
 
@@ -2049,13 +3057,18 @@ impl WorldStore for SqliteStore {
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(storage)?;
-            steps_from_rows(&mut tx, run_id, &rows)
-                .await?
-                .pop()
-                .ok_or_else(|| WorldError::StepNotFound {
-                    run_id: run_id.to_string(),
-                    step_id: step_id.to_string(),
-                })
+            let step = match rows.first() {
+                Some(row) => (*self.run_step_shared(&mut tx, run_id, row).await?).clone(),
+                None => {
+                    tx.commit().await.map_err(storage)?;
+                    return Err(WorldError::StepNotFound {
+                        run_id: run_id.to_string(),
+                        step_id: step_id.to_string(),
+                    });
+                }
+            };
+            tx.commit().await.map_err(storage)?;
+            Ok(step)
         })
     }
 
@@ -2068,7 +3081,32 @@ impl WorldStore for SqliteStore {
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(storage)?;
-            self.run_steps(&mut tx, run_id, &rows).await
+            let steps = self
+                .run_steps_shared(&mut tx, run_id, &rows)
+                .await?
+                .into_iter()
+                .map(|step| (*step).clone())
+                .collect();
+            tx.commit().await.map_err(storage)?;
+            Ok(steps)
+        })
+    }
+
+    fn list_steps_shared<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Vec<Arc<Step>>>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let rows =
+                sqlx::query("SELECT data, encoding FROM steps WHERE run_id = ? ORDER BY step_id")
+                    .bind(run_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            let steps = self.run_steps_shared(&mut tx, run_id, &rows).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(steps)
         })
     }
 
@@ -2214,6 +3252,11 @@ impl WorldStore for SqliteStore {
                         .map_err(storage)
                 })
                 .collect::<Result<_, _>>()?;
+            #[cfg(feature = "test-seams")]
+            self.stream_read_bytes.fetch_add(
+                chunks.iter().map(|chunk| chunk.len() as u64).sum(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let total = (info.tail_index + 1) as u64;
             Ok(StreamChunks {
                 done: info.done && start_index + limit as u64 >= total,
@@ -2264,6 +3307,7 @@ impl WorldStore for SqliteStore {
                 }
                 let run_id: String = row.try_get("run_id").map_err(storage)?;
                 let generation = crate::ids::create_worker_id();
+                Self::register_session_writer(&mut tx, &run_id, &generation).await?;
                 sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, lease_generation = ?, wake_at = NULL WHERE run_id = ?")
                     .bind(worker_id)
                     .bind(ts(expires_at))
@@ -2321,6 +3365,7 @@ impl WorldStore for SqliteStore {
                 crate::ids::create_worker_id()
             };
             let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            Self::register_session_writer(&mut tx, run_id, &generation).await?;
             sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, lease_generation = ?, wake_at = NULL WHERE run_id = ?")
                 .bind(worker_id)
                 .bind(ts(expires_at))
@@ -2766,13 +3811,18 @@ mod run_cache_tests {
             store.journal_prefixes.lock().keep(
                 run.into(),
                 JournalPrefix {
-                    records: Vec::new(),
-                    keys: Vec::new(),
-                    last_record: vec![0; 10],
+                    records: Arc::new(Vec::new()),
+                    keys: std::collections::HashSet::new(),
+                    last_record_sha256: [0u8; 32],
+                    terminal: None,
+                    folded_len: 0,
                 },
                 10,
             );
-            store.event_prefixes.lock().keep(run.into(), Vec::new(), 10);
+            store
+                .event_prefixes
+                .lock()
+                .keep(run.into(), Arc::new(Vec::new()), 10);
             store.step_memo.lock().keep(run.into(), StepMemo::new(), 10);
         }
         assert_eq!(store.cached_runs(), (6, 60));
@@ -2786,7 +3836,7 @@ mod run_cache_tests {
                 .is_some()
         );
         // A read that took an entry before the end does not keep it again.
-        store.keep_while_running(&store.event_prefixes, "ended", Vec::new(), 10);
+        store.keep_while_running(&store.event_prefixes, "ended", Arc::new(Vec::new()), 10);
         store.keep_while_running(&store.step_memo, "ended", StepMemo::new(), 10);
         assert_eq!(store.cached_runs(), (3, 30));
 
@@ -2795,7 +3845,7 @@ mod run_cache_tests {
         store.release_run_caches("running");
         assert_eq!(store.cached_runs(), (0, 0));
         assert!(!store.run_ended("running"));
-        store.keep_while_running(&store.event_prefixes, "running", Vec::new(), 10);
+        store.keep_while_running(&store.event_prefixes, "running", Arc::new(Vec::new()), 10);
         assert_eq!(store.cached_runs(), (1, 10));
     }
 
@@ -2810,7 +3860,12 @@ mod run_cache_tests {
             let (reader, ender) = (store.clone(), store.clone());
             let (read_run, end_run) = (run.clone(), run.clone());
             let read = std::thread::spawn(move || {
-                reader.keep_while_running(&reader.event_prefixes, &read_run, Vec::new(), 10);
+                reader.keep_while_running(
+                    &reader.event_prefixes,
+                    &read_run,
+                    Arc::new(Vec::new()),
+                    10,
+                );
             });
             let end = std::thread::spawn(move || ender.end_run_caches(&end_run));
             read.join().unwrap();
@@ -2851,5 +3906,14 @@ mod run_cache_tests {
         let mut compacted = unknown.clone();
         compacted.compact().unwrap();
         assert_eq!(compacted, unknown, "an unknown field is never dropped");
+    }
+}
+
+#[cfg(feature = "test-seams")]
+impl SqliteStore {
+    /// Bytes returned by stream reads since the previous sample. Includes audit scans.
+    pub fn take_stream_read_bytes_for_test(&self) -> u64 {
+        self.stream_read_bytes
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
     }
 }
