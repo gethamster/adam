@@ -157,13 +157,21 @@ async fn finalize_session_inner(
             .await?;
         }
         SessionTerminalOutcome::Failed { error, turn_id } => {
+            // A kill in the first model call precedes the next cursor checkpoint. Its
+            // committed emission sequence still identifies the admitted turn.
+            let interrupted_turn = context.session_state.map(|state| SessionTurn {
+                id: turn_id.clone().unwrap_or_else(|| {
+                    adam_harness::active_turn_id::active_turn_id(&state.emission_state)
+                }),
+                sequence: state.emission_state.sequence,
+            });
             emit_terminal_session_failure_for_turn(
                 context.ctx,
                 context.serialized_context,
                 context.session_writable,
                 error,
                 turn_id.as_deref(),
-                last_session_turn(context.session_state).as_ref(),
+                interrupted_turn.as_ref(),
             )
             .await?;
         }

@@ -82,7 +82,7 @@ impl FailureCode {
     pub fn reason(self) -> &'static str {
         match self {
             FailureCode::SessionEffectOutcomeUnknown => {
-                "Chief stopped before it could confirm the result of an operation."
+                "The session stopped before it could confirm the result of an operation."
             }
             FailureCode::ModelReplyEmpty => "The model gave an empty reply.",
             FailureCode::ModelCallOutcomeUnknown => "The reply to a model call did not arrive.",
@@ -103,7 +103,7 @@ impl FailureCode {
     pub fn next(self) -> &'static str {
         match self {
             FailureCode::SessionEffectOutcomeUnknown => {
-                "Ask the people who run this Hamster installation to check the interrupted operation before continuing."
+                "Ask an administrator to check the interrupted operation before continuing."
             }
             FailureCode::ModelReplyEmpty
             | FailureCode::ModelCallOutcomeUnknown
