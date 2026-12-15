@@ -341,11 +341,18 @@ pub struct ModelCallFailure {
     pub retryable: bool,
     pub retry_after_ms: Option<u64>,
     pub recovery: ModelCallRecovery,
+    /// The HTTP status a rejected call was answered with; the envelope's `reason` names it.
+    pub upstream_status: Option<u16>,
 }
 
 impl ModelCallFailure {
     pub fn envelope(&self) -> FailureEnvelope {
-        FailureEnvelope::new(self.code, self.effect, self.retryable, self.retry_after_ms)
+        let envelope =
+            FailureEnvelope::new(self.code, self.effect, self.retryable, self.retry_after_ms);
+        match self.upstream_status {
+            Some(status) => envelope.with_upstream_status(status),
+            None => envelope,
+        }
     }
 
     fn new(
@@ -360,6 +367,7 @@ impl ModelCallFailure {
             retryable,
             retry_after_ms: None,
             recovery,
+            upstream_status: None,
         }
     }
 }
@@ -427,6 +435,7 @@ pub fn describe_model_call_failure(error: &HarnessError) -> ModelCallFailure {
             retryable: retryable && effect != Effect::Done,
             retry_after_ms,
             recovery,
+            upstream_status: None,
         };
     }
     match classify_model_call_error(error) {
@@ -439,16 +448,27 @@ pub fn describe_model_call_failure(error: &HarnessError) -> ModelCallFailure {
         ModelCallErrorClass::Terminal => {
             let config = summarize_known_error(error)
                 .is_some_and(|summary| summary.has_tag(SemanticErrorTag::Config));
-            ModelCallFailure::new(
-                if config {
-                    Code::ModelConfigurationInvalid
-                } else {
-                    Code::ModelRequestRefused
-                },
-                Effect::None,
-                false,
-                Recovery::Stop,
-            )
+            if config {
+                return ModelCallFailure::new(
+                    Code::ModelConfigurationInvalid,
+                    Effect::None,
+                    false,
+                    Recovery::Stop,
+                );
+            }
+            // A provider's own refusal returned above, through the catalog's `Refused` rules.
+            // Any other client error is a rejection: it names the status it was answered
+            // with, whichever hop on the route (relay, gateway, provider) sent it.
+            let signals = read_model_call_error_signals(error);
+            ModelCallFailure {
+                upstream_status: signals.status_code.or(signals.upstream_status_code),
+                ..ModelCallFailure::new(
+                    Code::ModelCallRejected,
+                    Effect::None,
+                    false,
+                    Recovery::Stop,
+                )
+            }
         }
         ModelCallErrorClass::Recoverable => {
             if error.is_compaction_over_limit()
@@ -786,6 +806,10 @@ fn truncate_snippet(value: &str, max_length: usize) -> String {
 // compile-time-enforced conversion: `HarnessStreamPart::Error` always carries an already-built
 // `HarnessError` by the time this module sees it, so there is no "maybe raw, maybe already
 // normalized" case for a coercion helper to handle or for identity-preservation to be tested.
+#[cfg(test)]
+#[path = "model_call_error_refusal_tests.rs"]
+mod refusal_tests;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1483,10 +1507,12 @@ mod tests {
             assert_eq!(unavailable.effect, FailureEffect::None);
             assert_eq!(unavailable.recovery, ModelCallRecovery::Reissue);
 
-            let refused = describe_model_call_failure(&with_status("bad request", 400));
-            assert_eq!(refused.code, FailureCode::ModelRequestRefused);
-            assert_eq!(refused.recovery, ModelCallRecovery::Stop);
-            assert!(!refused.retryable);
+            // A client error that is not a provider refusal names its status.
+            let rejected = describe_model_call_failure(&with_status("bad request", 400));
+            assert_eq!(rejected.code, FailureCode::ModelCallRejected);
+            assert_eq!(rejected.upstream_status, Some(400));
+            assert_eq!(rejected.recovery, ModelCallRecovery::Stop);
+            assert!(!rejected.retryable);
 
             let empty = describe_model_call_failure(&HarnessError::EmptyModelResponse {
                 cause: None,

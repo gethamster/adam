@@ -1612,7 +1612,7 @@ async fn parks_without_a_reissue_on_an_explicit_gateway_invalid_request_error() 
     assert!(!types.contains(&"session.failed"), "{types:?}");
     assert_eq!(
         event_json(&collector, "turn.failed")["data"]["failure"]["code"],
-        json!("model_request_refused")
+        json!("model_call_rejected")
     );
     let details = event_json(&collector, "step.failed")["data"]["details"].clone();
     assert_eq!(details["gatewayName"], json!("GatewayInvalidRequestError"));

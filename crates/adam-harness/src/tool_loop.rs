@@ -4569,7 +4569,7 @@ impl<'a> ModelCallState<'a> {
                     tracing::error!(error_id, code, hint = ?summary.hint, session_id, turn_id, "{}: {}", summary.name, summary.message)
                 }
                 None => {
-                    tracing::error!(error_id, code, session_id, turn_id, error = %final_error, "{}", upstream_rejection.as_ref().map(|r| r.message.clone()).unwrap_or_else(|| "the model refused the request".into()))
+                    tracing::error!(error_id, code, session_id, turn_id, error = %final_error, "{}", upstream_rejection.as_ref().map(|r| r.message.clone()).unwrap_or_else(|| "the model call was rejected".into()))
                 }
             }
         }

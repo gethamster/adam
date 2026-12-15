@@ -243,7 +243,14 @@ the returned session afterward; each prompt does not create a separate storage f
 ```
 
 `code` is from a closed set (`adam_protocol::FailureCode`), and `reason` and `next` are fixed
-sentences for the code: no provider name or upstream text is in them. `effect` says whether the
+sentences for the code: no provider name or upstream text is in them. The one exception is
+`model_call_rejected`: a client error from the route to the model that is not a refusal (a
+relay's bare 403, an unknown model). Its `reason` names the status with its standard phrase,
+for example `Model call failed: HTTP 403 Forbidden from the model route.`, and `upstreamStatus`
+carries the number. Only a provider's own content or policy refusal (`cyber_policy`,
+`bio_policy`, `content_policy_violation`, a usage-policy `invalid_prompt`, Azure
+`content_filter`, Anthropic's output content filter, OpenRouter moderation) is
+`model_request_refused`. `effect` says whether the
 call happened: `none`, `unknown` or `done`. A model client states it with
 `adam_model::ModelError::CallFailed { message, effect, retryable, retry_after_ms }`, so the
 harness does not infer it from an HTTP status. `message` there is diagnostic text for logs.
