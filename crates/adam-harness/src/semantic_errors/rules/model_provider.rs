@@ -95,6 +95,34 @@ pub fn model_provider_rules() -> Vec<SemanticErrorRule> {
                 "Review the request against your model provider's usage policies.",
             )),
         },
+        // The content and policy refusals providers answer a call with, as each one sends
+        // it: OpenAI `content_policy_violation` and `invalid_prompt` usage-policy flags, Azure
+        // OpenAI `content_filter`, Anthropic's output content filter and OpenRouter
+        // moderation. A client error without one of these shapes is not a refusal.
+        SemanticErrorRule {
+            id: "model-request-content-policy-refused",
+            name: "Model request refused",
+            tags: vec![
+                SemanticErrorTag::ModelProvider,
+                SemanticErrorTag::Recoverable,
+                SemanticErrorTag::Refused,
+            ],
+            when: any_of(vec![
+                code_is(&["content_policy_violation", "content_filter"]),
+                all_of(vec![
+                    status_code_is(&[400, 403]),
+                    message_matches(
+                        r"(?i)flagged as potentially violating our usage polic|blocked by content filtering policy|content management policy|requires moderation on .*flagged",
+                    ),
+                ]),
+            ]),
+            message: RuleText::Fixed(
+                "The model provider refused this request under its content policy.",
+            ),
+            hint: Some(RuleText::Fixed(
+                "Review the request against your model provider's usage policies.",
+            )),
+        },
         SemanticErrorRule {
             id: "model-capability-unsupported",
             name: "Model capability not supported",

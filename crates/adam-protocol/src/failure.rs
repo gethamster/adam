@@ -34,7 +34,9 @@ impl FailureEffect {
 ///
 /// A new failure adds a code here with its two sentences. It does not write its own sentence
 /// at the call site: `reason` and `next` never carry a provider name, upstream text or an
-/// internal address. Diagnostics stay in logs and traces under the same code.
+/// internal address. Diagnostics stay in logs and traces under the same code. The one
+/// exception is the HTTP status of a rejected model call, which
+/// [`FailureEnvelope::with_upstream_status`] names in `reason` with its standard phrase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FailureCode {
     /// A restarted Session cannot prove the result of an admitted operation.
@@ -53,8 +55,11 @@ pub enum FailureCode {
     ModelReplyFiltered,
     /// The call was not sent to the model, and sending it again now does not help.
     ModelCallNotStarted,
-    /// The model refused the request itself.
+    /// The model refused the request itself: a provider's content or policy refusal.
     ModelRequestRefused,
+    /// Something on the route to the model answered the call with a client error that is not
+    /// a refusal (a relay's bare 403, an unknown model, a malformed request).
+    ModelCallRejected,
     /// The model configuration is not valid.
     ModelConfigurationInvalid,
     /// The model call needs a decision that only a person can make.
@@ -73,6 +78,7 @@ impl FailureCode {
             FailureCode::ModelReplyFiltered => "model_reply_filtered",
             FailureCode::ModelCallNotStarted => "model_call_not_started",
             FailureCode::ModelRequestRefused => "model_request_refused",
+            FailureCode::ModelCallRejected => "model_call_rejected",
             FailureCode::ModelConfigurationInvalid => "model_configuration_invalid",
             FailureCode::ModelAccessRefused => "model_access_refused",
         }
@@ -94,6 +100,7 @@ impl FailureCode {
             FailureCode::ModelReplyFiltered => "The model provider filtered the reply.",
             FailureCode::ModelCallNotStarted => "The model call did not start.",
             FailureCode::ModelRequestRefused => "The model refused the request.",
+            FailureCode::ModelCallRejected => "The model call was rejected.",
             FailureCode::ModelConfigurationInvalid => "The model configuration is not valid.",
             FailureCode::ModelAccessRefused => "The model call was not permitted.",
         }
@@ -113,7 +120,7 @@ impl FailureCode {
                 "The work done before the call stands. Send a message to continue."
             }
             FailureCode::ModelReplyFiltered => "Change the request, then send it again.",
-            FailureCode::ModelCallNotStarted => {
+            FailureCode::ModelCallNotStarted | FailureCode::ModelCallRejected => {
                 "Send a message to try again. If it fails again, ask an administrator."
             }
             FailureCode::ModelRequestRefused => {
@@ -144,6 +151,9 @@ pub struct FailureEnvelope {
     pub retryable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+    /// The HTTP status the route to the model answered with, when `reason` names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_status: Option<u16>,
     pub next: String,
 }
 
@@ -161,8 +171,59 @@ impl FailureEnvelope {
             effect,
             retryable,
             retry_after_ms,
+            upstream_status: None,
             next: code.next().to_string(),
         }
+    }
+
+    /// The same envelope, naming the HTTP status the route to the model answered with:
+    /// `Model call failed: HTTP 403 Forbidden from the model route.`
+    pub fn with_upstream_status(self, status: u16) -> Self {
+        FailureEnvelope {
+            reason: format!(
+                "Model call failed: HTTP {status} {} from the model route.",
+                client_error_phrase(status)
+            ),
+            upstream_status: Some(status),
+            ..self
+        }
+    }
+}
+
+/// The standard phrase of an HTTP status a model call is rejected with.
+fn client_error_phrase(status: u16) -> &'static str {
+    match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        407 => "Proxy Authentication Required",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        411 => "Length Required",
+        412 => "Precondition Failed",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
+        421 => "Misdirected Request",
+        422 => "Unprocessable Entity",
+        423 => "Locked",
+        424 => "Failed Dependency",
+        425 => "Too Early",
+        426 => "Upgrade Required",
+        428 => "Precondition Required",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
+        other if (400..500).contains(&other) => "Client Error",
+        other if (500..600).contains(&other) => "Server Error",
+        _ => "Error",
     }
 }
 
@@ -191,6 +252,32 @@ mod tests {
                 "next": "The work done before the call stands. Send a message to continue.",
             })
         );
+    }
+
+    #[test]
+    fn a_rejected_call_names_its_upstream_status() {
+        let envelope = FailureEnvelope::new(
+            FailureCode::ModelCallRejected,
+            FailureEffect::None,
+            false,
+            None,
+        )
+        .with_upstream_status(403);
+        assert_eq!(
+            serde_json::to_value(&envelope).unwrap(),
+            json!({
+                "success": false,
+                "code": "model_call_rejected",
+                "reason": "Model call failed: HTTP 403 Forbidden from the model route.",
+                "effect": "none",
+                "retryable": false,
+                "upstreamStatus": 403,
+                "next": "Send a message to try again. If it fails again, ask an administrator.",
+            })
+        );
+        let read: FailureEnvelope =
+            serde_json::from_value(serde_json::to_value(&envelope).unwrap()).unwrap();
+        assert_eq!(read, envelope);
     }
 
     #[test]

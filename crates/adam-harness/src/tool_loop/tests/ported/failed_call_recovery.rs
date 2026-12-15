@@ -253,7 +253,7 @@ async fn the_failure_after_five_recovered_failures_parks_the_turn_and_keeps_the_
 }
 
 #[tokio::test]
-async fn a_refused_request_parks_without_a_reissue() {
+async fn a_rejected_request_parks_without_a_reissue() {
     for error in [
         || ModelError::call_failed("the request is not valid", FailureEffect::None, false, None),
         || api_error(400, "the request is not valid"),
@@ -288,7 +288,7 @@ async fn a_refused_request_parks_without_a_reissue() {
                 failure["code"].as_str(),
                 Some(
                     "model_call_not_started"
-                        | "model_request_refused"
+                        | "model_call_rejected"
                         | "model_configuration_invalid"
                 )
             ),

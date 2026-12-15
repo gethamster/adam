@@ -1652,7 +1652,7 @@ async fn assert_terminal_error_reaches_delegated_caller(mode: RunMode, message: 
             };
             assert_eq!(done.is_error, Some(true));
             assert_eq!(done.output["success"], json!(false), "{:?}", done.output);
-            assert_eq!(done.output["code"], json!("model_request_refused"));
+            assert_eq!(done.output["code"], json!("model_call_rejected"));
             assert!(types.contains(&"session.failed"), "{types:?}");
         }
         // A conversation parks and stays open. Its caller reads the failed turn.
