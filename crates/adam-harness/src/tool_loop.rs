@@ -604,6 +604,7 @@ fn rethrow_no_output_as_empty_response(error: HarnessError) -> HarnessError {
     if is_no_output_generated_error(&error) {
         return HarnessError::EmptyModelResponse {
             cause: Some(Box::new(error)),
+            finish_reason: None,
         };
     }
     error
@@ -1024,6 +1025,7 @@ struct ModelCallOptions {
     accepted_work_only: bool,
     disabled_provider_tools: Option<HashSet<String>>,
     extra_system_note: Option<String>,
+    reasoning_override: Option<adam_definitions::agent::Reasoning>,
     retry_reason: Option<&'static str>,
     suppress_step_started_emission: bool,
     trailing_user_note: Option<String>,
@@ -2900,7 +2902,9 @@ impl<'a> StepExecution<'a> {
                 call.publish_steered_step_terminal().await?;
                 return call.finish_steered_step();
             }
+            let reasoning_override = call.next_reissue_reasoning(&error, &call_options);
             call_options = ModelCallOptions {
+                reasoning_override,
                 retry_reason: Some(failure.code.as_str()),
                 suppress_step_started_emission: true,
                 trailing_user_note: Some(call.reissue_note(&error)),
@@ -3467,6 +3471,59 @@ impl<'a> ModelCallState<'a> {
             && (self.has_delegated_caller || step.finish_reason != adam_model::FinishReason::Stop)
     }
 
+    fn effective_reasoning(
+        &self,
+        opts: &ModelCallOptions,
+    ) -> Option<adam_definitions::agent::Reasoning> {
+        opts.reasoning_override
+            .or_else(|| {
+                self.session
+                    .agent
+                    .model_reference
+                    .as_ref()
+                    .and_then(|reference| reference.reasoning)
+            })
+            .or(self.session.agent.reasoning)
+    }
+
+    fn next_reissue_reasoning(
+        &self,
+        error: &HarnessError,
+        current: &ModelCallOptions,
+    ) -> Option<adam_definitions::agent::Reasoning> {
+        if error.empty_response_finish_reason() == Some(adam_model::FinishReason::Length)
+            && let Some(current_reasoning) = self.effective_reasoning(current)
+            && let Some(stepped_down) = step_down_reasoning(current_reasoning)
+        {
+            return Some(stepped_down);
+        }
+        current.reasoning_override
+    }
+
+    fn empty_model_response_error(
+        &self,
+        step_result: &HarnessStepResult,
+        max_output_tokens: Option<u64>,
+    ) -> HarnessError {
+        let reasoning_tokens = step_result.usage.map(|usage| usage.reasoning_tokens);
+        let output_tokens = step_result.usage.map(|usage| usage.output_tokens);
+        let generation_id = read_gateway_generation_id(step_result.provider_metadata.as_ref());
+        tracing::warn!(
+            finish_reason = step_result.finish_reason.as_str(),
+            reasoning_tokens,
+            output_tokens,
+            max_output_tokens,
+            generation_id = generation_id.as_deref(),
+            session_id = %self.session.session_id,
+            turn_id = %self.emission_state.turn_id,
+            "model returned an unusable empty response"
+        );
+        HarnessError::EmptyModelResponse {
+            cause: None,
+            finish_reason: Some(step_result.finish_reason),
+        }
+    }
+
     fn create_model_messages(&self, durable: &[ModelMessage]) -> Vec<ModelMessage> {
         let Some(context) = self
             .turn_client_context
@@ -3977,6 +4034,11 @@ impl<'a> ModelCallState<'a> {
             if let (Some(applied), Some(observation)) = (&applied, &usage_observation) {
                 applied.observe_usage(observation.clone());
             }
+            let max_output_tokens = model_reference.model.max_output_tokens;
+            let effective_reasoning = opts
+                .reasoning_override
+                .or(model_reference.reasoning)
+                .or(self.session.agent.reasoning);
             let writer_stop = CancelToken::new();
             let settings = ModelCallSettings {
                 usage_observation: usage_observation.clone(),
@@ -3987,9 +4049,9 @@ impl<'a> ModelCallState<'a> {
                 approval_resume_tools: prepared.approval_resume_tools.clone(),
                 approval_resume_contexts: self.approval_replay_contexts.clone(),
                 headers: self.attribution_headers.clone(),
-                reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
+                reasoning: effective_reasoning,
                 provider_options,
-                max_output_tokens: model_reference.model.max_output_tokens,
+                max_output_tokens,
                 abort: CancelToken::any([self.generation.signal.clone(), writer_stop.clone()]),
                 approvals_enabled: true,
             };
@@ -4084,7 +4146,9 @@ impl<'a> ModelCallState<'a> {
                         && emitted.inline_authorization_results.is_empty()
                         && emitted.trailing_inline_tool_result_parts.is_empty()
                     {
-                        return Err(HarnessError::EmptyModelResponse { cause: None });
+                        return Err(
+                            self.empty_model_response_error(&step_result, max_output_tokens)
+                        );
                     }
                     if !opts.accepted_work_only {
                         // A kept inline result is not a successful provider disposition. Publish
@@ -4158,7 +4222,7 @@ impl<'a> ModelCallState<'a> {
                 if self.is_unusable_empty_response(&step_result)
                     && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
                 {
-                    return Err(HarnessError::EmptyModelResponse { cause: None });
+                    return Err(self.empty_model_response_error(&step_result, max_output_tokens));
                 }
                 if let Some(observation) = &usage_observation {
                     let outcome = if !opts.accepted_work_only && step_result.interrupted.is_some() {
@@ -4396,7 +4460,9 @@ impl<'a> ModelCallState<'a> {
 
     /// The framework note a reissued call ends with.
     fn reissue_note(&self, error: &HarnessError) -> String {
-        if error.is_empty_model_response() {
+        if error.empty_response_finish_reason() == Some(adam_model::FinishReason::Length) {
+            build_empty_length_response_nudge(self.empty_delivery_enabled)
+        } else if error.is_empty_model_response() {
             build_empty_response_nudge(self.empty_delivery_enabled)
         } else {
             MODEL_CALL_REISSUE_NOTE.to_string()
@@ -4647,12 +4713,38 @@ const MODEL_CALL_REISSUE_NOTE: &str = "The previous model call failed and gave n
 
 const EMPTY_RESPONSE_NUDGE: &str = "Your previous reply was empty and was not delivered. Continue the current user request. Reuse completed results when they satisfy the request. If existing results are stale or insufficient, use the appropriate read tools to get fresh results. Do not repeat writes or other side effects that already completed. Do not mention this notice.";
 
+const EMPTY_LENGTH_RESPONSE_NUDGE: &str = "Your previous response exhausted its token budget while reasoning; answer directly with concise reasoning.";
+
+fn step_down_reasoning(
+    reasoning: adam_definitions::agent::Reasoning,
+) -> Option<adam_definitions::agent::Reasoning> {
+    use adam_definitions::agent::Reasoning;
+    match reasoning {
+        Reasoning::Max => Some(Reasoning::Xhigh),
+        Reasoning::Xhigh => Some(Reasoning::High),
+        Reasoning::High => Some(Reasoning::Medium),
+        Reasoning::Medium => Some(Reasoning::Low),
+        Reasoning::Low => Some(Reasoning::Minimal),
+        Reasoning::Minimal | Reasoning::None | Reasoning::ProviderDefault => None,
+    }
+}
+
 fn build_empty_response_nudge(empty_delivery_enabled: bool) -> String {
     if !empty_delivery_enabled {
         return EMPTY_RESPONSE_NUDGE.to_string();
     }
     format!(
         "{EMPTY_RESPONSE_NUDGE} If the current task explicitly requires conditional delivery and there is nothing to report, reply with exactly {}.",
+        adam_tasks::EMPTY_DELIVERY_SENTINEL
+    )
+}
+
+fn build_empty_length_response_nudge(empty_delivery_enabled: bool) -> String {
+    if !empty_delivery_enabled {
+        return EMPTY_LENGTH_RESPONSE_NUDGE.to_string();
+    }
+    format!(
+        "{EMPTY_LENGTH_RESPONSE_NUDGE} If the current task explicitly requires conditional delivery and there is nothing to report, reply with exactly {}.",
         adam_tasks::EMPTY_DELIVERY_SENTINEL
     )
 }
