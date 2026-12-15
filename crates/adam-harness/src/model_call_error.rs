@@ -1023,6 +1023,7 @@ mod tests {
             let sdk_error = no_output_generated_error();
             let error = HarnessError::EmptyModelResponse {
                 cause: Some(Box::new(sdk_error.clone())),
+                finish_reason: None,
             };
             assert_eq!(
                 error.cause().map(HarnessError::link),
@@ -1151,7 +1152,10 @@ mod tests {
         #[test]
         fn returns_recoverable_for_an_empty_model_response_never_retry() {
             assert_eq!(
-                classify_model_call_error(&HarnessError::EmptyModelResponse { cause: None }),
+                classify_model_call_error(&HarnessError::EmptyModelResponse {
+                    cause: None,
+                    finish_reason: None,
+                }),
                 ModelCallErrorClass::Recoverable
             );
         }
@@ -1484,8 +1488,10 @@ mod tests {
             assert_eq!(refused.recovery, ModelCallRecovery::Stop);
             assert!(!refused.retryable);
 
-            let empty =
-                describe_model_call_failure(&HarnessError::EmptyModelResponse { cause: None });
+            let empty = describe_model_call_failure(&HarnessError::EmptyModelResponse {
+                cause: None,
+                finish_reason: None,
+            });
             assert_eq!(empty.code, FailureCode::ModelReplyEmpty);
             assert_eq!(empty.recovery, ModelCallRecovery::Reissue);
 

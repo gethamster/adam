@@ -196,7 +196,10 @@ mod tests {
             ),
             (
                 "empty model response",
-                HarnessError::EmptyModelResponse { cause: None },
+                HarnessError::EmptyModelResponse {
+                    cause: None,
+                    finish_reason: None,
+                },
                 "empty-model-response",
             ),
             (

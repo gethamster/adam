@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use adam_context::ContextError;
 use adam_definitions::BoxError;
-use adam_model::ModelError;
+use adam_model::{FinishReason, ModelError};
 use adam_protocol::{JsonObject, JsonValue};
 
 use crate::semantic_errors::ErrorLink;
@@ -62,6 +62,7 @@ pub enum HarnessError {
     /// A model call that produced no content (`EmptyModelResponseError`).
     EmptyModelResponse {
         cause: Option<Box<HarnessError>>,
+        finish_reason: Option<FinishReason>,
     },
     /// Provider filtering is a completed rejection (`ContentFilteredModelResponseError`).
     ContentFiltered {
@@ -210,6 +211,12 @@ impl HarnessError {
     pub fn is_empty_model_response(&self) -> bool {
         matches!(self, HarnessError::EmptyModelResponse { .. })
     }
+    pub fn empty_response_finish_reason(&self) -> Option<FinishReason> {
+        match self {
+            HarnessError::EmptyModelResponse { finish_reason, .. } => *finish_reason,
+            _ => None,
+        }
+    }
     pub fn is_model_stream_stalled(&self) -> bool {
         self.chain()
             .any(|error| matches!(error, HarnessError::ModelStreamStalled))
@@ -231,7 +238,7 @@ impl HarnessError {
     }
     pub fn cause(&self) -> Option<&HarnessError> {
         match self {
-            HarnessError::EmptyModelResponse { cause }
+            HarnessError::EmptyModelResponse { cause, .. }
             | HarnessError::DynamicModelSelection { cause, .. }
             | HarnessError::BoundaryHook { cause, .. } => cause.as_deref(),
             HarnessError::Shape(shape) => shape.cause.as_deref(),
