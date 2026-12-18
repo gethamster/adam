@@ -5,8 +5,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::Stream;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
+use futures::{Stream, StreamExt};
 use tokio::sync::broadcast;
 
 use crate::error::WorldError;
@@ -145,7 +146,8 @@ pub struct RunReadableOptions {
     pub namespace: Option<String>,
     /// Absolute start (0-based). Negative values are relative to the tail (`-3` = last three).
     pub start_index: Option<i64>,
-    /// Fallback poll interval when notifications are missed.
+    /// Safety-net re-read interval for a store whose notices stop arriving. Readers
+    /// normally wake on the store notice for each write, not on this timer.
     pub poll_interval: Option<Duration>,
 }
 
@@ -156,6 +158,22 @@ enum ReadState {
     Done,
 }
 
+type NoticeStream = BoxStream<'static, Result<StoreNotice, broadcast::error::RecvError>>;
+
+/// Keeps one `recv` future alive between polls so the broadcast channel holds this
+/// reader's waker. Dropping a pending `recv` deregisters it, leaving a reader to sleep
+/// until the fallback timer instead of waking when a chunk is written.
+fn notice_stream(receiver: broadcast::Receiver<StoreNotice>) -> NoticeStream {
+    futures::stream::unfold(Some(receiver), |receiver| async move {
+        let mut receiver = receiver?;
+        match receiver.recv().await {
+            Err(broadcast::error::RecvError::Closed) => None,
+            item => Some((item, Some(receiver))),
+        }
+    })
+    .boxed()
+}
+
 /// A live reader over one named stream of a run.
 pub struct RunReadable {
     store: SharedStore,
@@ -163,7 +181,7 @@ pub struct RunReadable {
     name: String,
     next_index: u64,
     buffered: std::collections::VecDeque<Bytes>,
-    notices: broadcast::Receiver<StoreNotice>,
+    notices: NoticeStream,
     state: ReadState,
     poll_interval: Duration,
 }
@@ -171,7 +189,7 @@ pub struct RunReadable {
 impl RunReadable {
     pub fn new(store: SharedStore, run_id: String, options: RunReadableOptions) -> Self {
         let name = stream_name(options.namespace.as_deref());
-        let notices = store.subscribe();
+        let notices = notice_stream(store.subscribe());
         let start = options.start_index.unwrap_or(0);
         let state = if start < 0 {
             let store = store.clone();
@@ -230,26 +248,27 @@ impl Stream for RunReadable {
                 return Poll::Ready(Some(Ok(chunk)));
             }
             if matches!(self.state, ReadState::Waiting(_)) {
-                // Wake on a relevant notice or the poll interval, whichever comes first.
+                // Wake on a relevant notice or the safety-net interval, whichever comes first.
                 let mut woke = false;
                 loop {
                     let this = &mut *self;
-                    let mut recv = Box::pin(this.notices.recv());
-                    match recv.as_mut().poll(cx) {
-                        Poll::Ready(Ok(StoreNotice::StreamChunk { run_id, name, .. }))
-                        | Poll::Ready(Ok(StoreNotice::StreamClosed { run_id, name })) => {
+                    match this.notices.poll_next_unpin(cx) {
+                        Poll::Ready(Some(Ok(
+                            StoreNotice::StreamChunk { run_id, name, .. }
+                            | StoreNotice::StreamClosed { run_id, name },
+                        ))) => {
                             if run_id == this.run_id && name == this.name {
                                 woke = true;
                                 break;
                             }
                         }
-                        Poll::Ready(Ok(_)) => continue,
-                        Poll::Ready(Err(broadcast::error::RecvError::Lagged(_))) => {
+                        Poll::Ready(Some(Ok(_))) => continue,
+                        Poll::Ready(Some(Err(_))) => {
+                            // Lagged: notices were missed, so re-read.
                             woke = true;
                             break;
                         }
-                        Poll::Ready(Err(broadcast::error::RecvError::Closed)) => break,
-                        Poll::Pending => break,
+                        Poll::Ready(None) | Poll::Pending => break,
                     }
                 }
                 if woke {
@@ -298,25 +317,8 @@ impl Stream for RunReadable {
                             self.state = ReadState::Done;
                             return Poll::Ready(None);
                         }
-                        // Drain notices that arrived while fetching; a relevant one means fetch again.
-                        let mut relevant = false;
-                        loop {
-                            match self.notices.try_recv() {
-                                Ok(StoreNotice::StreamChunk { run_id, name, .. })
-                                | Ok(StoreNotice::StreamClosed { run_id, name }) => {
-                                    if run_id == self.run_id && name == self.name {
-                                        relevant = true;
-                                    }
-                                }
-                                Ok(_) => continue,
-                                Err(broadcast::error::TryRecvError::Lagged(_)) => relevant = true,
-                                Err(_) => break,
-                            }
-                        }
-                        if relevant {
-                            self.state = self.fetch();
-                            continue;
-                        }
+                        // Notices that arrived while fetching are still queued; the waiting
+                        // state reads them first and fetches again if one is relevant.
                         let interval = self.poll_interval;
                         self.state = ReadState::Waiting(Box::pin(tokio::time::sleep(interval)));
                     }

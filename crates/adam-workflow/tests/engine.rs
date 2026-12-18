@@ -573,6 +573,45 @@ async fn cancellation_ends_a_parked_run_and_its_return_value() {
 }
 
 #[tokio::test]
+async fn a_waiting_stream_reader_wakes_on_each_write_not_on_the_fallback_timer() {
+    for fixture in fixtures().await {
+        let engine = engine(fixture.store.clone(), WorkflowRegistry::new());
+        let writable = engine.writable("wrun_wake", None);
+        let mut live = engine.readable(
+            "wrun_wake",
+            RunReadableOptions {
+                // Far longer than the bound below: only a write notice can wake the reader.
+                poll_interval: Some(Duration::from_secs(60)),
+                ..Default::default()
+            },
+        );
+        for piece in ["a", "b", "c"] {
+            let writer = writable.clone();
+            let write = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                writer.write(piece).await.unwrap();
+            });
+            let chunk = tokio::time::timeout(Duration::from_secs(2), live.next())
+                .await
+                .unwrap_or_else(|_| panic!("{}: reader slept through write {piece}", fixture.name))
+                .unwrap()
+                .unwrap();
+            assert_eq!(chunk.as_ref(), piece.as_bytes(), "{}", fixture.name);
+            write.await.unwrap();
+        }
+        writable.close().await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), live.next())
+                .await
+                .unwrap()
+                .is_none(),
+            "{}",
+            fixture.name
+        );
+    }
+}
+
+#[tokio::test]
 async fn streams_support_absolute_and_tail_relative_reads_and_live_tailing() {
     for fixture in fixtures().await {
         let engine = engine(fixture.store.clone(), WorkflowRegistry::new());
