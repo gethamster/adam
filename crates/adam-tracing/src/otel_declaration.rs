@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use adam_definitions::Export;
 use adam_definitions::instrumentation::InstrumentationExport;
+use opentelemetry::KeyValue;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
@@ -153,28 +154,46 @@ pub struct OtelIntegration {
 /// module cache, so the SDK's own `set_resource(&mut self)` cannot reach through the shared
 /// handles. Written once, by registration, before any span exists.
 #[derive(Debug)]
-pub(crate) struct ResourceTarget(RwLock<Arc<dyn SpanProcessor>>);
+pub(crate) struct ResourceTarget {
+    processor: RwLock<Arc<dyn SpanProcessor>>,
+    /// Replaces the pipeline's `service.name` for this destination.
+    service_name: Option<String>,
+}
 
 impl ResourceTarget {
     pub(crate) fn apply(&self, resource: &Resource) {
-        if let Some(processor) = Arc::get_mut(&mut self.0.write()) {
-            processor.set_resource(resource);
+        let mut processor = self.processor.write();
+        let Some(processor) = Arc::get_mut(&mut processor) else {
+            return;
+        };
+        match &self.service_name {
+            None => processor.set_resource(resource),
+            Some(name) => processor.set_resource(
+                &Resource::builder_empty()
+                    .with_attributes(
+                        resource
+                            .iter()
+                            .map(|(key, value)| KeyValue::new(key.clone(), value.clone())),
+                    )
+                    .with_service_name(name.clone())
+                    .build(),
+            ),
         }
     }
 }
 
 impl SpanProcessor for ResourceTarget {
     fn on_start(&self, span: &mut Span, cx: &opentelemetry::Context) {
-        self.0.read().on_start(span, cx);
+        self.processor.read().on_start(span, cx);
     }
     fn on_end(&self, span: SpanData) {
-        self.0.read().on_end(span);
+        self.processor.read().on_end(span);
     }
     fn force_flush(&self) -> OTelSdkResult {
-        self.0.read().force_flush()
+        self.processor.read().force_flush()
     }
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        self.0.read().shutdown_with_timeout(timeout)
+        self.processor.read().shutdown_with_timeout(timeout)
     }
 }
 
@@ -203,14 +222,25 @@ pub fn otel(options: OtelOptions) -> Export {
 /// `managedOtelIntegration`, folded into one constructor since adam has no managed backend of
 /// its own to give `managedOtelIntegration` a distinct body -- see [`crate::public_otel`]).
 pub fn otel_integration(name: impl Into<String>, options: OtelIntegrationOptions) -> Export {
-    let name = name.into();
+    named_otel_integration(name.into(), options, None)
+}
+
+/// [`otel_integration`] whose spans carry `service_name` instead of the pipeline's.
+pub(crate) fn named_otel_integration(
+    name: String,
+    options: OtelIntegrationOptions,
+    service_name: Option<String>,
+) -> Export {
     let mut resource_targets = Vec::new();
     let filtered_processors = options
         .span_processors
         .into_iter()
         .map(|mut processor| {
             if Arc::get_mut(&mut processor).is_some() {
-                let target = Arc::new(ResourceTarget(RwLock::new(processor)));
+                let target = Arc::new(ResourceTarget {
+                    processor: RwLock::new(processor),
+                    service_name: service_name.clone(),
+                });
                 resource_targets.push(target.clone());
                 processor = target;
             } else if name != "local" {
@@ -251,6 +281,24 @@ pub struct OtelHarnessSettings {
 }
 
 pub type RuntimeContextResolver = RuntimeContextContributor;
+
+struct NoOtelDestination(String);
+
+impl InstrumentationExport for NoOtelDestination {
+    fn name(&self) -> &str {
+        &self.0
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A slot with nothing to export to. It declares nothing, unlike an [`otel_integration`] with no
+/// processors, and leaves the other slots and the local trace store alone, unlike
+/// `disable_instrumentation`.
+pub(crate) fn no_otel_destination(name: String) -> Export {
+    Export::Instrumentation(Arc::new(NoOtelDestination(name)))
+}
 
 /// The one pipeline a process can register (`OtelPipeline`).
 #[derive(Clone, Default)]

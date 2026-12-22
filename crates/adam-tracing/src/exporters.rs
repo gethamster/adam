@@ -8,9 +8,27 @@
 //! `opentelemetry_otlp::SpanExporter` over HTTP.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use adam_definitions::Export;
 use opentelemetry_otlp::{ExporterBuildError, Protocol, WithExportConfig, WithHttpConfig};
+use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use opentelemetry_proto::transform::common::tonic::ResourceAttributesWithSchema;
+use opentelemetry_proto::transform::trace::tonic::group_spans_by_resource_and_scope;
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+use opentelemetry_sdk::trace::{
+    BatchConfigBuilder, BatchSpanProcessor, SpanData, SpanExporter, SpanProcessor,
+    span_processor_with_async_runtime,
+};
+use prost::Message;
+use reqwest::Url;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+
+use crate::otel_declaration::{
+    OtelIntegrationOptions, named_otel_integration, no_otel_destination,
+};
 
 /// A vendor's default OTLP HTTP endpoint and required headers, layered under whatever an author
 /// overrides.
@@ -70,12 +88,166 @@ pub fn build_otlp_span_exporter(
         .build()
 }
 
-/// The default request timeout of [`otlp_http_proto_span_processor`] (the OTLP exporter default).
+/// The request timeout of [`otlp_http_proto_span_processor`] (the OTLP exporter default).
 pub const DEFAULT_OTLP_EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Where [`otlp_integration`] sends traces, and under which name.
+///
+/// No `Debug`: headers carry credentials.
+#[derive(Clone, Default)]
+pub struct OtlpSettings {
+    /// Defaults to the `service.name` of `otel()`, then the agent name.
+    pub service_name: Option<String>,
+    /// The full traces URL, used as it is (for example `https://host/v1/traces`). Nothing is
+    /// exported without one.
+    pub endpoint: Option<String>,
+    pub headers: Vec<(String, String)>,
+}
+
+/// Declares one OTLP HTTP/protobuf destination, with prompts, tool arguments and tool results
+/// removed.
+///
+/// Only `settings` configures it: no `OTEL_*` variable does. Settings it cannot use are logged and
+/// leave the destination off, so that telemetry never stops the agent from starting.
+pub fn otlp_integration(name: impl Into<String>, settings: OtlpSettings) -> Export {
+    let name = name.into();
+    let Some(endpoint) = settings.endpoint.filter(|url| !url.trim().is_empty()) else {
+        return no_otel_destination(name);
+    };
+    match otlp_http_proto_span_processor(endpoint, settings.headers) {
+        Ok(processor) => named_otel_integration(
+            name,
+            OtelIntegrationOptions {
+                export_policy: vec![redact_content_export_policy()],
+                span_processors: vec![processor],
+                ..Default::default()
+            },
+            settings
+                .service_name
+                .filter(|service_name| !service_name.trim().is_empty()),
+        ),
+        Err(error) => {
+            tracing::error!(destination = %name, %error, "traces are not exported");
+            no_otel_destination(name)
+        }
+    }
+}
+
+/// Why an OTLP destination cannot be built. Never carries the URL or a header value.
+#[derive(Debug, thiserror::Error)]
+pub enum OtlpConfigError {
+    #[error("the OTLP endpoint must be an http or https URL without user information")]
+    Endpoint,
+    #[error("the OTLP header {0:?} has a name or value that HTTP does not allow")]
+    Header(String),
+    #[error("the OTLP HTTP client could not be built: {0}")]
+    Client(reqwest::Error),
+}
+
+/// Sends spans as OTLP over HTTP with protobuf.
+///
+/// The SDK's own exporter adds the headers and compression of `OTEL_EXPORTER_OTLP_*` variables to
+/// every destination, and puts the URL in its errors.
+struct OtlpSpanExporter {
+    client: reqwest::Client,
+    /// `None` sends nothing.
+    url: Option<Url>,
+    headers: HeaderMap,
+    resource: ResourceAttributesWithSchema,
+}
+
+impl OtlpSpanExporter {
+    fn new(
+        endpoint: &str,
+        headers: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Self, OtlpConfigError> {
+        let endpoint = endpoint.trim();
+        let url = if endpoint.is_empty() {
+            tracing::error!("the OTLP endpoint is empty, so traces are not exported");
+            None
+        } else {
+            let url = Url::parse(endpoint).map_err(|_| OtlpConfigError::Endpoint)?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(OtlpConfigError::Endpoint);
+            }
+            Some(url)
+        };
+        let mut header_map = HeaderMap::new();
+        for (name, value) in headers {
+            let (Ok(header), Ok(mut value)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(&value),
+            ) else {
+                return Err(OtlpConfigError::Header(name));
+            };
+            value.set_sensitive(true);
+            header_map.insert(header, value);
+        }
+        header_map.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-protobuf"),
+        );
+        Ok(Self {
+            client: reqwest::Client::builder()
+                .timeout(DEFAULT_OTLP_EXPORT_TIMEOUT)
+                // A redirect would carry the credential headers to another host.
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(OtlpConfigError::Client)?,
+            url,
+            headers: header_map,
+            resource: ResourceAttributesWithSchema::default(),
+        })
+    }
+}
+
+impl std::fmt::Debug for OtlpSpanExporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtlpSpanExporter").finish_non_exhaustive()
+    }
+}
+
+impl SpanExporter for OtlpSpanExporter {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        let Some(url) = &self.url else {
+            return Ok(());
+        };
+        let body = ExportTraceServiceRequest {
+            resource_spans: group_spans_by_resource_and_scope(batch, &self.resource),
+        }
+        .encode_to_vec();
+        let failure = match self
+            .client
+            .post(url.clone())
+            .headers(self.headers.clone())
+            .body(body)
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => return Ok(()),
+            Ok(response) => format!("HTTP status {}", response.status().as_u16()),
+            Err(error) if error.is_timeout() => "timed out".to_string(),
+            Err(error) if error.is_connect() => "could not connect".to_string(),
+            Err(_) => "request failed".to_string(),
+        };
+        Err(OTelSdkError::InternalFailure(format!(
+            "OTLP trace export: {failure}"
+        )))
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.resource = resource.into();
+    }
+}
+
 /// An OTLP HTTP/protobuf trace exporter wrapped in a batching span processor, ready for
-/// [`crate::otel_declaration::OtelIntegrationOptions::span_processors`] (eve: `traceExporter: new
+/// [`OtelIntegrationOptions::span_processors`] (eve: `traceExporter: new
 /// OTLPHttpProtoTraceExporter({ url, headers })`, which eve's `otelIntegration` batches).
+///
+/// `url` is the full traces URL. With an empty one, the processor logs an error and sends nothing.
 ///
 /// Inside a Tokio runtime (the `serve` process) the batch loop runs as a task on that runtime, so
 /// the exporter's async HTTP client has its reactor. Outside one (a compile step evaluating the
@@ -84,20 +256,31 @@ pub const DEFAULT_OTLP_EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 pub fn otlp_http_proto_span_processor(
     url: impl Into<String>,
     headers: impl IntoIterator<Item = (String, String)>,
-) -> Result<std::sync::Arc<dyn opentelemetry_sdk::trace::SpanProcessor>, ExporterBuildError> {
-    let mut preset = otlp_preset(url);
-    preset.headers.extend(headers);
-    let exporter = build_otlp_span_exporter(preset, DEFAULT_OTLP_EXPORT_TIMEOUT)?;
+) -> Result<Arc<dyn SpanProcessor>, OtlpConfigError> {
+    let exporter = OtlpSpanExporter::new(&url.into(), headers)?;
+    // The SDK's defaults, written out because it otherwise takes them from `OTEL_BSP_*` variables.
+    let batch = BatchConfigBuilder::default()
+        .with_max_queue_size(2_048)
+        .with_max_export_batch_size(512)
+        .with_scheduled_delay(Duration::from_secs(5))
+        .with_max_export_timeout(Duration::from_secs(30))
+        .with_max_concurrent_exports(1)
+        .build();
     Ok(if tokio::runtime::Handle::try_current().is_ok() {
-        std::sync::Arc::new(
-            opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor::builder(
+        Arc::new(
+            span_processor_with_async_runtime::BatchSpanProcessor::builder(
                 exporter,
                 opentelemetry_sdk::runtime::Tokio,
             )
+            .with_batch_config(batch)
             .build(),
         )
     } else {
-        std::sync::Arc::new(opentelemetry_sdk::trace::BatchSpanProcessor::builder(exporter).build())
+        Arc::new(
+            BatchSpanProcessor::builder(exporter)
+                .with_batch_config(batch)
+                .build(),
+        )
     })
 }
 
@@ -119,6 +302,62 @@ pub fn redact_content_export_policy() -> crate::span_export_policy::SpanExportPo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unusable_settings_are_refused_without_naming_the_secret() {
+        let refused = |url: &str, header: (&str, &str)| {
+            OtlpSpanExporter::new(url, [(header.0.to_string(), header.1.to_string())])
+                .expect_err("refused")
+                .to_string()
+        };
+        let good = ("authorization", "Bearer secret");
+        for url in [
+            "localhost:4318",
+            "grpc://host",
+            "/v1/traces?key=secret",
+            "https://user:secret@host/v1/traces",
+        ] {
+            assert_eq!(
+                refused(url, good),
+                "the OTLP endpoint must be an http or https URL without user information"
+            );
+        }
+        for (header, named) in [
+            (("x key", "secret"), "\"x key\""),
+            (("x-key", "secret\n"), "\"x-key\""),
+        ] {
+            let error = refused("https://host/v1/traces", header);
+            assert!(error.contains(named), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_export_reports_the_status_without_the_url_or_headers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.read(&mut [0; 4096]);
+            // A redirect to itself: following it would never finish.
+            let _ = stream.write_all(
+                b"HTTP/1.1 307 Moved\r\nlocation: /again\r\ncontent-length: 6\r\nconnection: close\r\n\r\nsecret",
+            );
+        });
+        let exporter = OtlpSpanExporter::new(
+            &format!("http://{address}/v1/traces?key=secret"),
+            [("x-key".to_string(), "secret".to_string())],
+        )
+        .expect("exporter");
+        assert!(!format!("{exporter:?}").contains("secret"));
+        for expected in ["HTTP status 307", "could not connect"] {
+            let error = exporter.export(Vec::new()).await.expect_err("export fails");
+            let error = error.to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
 
     #[tokio::test]
     async fn builds_a_batching_processor_inside_a_runtime() {
