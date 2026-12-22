@@ -3,7 +3,7 @@
 //!
 //! This crate owns everything that touches the real OTel SDK: `otel()`/`otel_integration()`
 //! definitions, the content-filtering and agent-trace span processors, the local `.adam/traces`
-//! store with retention and a reader, exporter presets (OTLP/Datadog/Braintrust), span-contract
+//! store with retention and a reader, the OTLP exporter, span-contract
 //! helpers, and trace-context propagation. It depends on `adam-instrumentation` (never the other
 //! way: see that crate's module docs for why the dependency runs in this direction) and must not
 //! depend on `adam-runtime`, `adam-host`, or `adam-session`.
