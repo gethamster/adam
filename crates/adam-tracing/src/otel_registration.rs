@@ -21,7 +21,10 @@ use std::time::Duration;
 use opentelemetry::trace::{Span as _, SpanKind, Tracer};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::trace::{SdkTracerProvider, ShouldSample, Span, SpanData, SpanProcessor};
+use opentelemetry_sdk::resource::TelemetryResourceDetector;
+use opentelemetry_sdk::trace::{
+    SdkTracerProvider, ShouldSample, Span, SpanData, SpanLimits, SpanProcessor,
+};
 
 use crate::agent_span_contract::{
     AgentSamplingAttributeValue, AgentSamplingOperation, agent_invocation_span_name,
@@ -251,6 +254,7 @@ impl SpanProcessor for PrivateSpanFilteringProcessor {
         Ok(())
     }
 
+    // `register_otel_pipeline` hands the resource to the destinations itself.
     fn set_resource(&mut self, _resource: &Resource) {}
 }
 
@@ -380,17 +384,22 @@ fn sampler_admits_trace(
 
 /// Builds the process's one OpenTelemetry tracer provider from a merged declaration
 /// (`registerOtelPipeline`).
-pub fn register_otel_pipeline(
-    pipeline: &OtelPipeline,
-    service_name: &str,
-) -> RegisteredOtelPipeline {
+///
+/// `service.name` is the one in an authored `otel()` resource, then `agent_name`. The sampler, span
+/// limits and resource are always set here, because the SDK otherwise takes them from `OTEL_*`
+/// variables, and only the app configures its telemetry.
+pub fn register_otel_pipeline(pipeline: &OtelPipeline, agent_name: &str) -> RegisteredOtelPipeline {
     let id_generator = Arc::new(AgentSpanIdGenerator::new());
 
-    let mut builder = SdkTracerProvider::builder();
-    if let Some(sampler) = &pipeline.sampler {
-        builder = builder.with_sampler(to_sdk_sampler(sampler));
-    }
-    let mut resource_builder = Resource::builder().with_service_name(service_name.to_string());
+    let default_sampler = Sampler::ParentBased(Box::new(Sampler::AlwaysOn));
+    let mut builder = SdkTracerProvider::builder()
+        .with_sampler(to_sdk_sampler(
+            pipeline.sampler.as_ref().unwrap_or(&default_sampler),
+        ))
+        .with_span_limits(SpanLimits::default());
+    let mut resource_builder = Resource::builder_empty()
+        .with_detector(Box::new(TelemetryResourceDetector))
+        .with_service_name(agent_name.to_string());
     for (key, value) in &pipeline.resource {
         resource_builder = resource_builder.with_attribute(match value {
             crate::otel_declaration::ResourceAttributeValue::String(s) => {
@@ -404,7 +413,11 @@ pub fn register_otel_pipeline(
             }
         });
     }
-    builder = builder.with_resource(resource_builder.build());
+    let resource = resource_builder.build();
+    for target in &pipeline.resource_targets {
+        target.apply(&resource);
+    }
+    builder = builder.with_resource(resource);
 
     let filtering = Arc::new(PrivateSpanFilteringProcessor::new(
         pipeline.span_processors.clone(),

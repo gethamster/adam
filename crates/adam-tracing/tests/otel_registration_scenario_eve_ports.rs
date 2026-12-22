@@ -49,11 +49,10 @@ fn decision(sampled: bool) -> SamplingResult {
 }
 
 fn pipeline(sampler: Option<Sampler>, processors: Vec<Arc<dyn SpanProcessor>>) -> OtelPipeline {
-    OtelPipeline {
-        resource: BTreeMap::new(),
-        sampler,
-        span_processors: processors,
-    }
+    let mut pipeline = OtelPipeline::default();
+    pipeline.sampler = sampler;
+    pipeline.span_processors = processors;
+    pipeline
 }
 
 fn names(exporter: &InMemorySpanExporter) -> Vec<String> {
