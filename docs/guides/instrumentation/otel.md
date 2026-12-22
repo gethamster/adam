@@ -28,26 +28,105 @@ adam::export!(otel(OtelOptions {
 
 `function_id` sets the function identifier attached to telemetry spans (`ai.telemetry.functionId`),
 defaulting to the agent name. `trace_channel_requests` emits an adam-owned HTTP `SERVER` span
-around each channel request. `resource` merges extra resource attributes into adam's own (which
-already carries the service name). `sampler` is head sampling — `AlwaysOn`, `AlwaysOff`,
+around each channel request. `resource` merges extra resource attributes into adam's own, and its
+`service.name` replaces the agent name as the default service name. `sampler` is head sampling — `AlwaysOn`, `AlwaysOff`,
 `TraceIdRatio(f64)`, or `ParentBased(Box<Sampler>)` — and is global: it decides whether a span is
 created at all, thinning both adam's own local trace store and every integration's exporters. To
 thin one backend only, filter in that destination's export policy instead.
 
-## Destinations
+## Send traces to an OTLP backend
 
-Export one `otel_integration(name, OtelIntegrationOptions { .. })` per destination:
+The agent needs the `adam-tracing` crate from the same source as its `adam` dependency. Copy the
+`adam` line in `Cargo.toml` and change the name:
 
-```rust title="agent/instrumentation/honeycomb.rs"
-use adam_tracing::otel_declaration::{OtelIntegrationOptions, otel_integration};
+```toml title="Cargo.toml"
+[dependencies]
+adam = { git = "https://github.com/gethamster/adam", tag = "v<version>" }
+adam-tracing = { git = "https://github.com/gethamster/adam", tag = "v<version>" }
+```
 
-adam::export!(otel_integration("honeycomb", OtelIntegrationOptions {
-    export_policy: vec![/* SpanExportPolicy entries — redact/inputs/outputs per span */],
-    span_processors: vec![/* an OTLP HTTP/proto exporter's SpanProcessor, wrapped in an Arc */],
-    metric_readers_reserved: 0,
-    runtime_context: None,
+Then declare the destination. `endpoint` is the full traces URL, used as it is:
+
+```rust title="agent/instrumentation/otlp.rs"
+use adam_tracing::exporters::{OtlpSettings, otlp_integration};
+
+adam::export!(otlp_integration("otlp", OtlpSettings {
+    service_name: Some("support-agent".into()),
+    endpoint: Some("https://otlp.example.com/v1/traces".into()),
+    headers: vec![("authorization".into(), "Bearer <token>".into())],
 }));
 ```
+
+To choose the destination when the agent starts, read your own variables in the same file:
+
+```rust title="agent/instrumentation/otlp.rs"
+use adam_tracing::exporters::{OtlpSettings, otlp_integration};
+
+fn otlp() -> adam::Export {
+    let var = |name: &str| std::env::var(name).ok();
+    otlp_integration("otlp", OtlpSettings {
+        service_name: var("OTEL_SERVICE_NAME"),
+        endpoint: var("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .filter(|base| !base.trim().is_empty())
+            .map(|base| format!("{}/v1/traces", base.trim().trim_end_matches('/'))),
+        headers: var("OTLP_TOKEN")
+            .map(|token| ("authorization".to_string(), format!("Bearer {token}")))
+            .into_iter()
+            .collect(),
+    })
+}
+
+adam::export!(otlp());
+```
+
+Build once, then set the variables and start. A new destination needs a restart, not a build:
+
+```bash
+adam build --release
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
+export OTLP_TOKEN=<token>
+adam start --release --no-build
+```
+
+- **Service name:** `service_name`, then the `service.name` of `otel()`, then the agent name.
+- **No endpoint:** nothing is sent. An endpoint or header that cannot be used is logged as an
+  error, and the agent starts without this destination.
+- **Content:** prompts, answers, tool arguments and tool results are always removed. Tool names,
+  model ids, token counts, and the ids of the session, turn and user are sent.
+- **Variables:** adam reads no `OTEL_*` variable for its traces, so one has an effect only where
+  your file reads it, as above. The HTTP client still follows proxy variables such as
+  `HTTPS_PROXY`.
+- **Transport:** OTLP over HTTP with protobuf. Use the backend's HTTP port (usually 4318), not its
+  gRPC port.
+
+## Destinations
+
+`otlp_integration` is a ready-made destination. For your own span processor or export policy,
+export one `otel_integration(name, OtelIntegrationOptions { .. })` per destination:
+
+```rust title="agent/instrumentation/collector.rs"
+use adam_tracing::exporters::{otlp_http_proto_span_processor, redact_content_export_policy};
+use adam_tracing::otel_declaration::{OtelIntegrationOptions, otel_integration};
+
+fn collector() -> adam::Export {
+    let processor = otlp_http_proto_span_processor("http://localhost:4318/v1/traces", [])
+        .expect("valid OTLP trace exporter configuration");
+    otel_integration(
+        "collector",
+        OtelIntegrationOptions {
+            export_policy: vec![redact_content_export_policy()],
+            span_processors: vec![processor],
+            ..Default::default()
+        },
+    )
+}
+
+adam::export!(collector());
+```
+
+**Without an `export_policy`, a destination made with `otel_integration` receives content.** In
+development, and on channels with a public audience, spans then carry prompts, tool arguments and
+tool results. Keep `redact_content_export_policy()` unless the backend may store them.
 
 The export policy wraps every processor in that destination, including ones you supplied: they are
 this destination, and nothing beneath the policy sees what it removes. This folds together eve's
