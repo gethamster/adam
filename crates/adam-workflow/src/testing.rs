@@ -52,6 +52,7 @@ pub struct ChaosStore {
     stream_event_fault: Option<(String, AtomicUsize)>,
     event_fault: Mutex<Option<EventFailure>>,
     before_event: Mutex<Option<BeforeEvent>>,
+    after_delivery_view: Mutex<Option<AfterDeliveryView>>,
 }
 
 /// Work another writer does just before one owned append, armed by [`ChaosStore::arm_before_event`].
@@ -62,6 +63,9 @@ type BeforeEffectCommit = (
     crate::SessionEffectPhase,
     Box<dyn FnOnce(String, crate::SessionEffectCommit) -> BoxFuture<'static, ()> + Send>,
 );
+
+/// How many reads to let pass, then what happens after the next one.
+type AfterDeliveryView = (usize, Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>);
 
 type BeforeEvent = (
     String,
@@ -90,6 +94,7 @@ impl ChaosStore {
             stream_event_fault: None,
             event_fault: Mutex::new(None),
             before_event: Mutex::new(None),
+            after_delivery_view: Mutex::new(None),
         }
     }
 
@@ -155,6 +160,30 @@ impl ChaosStore {
         action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
     ) {
         *self.before_event.lock() = Some((run_id.to_string(), event_type, Box::new(action)));
+    }
+
+    /// Runs `action` once, between the first query of a read of a Session's current state and the
+    /// queries that follow it, as another writer would. The first `skip` reads pass untouched.
+    pub fn arm_after_delivery_view(
+        &self,
+        skip: usize,
+        action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
+    ) {
+        *self.after_delivery_view.lock() = Some((skip, Box::new(action)));
+    }
+
+    fn take_after_delivery_view(
+        &self,
+    ) -> Option<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>> {
+        let mut armed = self.after_delivery_view.lock();
+        match armed.take() {
+            Some((0, action)) => Some(action),
+            Some((skip, action)) => {
+                *armed = Some((skip - 1, action));
+                None
+            }
+            None => None,
+        }
     }
 
     fn take_before_event(
@@ -550,8 +579,16 @@ impl WorldStore for ChaosStore {
         extra_steps: &'a [String],
         include_completed: bool,
     ) -> BoxFuture<'a, StoreResult<Option<crate::store::SessionDeliveryView>>> {
-        self.inner
-            .session_delivery_view(run_id, extra_steps, include_completed)
+        Box::pin(async move {
+            let view = self
+                .inner
+                .session_delivery_view(run_id, extra_steps, include_completed)
+                .await;
+            if let Some(action) = self.take_after_delivery_view() {
+                action().await;
+            }
+            view
+        })
     }
     fn session_step_sources_by_id<'a>(
         &'a self,
