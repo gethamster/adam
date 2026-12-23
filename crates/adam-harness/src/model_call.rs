@@ -1358,26 +1358,33 @@ async fn drive(
     request.max_output_tokens = settings.max_output_tokens;
     let provider_abort = CancelToken::any([settings.abort.clone()]);
     request.abort = Some(provider_abort.clone());
+    if settings.abort.is_cancelled() {
+        return Err(HarnessError::from(adam_model::ModelError::Aborted));
+    }
+    // The start of the call is saved before the provider sees it. That save always finishes: an
+    // interrupt that dropped it halfway would leave its outcome unknown and end the session.
+    let admitted = match &settings.usage_observation {
+        Some(observation) => observation.admit_provider().await,
+        None => Ok(()),
+    };
     let mut output_deadline = tokio::time::Instant::now() + MODEL_OUTPUT_TIMEOUT;
 
     // The call is abandoned as soon as its signal fires (turn cancellation or a steering
     // correction), whether or not the provider observes `request.abort` itself: the AI SDK's
     // `streamText` rejects on `abortSignal` the same way. Dropping the pending call drops
     // whatever it was waiting on (an HTTP response, a scripted mock's hold-open delay).
-    let opened = tokio::select! {
-        biased;
-        () = settings.abort.cancelled() => {
-            return Err(HarnessError::from(adam_model::ModelError::Aborted));
-        }
-        opened = async {
-            if let Some(observation) = &settings.usage_observation {
-                observation.admit_provider().await?;
+    let opened = match admitted {
+        Err(error) => Err(error),
+        Ok(()) => tokio::select! {
+            biased;
+            () = settings.abort.cancelled() => {
+                return Err(HarnessError::from(adam_model::ModelError::Aborted));
             }
-            settings.model.stream(request).await.map_err(HarnessError::from)
-        } => opened,
-        () = tokio::time::sleep_until(output_deadline) => {
-            provider_abort.cancel();
-            Err(HarnessError::ModelStreamStalled)
+            opened = settings.model.stream(request) => opened.map_err(HarnessError::from),
+            () = tokio::time::sleep_until(output_deadline) => {
+                provider_abort.cancel();
+                Err(HarnessError::ModelStreamStalled)
+            },
         },
     };
     let mut stream = match opened {

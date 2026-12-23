@@ -277,6 +277,11 @@ pub fn forget_for_test(run_id: &str) {
     cache::forget(run_id);
 }
 
+/// Times a read of the current state starts again because a publication moved it meanwhile.
+const MOVED_READS: u32 = 400;
+/// The longest pause before such a read starts again.
+const MOVED_READ_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
 /// Journal records a load reads, verifies and compacts at a time.
 const RECORDS_PER_PAGE: u64 = 16;
 
@@ -382,7 +387,32 @@ impl DeliveryState {
         Self::load(store, run_id).await
     }
 
+    /// Reads the current state at one publication position. The read takes several queries, and
+    /// a new message or another step can publish between them. That moves the position; it does
+    /// not make the state invalid, so the read starts again. Only a failure at a position that
+    /// did not move is reported.
     async fn load_current(
+        store: &SharedStore,
+        run_id: &str,
+        extra: &[String],
+        include_completed: bool,
+    ) -> SessionResult<Option<Self>> {
+        let mut pause = std::time::Duration::from_millis(1);
+        for _ in 0..MOVED_READS {
+            let position = store.session_projection_tail(run_id).await?;
+            let read = Box::pin(Self::read_current(store, run_id, extra, include_completed)).await;
+            if read.is_ok() || store.session_projection_tail(run_id).await? == position {
+                return read;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(MOVED_READ_PAUSE);
+        }
+        Err(SessionError::message(
+            "The Session state kept changing while it was read.",
+        ))
+    }
+
+    async fn read_current(
         store: &SharedStore,
         run_id: &str,
         extra: &[String],
