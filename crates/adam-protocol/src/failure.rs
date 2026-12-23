@@ -57,6 +57,11 @@ pub enum FailureCode {
     ModelCallNotStarted,
     /// The model refused the request itself: a provider's content or policy refusal.
     ModelRequestRefused,
+    /// The conversation does not fit in the model's context, and a new one has room.
+    ConversationTooLong,
+    /// What the agent sends with every message leaves this model no room for a conversation,
+    /// so a new conversation does not fit either.
+    ModelContextTooSmall,
     /// Something on the route to the model answered the call with a client error that is not
     /// a refusal (a relay's bare 403, an unknown model, a malformed request).
     ModelCallRejected,
@@ -84,6 +89,8 @@ impl FailureCode {
             FailureCode::ModelReplyFiltered => "model_reply_filtered",
             FailureCode::ModelCallNotStarted => "model_call_not_started",
             FailureCode::ModelRequestRefused => "model_request_refused",
+            FailureCode::ConversationTooLong => "conversation_too_long",
+            FailureCode::ModelContextTooSmall => "model_context_too_small",
             FailureCode::ModelCallRejected => "model_call_rejected",
             FailureCode::ModelConfigurationInvalid => "model_configuration_invalid",
             FailureCode::ModelAccessRefused => "model_access_refused",
@@ -108,6 +115,12 @@ impl FailureCode {
             FailureCode::ModelReplyFiltered => "The model provider filtered the reply.",
             FailureCode::ModelCallNotStarted => "The model call did not start.",
             FailureCode::ModelRequestRefused => "The model refused the request.",
+            FailureCode::ConversationTooLong => {
+                "This conversation does not fit in the model's context."
+            }
+            FailureCode::ModelContextTooSmall => {
+                "This model's context is too small for this agent."
+            }
             FailureCode::ModelCallRejected => "The model call was rejected.",
             FailureCode::ModelConfigurationInvalid => "The model configuration is not valid.",
             FailureCode::ModelAccessRefused => "The model call was not permitted.",
@@ -142,6 +155,10 @@ impl FailureCode {
             FailureCode::ModelRequestRefused => {
                 "Start a new conversation, or select another model."
             }
+            FailureCode::ConversationTooLong => {
+                "Start a new conversation with a short message, or select a model with a larger context."
+            }
+            FailureCode::ModelContextTooSmall => "Select a model with a larger context.",
             FailureCode::ModelConfigurationInvalid => {
                 "Ask an administrator to check the model settings."
             }

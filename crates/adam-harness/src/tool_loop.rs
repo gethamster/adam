@@ -320,6 +320,9 @@ fn build_gateway_attribution_headers(
     headers
 }
 
+/// The share of a model's context window a conversation may fill before it is shortened.
+const DEFAULT_THRESHOLD_PERCENT: f64 = 0.9;
+
 fn update_compaction_threshold_for_model_reference(
     compaction: &CompactionConfig,
     reference: &RuntimeModelReference,
@@ -327,7 +330,9 @@ fn update_compaction_threshold_for_model_reference(
     let Some(context_window_tokens) = reference.model.context_window_tokens else {
         return compaction.clone();
     };
-    let percent = compaction.threshold_percent.unwrap_or(0.9);
+    let percent = compaction
+        .threshold_percent
+        .unwrap_or(DEFAULT_THRESHOLD_PERCENT);
     CompactionConfig {
         threshold: ((context_window_tokens as f64 * percent).floor() as u64).max(1),
         ..compaction.clone()
@@ -4529,6 +4534,50 @@ impl<'a> ModelCallState<'a> {
         }
     }
 
+    /// The same failure, or for a conversation that did not fit, the one that says no new
+    /// conversation fits either.
+    fn over_limit_failure(&self, failure: ModelCallFailure) -> ModelCallFailure {
+        if failure.code == FailureCode::ConversationTooLong && self.no_conversation_fits() {
+            return ModelCallFailure {
+                code: FailureCode::ModelContextTooSmall,
+                ..failure
+            };
+        }
+        failure
+    }
+
+    /// Whether what the agent sends with every message (instructions, tools, memory and
+    /// client context) is what fills the model's context, so that a new conversation has no
+    /// more room than this one.
+    ///
+    /// With a known window, that is when this fixed part alone passes the point where a
+    /// conversation is shortened. When a server measured a request to be over its own limit,
+    /// the first message of a conversation tells it: a new conversation is the same request.
+    fn no_conversation_fits(&self) -> bool {
+        let prompt = self.project(&self.create_model_messages(&self.messages));
+        let conversation = match canonicalize_memory_records(&self.messages) {
+            Ok(canonical) => self.project(&canonical.ordinary),
+            Err(_) => return false,
+        };
+        let conversation_tokens = estimate_tokens(&conversation);
+        let fixed_tokens = self.request_envelope_tokens
+            + (estimate_tokens(&prompt) - conversation_tokens).max(0.0);
+        let window = self
+            .session
+            .agent
+            .model_reference
+            .as_ref()
+            .and_then(|reference| reference.model.context_window_tokens);
+        if window.is_some_and(|window| fixed_tokens >= window as f64 * DEFAULT_THRESHOLD_PERCENT) {
+            return true;
+        }
+        let first_message = !self
+            .messages
+            .iter()
+            .any(|message| matches!(message, ModelMessage::Assistant { .. }));
+        first_message && fixed_tokens > conversation_tokens
+    }
+
     /// Stops the turn on a model-call failure that was not recovered: its recovery budget is
     /// used up, the request itself was refused, or only a person can decide.
     ///
@@ -4578,7 +4627,8 @@ impl<'a> ModelCallState<'a> {
         }
         // A failed boundary hook is not a model-call failure: it keeps its present handling
         // and carries no envelope.
-        let failure = (!is_boundary_failure).then(|| describe_model_call_failure(&final_error));
+        let failure = (!is_boundary_failure)
+            .then(|| self.over_limit_failure(describe_model_call_failure(&final_error)));
         let envelope = failure.as_ref().map(ModelCallFailure::envelope);
         let classification = if is_boundary_failure {
             ModelCallErrorClass::Recoverable

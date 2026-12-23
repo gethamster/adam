@@ -25,6 +25,11 @@ fn kinds(collector: &EventCollector, kind: &str) -> usize {
         .count()
 }
 
+fn failure_code(collector: &EventCollector) -> JsonValue {
+    serde_json::to_value(collector.find("turn.failed").unwrap()).unwrap()["data"]["failure"]["code"]
+        .clone()
+}
+
 fn paid_summary(text: &str) -> Vec<ModelStreamPart> {
     let mut parts = text_parts(text);
     parts.push(ModelStreamPart::Finish {
@@ -201,6 +206,11 @@ async fn context_limit_fixed_window_failure_preserves_input_and_smaller_followup
         assert_eq!(
             serde_json::to_value(collector.find("turn.failed").unwrap()).unwrap()["data"]["code"],
             json!("COMPACTION_FAILED")
+        );
+        assert_eq!(
+            failure_code(&collector),
+            json!("model_context_too_small"),
+            "a new conversation has no more room than this one"
         );
         let encoded = history_json(&failed.session).to_string();
         assert!(encoded.contains("owned over-window request"));
@@ -490,5 +500,78 @@ async fn context_limit_native_openai_http_and_stream_code_stop_one_turn_then_acc
         );
         assert!(posts[1].to_string().contains("short follow-up"));
         assert_eq!(kinds(&collector, "turn.failed"), 0);
+    }
+}
+
+/// The server measured the request and stopped. Whether a new conversation helps depends on
+/// what filled the context: the conversation, or what the agent sends with every message.
+#[tokio::test]
+async fn context_limit_names_what_filled_the_context_when_the_server_refuses_the_size() {
+    let long = "Fixed policy. ".repeat(1_000);
+    let earlier = vec![
+        ModelMessage::user_text("earlier question"),
+        ModelMessage::assistant_text("Earlier answer. ".repeat(20)),
+    ];
+    for (case, window, policy, history, message, expected) in [
+        (
+            "instructions fill a context of unknown size at the first message",
+            None,
+            long.as_str(),
+            vec![],
+            "hello".to_string(),
+            "model_context_too_small",
+        ),
+        (
+            "instructions pass the point where a conversation is shortened",
+            Some(3_800),
+            long.as_str(),
+            earlier.clone(),
+            "hello".to_string(),
+            "model_context_too_small",
+        ),
+        (
+            "earlier messages count",
+            None,
+            long.as_str(),
+            earlier.clone(),
+            "hello".to_string(),
+            "conversation_too_long",
+        ),
+        (
+            "the first message itself is long",
+            None,
+            "short",
+            vec![],
+            "A long message. ".repeat(1_000),
+            "conversation_too_long",
+        ),
+    ] {
+        let model = ScriptedModel::new(|_, _| {
+            Err(adam_model::http::api_error(
+                "openai-compatible",
+                400,
+                &json!({"error":{"code":400,"message":"request (33012 tokens) exceeds the available context size (32768 tokens), try increasing it","type":"exceed_context_size_error"}}).to_string(),
+            ))
+        });
+        let collector = EventCollector::new();
+        let harness = ToolLoopHarness::new(scripted_config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            &model,
+            &collector,
+        ));
+        let mut session = limited_session(window, 100_000, policy);
+        session.history = history.into();
+        let failed = harness
+            .run_step(session, Some(user_input(&message)))
+            .await
+            .unwrap();
+        assert!(failed.next.is_park(), "{case}");
+        assert_eq!(
+            model.calls(),
+            1,
+            "{case}: the same request is not sent again"
+        );
+        assert_eq!(failure_code(&collector), json!(expected), "{case}");
     }
 }
