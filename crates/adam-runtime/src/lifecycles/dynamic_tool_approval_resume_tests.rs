@@ -177,7 +177,8 @@ fn pending_approval_session(session_id: &str, response_authorization: bool) -> H
         history: serde_json::from_value::<Vec<ModelMessage>>(json!([
             { "content": "Run pwd.", "kind": "user", "role": "user" }
         ]))
-        .unwrap(),
+        .unwrap()
+        .into(),
         ..HarnessSession::default()
     };
     let request = serde_json::from_value(json!({
@@ -294,7 +295,8 @@ fn pending_two_approvals_session(session_id: &str) -> HarnessSession {
                 "role": "user",
             }
         ]))
-        .unwrap(),
+        .unwrap()
+        .into(),
         ..HarnessSession::default()
     };
     let requests = serde_json::from_value(json!([

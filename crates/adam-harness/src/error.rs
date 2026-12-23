@@ -79,6 +79,12 @@ pub enum HarnessError {
         message: String,
         cause: Arc<dyn std::error::Error + Send + Sync>,
     },
+    /// The agent's own files did not reach its sandbox. The native cause is private
+    /// diagnostics; the safe message is all that reaches the event stream.
+    SandboxFiles {
+        message: String,
+        cause: Arc<dyn std::error::Error + Send + Sync>,
+    },
     /// A trusted execution boundary failed (`BoundaryHookError`).
     BoundaryHook {
         message: String,
@@ -137,28 +143,27 @@ impl HarnessError {
     /// Marks only an authored connection preparation failure, retaining its native cause.
     /// Cancellation and critical cleanup failures keep their existing control meaning.
     pub fn dynamic_connection_resolution(error: BoxError) -> Self {
-        if let Some(writer) =
-            crate::session_stream_write_error::find_session_stream_write_error(error.as_ref())
-        {
-            return Self::SessionStreamWrite(writer);
-        }
-        if let Some(boundary) = find_boundary_hook(error.as_ref()) {
-            return boundary.clone();
-        }
-        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
-        while let Some(cause) = current {
-            if let Some(
-                harness @ (HarnessError::TurnCancelled { .. } | HarnessError::GenerationSteered),
-            ) = cause.downcast_ref::<HarnessError>()
-            {
-                return harness.clone();
-            }
-            current = cause.source();
+        if let Some(control) = control_error(error.as_ref()) {
+            return control;
         }
         HarnessError::DynamicConnectionResolution {
             message: "Connection preparation failed. Send a new message to try again.".into(),
             cause: Arc::from(error),
         }
+    }
+    /// Marks only a failure to put the agent's own files into its sandbox, retaining its
+    /// native cause. Cancellation and critical cleanup failures keep their control meaning.
+    pub fn sandbox_files(error: BoxError) -> Self {
+        if let Some(control) = control_error(error.as_ref()) {
+            return control;
+        }
+        HarnessError::SandboxFiles {
+            message: "The agent's files could not be written to its sandbox.".into(),
+            cause: Arc::from(error),
+        }
+    }
+    pub fn is_sandbox_files(&self) -> bool {
+        matches!(self, HarnessError::SandboxFiles { .. })
     }
     /// Runtime-only classification; serialized error names or codes confer no authority.
     pub fn is_dynamic_connection_resolution(&self) -> bool {
@@ -291,6 +296,11 @@ impl HarnessError {
             },
             HarnessError::DynamicConnectionResolution { message, .. } => ErrorLink {
                 name: Some("DynamicConnectionResolutionError".into()),
+                message: message.clone(),
+                ..Default::default()
+            },
+            HarnessError::SandboxFiles { message, .. } => ErrorLink {
+                name: Some("SandboxFilesError".into()),
                 message: message.clone(),
                 ..Default::default()
             },
@@ -508,10 +518,32 @@ impl std::error::Error for HarnessError {
         match self {
             HarnessError::SessionStreamWrite(writer) => Some(writer),
             HarnessError::CompactionOpening(opening) => Some(opening),
-            HarnessError::DynamicConnectionResolution { cause, .. } => Some(cause.as_ref()),
+            HarnessError::DynamicConnectionResolution { cause, .. }
+            | HarnessError::SandboxFiles { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
     }
+}
+
+/// The failure in this chain that ends more than the current work: a rejected event write, a
+/// failed boundary, a cancelled turn or a steered generation. It keeps its own meaning.
+fn control_error(error: &(dyn std::error::Error + 'static)) -> Option<HarnessError> {
+    if let Some(writer) = crate::session_stream_write_error::find_session_stream_write_error(error)
+    {
+        return Some(HarnessError::SessionStreamWrite(writer));
+    }
+    if let Some(boundary) = find_boundary_hook(error) {
+        return Some(boundary.clone());
+    }
+    std::iter::successors(Some(error), |cause| cause.source())
+        .filter_map(|cause| cause.downcast_ref::<HarnessError>())
+        .find(|cause| {
+            matches!(
+                cause,
+                HarnessError::TurnCancelled { .. } | HarnessError::GenerationSteered
+            )
+        })
+        .cloned()
 }
 
 /// Finds a native boundary failure through Rust error sources and native harness causes.
@@ -592,6 +624,23 @@ mod connection_resolution_tests {
             ..Default::default()
         });
         assert!(!shaped.is_dynamic_connection_resolution());
+    }
+
+    #[test]
+    fn sandbox_file_failure_keeps_its_cause_private_and_never_hides_a_cancel() {
+        let error = HarnessError::sandbox_files(Box::new(PrivateResolverFailure));
+        assert!(error.is_sandbox_files());
+        assert!(!error.to_string().contains("token-private-fixture"));
+        assert!(!format!("{:?}", error.links()).contains("token-private-fixture"));
+        assert!(error.source().is_some());
+        for control in [
+            HarnessError::turn_cancelled(),
+            HarnessError::GenerationSteered,
+            HarnessError::boundary_hook(HarnessError::message("Cleanup unconfirmed.")),
+        ] {
+            let kept = HarnessError::sandbox_files(Box::new(control.clone()));
+            assert_eq!(format!("{kept:?}"), format!("{control:?}"));
+        }
     }
 
     #[tokio::test]

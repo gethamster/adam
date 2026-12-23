@@ -64,6 +64,12 @@ pub enum FailureCode {
     ModelConfigurationInvalid,
     /// The model call needs a decision that only a person can make.
     ModelAccessRefused,
+    /// The agent could not settle which model to call, so this step called none. An earlier
+    /// step of the turn may have done work.
+    ModelChoiceFailed,
+    /// The agent's own files did not reach its sandbox, so this step called no model. An
+    /// earlier step of the turn may have done work.
+    SandboxFilesNotWritten,
 }
 
 impl FailureCode {
@@ -81,6 +87,8 @@ impl FailureCode {
             FailureCode::ModelCallRejected => "model_call_rejected",
             FailureCode::ModelConfigurationInvalid => "model_configuration_invalid",
             FailureCode::ModelAccessRefused => "model_access_refused",
+            FailureCode::ModelChoiceFailed => "model_choice_failed",
+            FailureCode::SandboxFilesNotWritten => "sandbox_files_not_written",
         }
     }
 
@@ -103,6 +111,12 @@ impl FailureCode {
             FailureCode::ModelCallRejected => "The model call was rejected.",
             FailureCode::ModelConfigurationInvalid => "The model configuration is not valid.",
             FailureCode::ModelAccessRefused => "The model call was not permitted.",
+            FailureCode::ModelChoiceFailed => {
+                "The model for this conversation could not be chosen."
+            }
+            FailureCode::SandboxFilesNotWritten => {
+                "The agent could not write its working files to its sandbox."
+            }
         }
     }
 
@@ -116,7 +130,9 @@ impl FailureCode {
             | FailureCode::ModelCallOutcomeUnknown
             | FailureCode::ModelCallUnavailable
             | FailureCode::ModelCallFailed
-            | FailureCode::ModelReplyUnusable => {
+            | FailureCode::ModelReplyUnusable
+            | FailureCode::ModelChoiceFailed
+            | FailureCode::SandboxFilesNotWritten => {
                 "The work done before the call stands. Send a message to continue."
             }
             FailureCode::ModelReplyFiltered => "Change the request, then send it again.",

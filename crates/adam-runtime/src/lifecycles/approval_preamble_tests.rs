@@ -331,7 +331,7 @@ async fn failing_preamble_retains_new_recalls_and_committed_instructions_without
             assert!(f.executions.lock().is_empty());
             assert_eq!(
                 result.session.history[..f.session.history.len()],
-                f.session.history
+                f.session.history[..]
             );
             let added = &result.session.history[f.session.history.len()..];
             assert_eq!(added.len(), usize::from(nonempty));

@@ -98,7 +98,7 @@ adam::agent! {
 }
 ```
 
-The function receives the dynamic resolver context and return a `ModelSelection` (a gateway model id, a direct-provider `StaticModel`, or the full selection struct below). Returning an error fails the turn.
+The function receives the dynamic resolver context and return a `ModelSelection` (a gateway model id, a direct-provider `StaticModel`, or the full selection struct below). Returning an error fails the turn; the session stays open for the next message.
 
 - **Evaluation.** The function runs before each model call against the current immutable frame.
   Use `ctx.memo.get_or_init` with an explicit JSON key to reuse work for a session, principal,
