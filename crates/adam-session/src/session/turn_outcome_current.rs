@@ -88,7 +88,7 @@ pub(crate) async fn updates(
                     .put_journal_value_owned(
                         &step.run_id,
                         serde_json::to_value(pending)?,
-                        step.owner.as_ref().ok_or_else(invalid)?,
+                        step.owner.as_ref().ok_or_else(|| invalid())?,
                     )
                     .await?;
                 entries.push(SessionProjectionEntry {

@@ -14,7 +14,7 @@ pub(super) async fn updates(
     record: &PublicationRecord,
 ) -> SessionResult<Vec<SessionProjectionEntry>> {
     let store = step.engine().store();
-    let owner = step.owner.as_ref().ok_or_else(invalid)?;
+    let owner = step.owner.as_ref().ok_or_else(|| invalid())?;
     let marker = store
         .session_projection_entry(&step.run_id, "view", "sources-v2")
         .await?;
@@ -63,7 +63,7 @@ pub(super) async fn updates(
             key: id.clone(),
             partition: id.clone(),
             active: false,
-            value: truth.clone().ok_or_else(invalid)?,
+            value: truth.clone().ok_or_else(|| invalid())?,
         };
         entries.insert((entry.group.clone(), entry.key.clone()), entry);
         if !import {
@@ -108,7 +108,7 @@ pub(super) async fn updates(
                     key: source.step.step_id.clone(),
                     partition: source.step.step_id.clone(),
                     active: true,
-                    value: truth.clone().ok_or_else(invalid)?,
+                    value: truth.clone().ok_or_else(|| invalid())?,
                 };
                 entries.insert((entry.group.clone(), entry.key.clone()), entry);
             }
@@ -153,7 +153,7 @@ pub(super) async fn updates(
             .steps
             .iter()
             .find(|native| native.step_id == publication.key.step_id)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         let active = native.step_name == "turnStep" && !accounted.contains(&native.step_id);
         let value = store
             .put_journal_value_owned(&step.run_id, serde_json::to_value(&publication.key)?, owner)
@@ -223,7 +223,9 @@ pub(super) async fn updates(
         // completes. Selecting the pending question must not require a session-wide scan.
         for fact in super::model_publication::current_facts(publication)? {
             if fact["type"] == "interaction.settled" {
-                let id = fact["data"]["interactionId"].as_str().ok_or_else(invalid)?;
+                let id = fact["data"]["interactionId"]
+                    .as_str()
+                    .ok_or_else(|| invalid())?;
                 let mut after = None;
                 loop {
                     let page = store
@@ -258,7 +260,9 @@ pub(super) async fn updates(
                 }
             }
             if fact["type"] == "interaction.opened" {
-                let id = fact["data"]["interactionId"].as_str().ok_or_else(invalid)?;
+                let id = fact["data"]["interactionId"]
+                    .as_str()
+                    .ok_or_else(|| invalid())?;
                 let entry = SessionProjectionEntry {
                     group: "interaction-source".into(),
                     key: id.into(),

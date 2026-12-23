@@ -799,7 +799,7 @@ impl SessionRuntime {
                                         step.step_id == *id
                                             && step.run_id == modern_state.terminal.session_run_id
                                     })
-                                    .ok_or_else(crate::session::delivery_state::invalid)?;
+                                    .ok_or_else(|| crate::session::delivery_state::invalid())?;
                                 let journal: crate::session::turn_step_types::TurnStepJournalInput =
                                     serde_json::from_value(native.input.clone())?;
                                 serde_json::json!(adam_harness::active_turn_id::active_turn_id(
@@ -847,14 +847,14 @@ impl SessionRuntime {
         .await?;
         let acknowledgement = resumed
             .receipt
-            .ok_or_else(crate::session::delivery_state::invalid)?;
+            .ok_or_else(|| crate::session::delivery_state::invalid())?;
         let state = crate::session::delivery_state::DeliveryState::load(
             self.engine.store(),
             &resumed.session_id,
         )
         .await?
         .ok_or(DeliveryRuntimeError::UnsupportedSession)?;
-        let delivery = state.terminal.deliveries.iter().find(|delivery| delivery.sources.iter().any(|source| matches!(source,adam_workflow::store::SessionNativeSource::Inbox {event_id,..} if event_id == &acknowledgement.receipt_id))).ok_or_else(crate::session::delivery_state::invalid)?;
+        let delivery = state.terminal.deliveries.iter().find(|delivery| delivery.sources.iter().any(|source| matches!(source,adam_workflow::store::SessionNativeSource::Inbox {event_id,..} if event_id == &acknowledgement.receipt_id))).ok_or_else(|| crate::session::delivery_state::invalid())?;
         Ok(adam_channel::delivery::AcceptedCommand {
             receipt: adam_protocol::DeliveryReceipt {
                 session_id: resumed.session_id,
@@ -1119,7 +1119,7 @@ impl Runtime for SessionRuntime {
             .events
             .iter()
             .find(|event| event.event_id == state.terminal.run_created_event_id)
-            .ok_or_else(crate::session::delivery_state::invalid)?;
+            .ok_or_else(|| crate::session::delivery_state::invalid())?;
         let adam_workflow::EventData::RunCreated { input: actual, .. } = &created.data else {
             return Err(Box::new(crate::session::delivery_state::invalid()));
         };
@@ -1139,7 +1139,7 @@ impl Runtime for SessionRuntime {
         {
             return Err(Box::new(crate::session::delivery_state::invalid()));
         }
-        let delivery=state.terminal.deliveries.iter().find(|delivery|delivery.sources.iter().any(|source|matches!(source,adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal:0} if event_id==&created.event_id))).ok_or_else(crate::session::delivery_state::invalid)?;
+        let delivery=state.terminal.deliveries.iter().find(|delivery|delivery.sources.iter().any(|source|matches!(source,adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal:0} if event_id==&created.event_id))).ok_or_else(|| crate::session::delivery_state::invalid())?;
         Ok(adam_channel::delivery::AcceptedCommand {
             receipt: adam_protocol::DeliveryReceipt {
                 session_id: id,

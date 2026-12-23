@@ -15,8 +15,10 @@ pub(crate) async fn publish(
         .step("publishCancelledSessionTurn", serde_json::to_value(source)?, |step, input| async move {
             let result = async {
                 let source: SessionCompletedSource = serde_json::from_value(input.clone())?;
-                let state = DeliveryState::load(step.engine.store(), &step.run_id)
-                    .await?.ok_or_else(invalid)?;
+                // The current state leaves finished steps out, so the settlement is named here.
+                let settlement = std::slice::from_ref(&source.step_id);
+                let state = DeliveryState::load_selected(step.engine.store(), &step.run_id, settlement, false)
+                    .await?.ok_or_else(|| invalid())?;
                 state.verify_completed(&source)?;
                 if !state.steps.iter().any(|s| s.step_id == source.step_id && s.step_name == "settleCancelledTurn") {
                     return Err(invalid());
@@ -58,7 +60,7 @@ pub(crate) async fn publish(
                 }
                 facts.push(fact("turn.settled", serde_json::json!({"turnId":turn,"outcome":"cancelled","reply":[]}), Some(&turn))?);
                 delta.turns.push(SessionTerminalTurn { turn_id: turn, settled: true });
-                publish_facts(&step, &input, 0, delta, facts, vec![source]).await?.ok_or_else(invalid)?;
+                publish_facts(&step, &input, 0, delta, facts, vec![source]).await?.ok_or_else(|| invalid())?;
                 Ok(())
             }.await;
             result.map(|()| JsonValue::Null).map_err(step_error)

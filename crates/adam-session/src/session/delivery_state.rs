@@ -221,7 +221,7 @@ fn verified_binding(
         .find(|source| {
             source.step.step_id == binding.publisher_step_id && source.step.run_id == run_id
         })
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let matched = match (
         binding.schema,
         &binding.original_input,
@@ -301,8 +301,16 @@ fn load_lock(run_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     lock
 }
 
+/// A refusal that names the place which refused, because hundreds of checks share this error.
+#[track_caller]
 pub(crate) fn invalid() -> SessionError {
-    SessionError::message("The native Session delivery publication could not be verified.")
+    let place = std::panic::Location::caller();
+    let file = std::path::Path::new(place.file()).file_stem();
+    SessionError::message(format!(
+        "The native Session delivery publication could not be verified ({}:{}).",
+        file.unwrap_or_default().display(),
+        place.line()
+    ))
 }
 
 pub(crate) fn journal_position(record: &SessionJournalRecord) -> usize {
@@ -464,7 +472,7 @@ impl DeliveryState {
             view = store
                 .session_delivery_view(run_id, &extra, include_completed)
                 .await?
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
         }
         let partitions = view
             .sources
@@ -501,7 +509,7 @@ impl DeliveryState {
                     let mut record = store
                         .session_publication(run_id, &key)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     if record.key.step_id != partition
                         || entry.key != format!("{:020}", record.receipt.receipt_index)
                     {
@@ -718,7 +726,7 @@ impl DeliveryState {
                 &sources,
             )?);
         }
-        let terminal = terminal.ok_or_else(invalid)?;
+        let terminal = terminal.ok_or_else(|| invalid())?;
         let mut state = Self {
             accounted_sources: BTreeSet::new(),
             pending_outcomes: Vec::new(),
@@ -810,6 +818,7 @@ impl DeliveryState {
         Ok(terminal)
     }
 
+    #[track_caller]
     pub(crate) fn verify_completed(
         &self,
         source: &adam_workflow::store::SessionCompletedSource,
@@ -841,7 +850,7 @@ impl DeliveryState {
                     event.event_id == origin.event_id
                         && event.run_id == self.terminal.session_run_id
                 })
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             if !matches!(
                 event.data,
                 EventData::RunCreated { .. } | EventData::HookReceived { .. }
@@ -867,7 +876,7 @@ impl DeliveryState {
                         }
                     })
                 })
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             if !ids.contains(&delivery.delivery_id) {
                 ids.push(delivery.delivery_id.clone());
             }
@@ -876,6 +885,7 @@ impl DeliveryState {
     }
 }
 
+#[track_caller]
 pub(crate) fn verify_completed<S: std::borrow::Borrow<Step>>(
     run_id: &str,
     source: &adam_workflow::store::SessionCompletedSource,
@@ -886,7 +896,7 @@ pub(crate) fn verify_completed<S: std::borrow::Borrow<Step>>(
         .iter()
         .map(std::borrow::Borrow::borrow)
         .find(|step| step.run_id == run_id && step.step_id == source.step_id)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     if source.proof.is_some() {
         let output = step.output.as_ref().unwrap_or(&JsonValue::Null);
         let native = adam_workflow::store::SessionStepSource {
@@ -1222,7 +1232,7 @@ pub(crate) fn publication_owner(
         .steps
         .iter()
         .find(|step| step.run_id == owner.run_id && step.step_id == owner.step_id)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     if !matches!(binding.schema, 1 | 2)
         || owner.run_id != state.terminal.session_run_id
         || record.key.step_id != owner.step_id
@@ -1247,7 +1257,7 @@ impl NativeCallProjection {
         self.publications
             .get(&(owner.step_id.clone(), owner.attempt, ordinal))
             .copied()
-            .ok_or_else(invalid)
+            .ok_or_else(|| invalid())
     }
     pub(crate) fn covered(&self) -> bool {
         self.coverage
@@ -1425,7 +1435,7 @@ impl NativeCallProjection {
             return Err(invalid());
         }
         if let Some(normalized) = normalized {
-            let actual = NativeCallEvent::from_event(&normalized.body).ok_or_else(invalid)?;
+            let actual = NativeCallEvent::from_event(&normalized.body).ok_or_else(|| invalid())?;
             if actual.coordinates() != binding.original.coordinates() {
                 return Err(invalid());
             }
@@ -1538,7 +1548,7 @@ impl NativeCallProjection {
                 for call in &binding.provider {
                     self.provider
                         .get_mut(call.source.request.call_id())
-                        .ok_or_else(invalid)?
+                        .ok_or_else(|| invalid())?
                         .terminal = true;
                 }
             }
@@ -1692,7 +1702,7 @@ pub(crate) fn route_origins(
     if origins.is_empty() {
         return Ok(Vec::new());
     }
-    let indices = indices.ok_or_else(invalid)?;
+    let indices = indices.ok_or_else(|| invalid())?;
     indices
         .iter()
         .enumerate()
@@ -1711,7 +1721,7 @@ pub(crate) fn route_origins(
                         .response_indices
                         .get(*index)
                         .copied()
-                        .ok_or_else(invalid),
+                        .ok_or_else(|| invalid()),
                     None => Ok(None),
                 })
                 .collect::<SessionResult<Vec<_>>>()?;
@@ -1729,6 +1739,17 @@ pub(crate) fn route_origins(
 mod coordinate_tests {
     use super::*;
     use crate::child_session_runtime::RoutedPayloadIndices;
+    #[test]
+    fn a_refusal_names_the_place_that_refused() {
+        let (first, line) = (invalid().to_string(), line!());
+        let missing = None::<()>.ok_or_else(|| invalid()).unwrap_err().to_string();
+        assert!(
+            first.ends_with(&format!("(delivery_state:{line}).")),
+            "{first}"
+        );
+        assert_ne!(first, missing);
+    }
+
     #[test]
     fn routing_retains_original_carriers_without_content_identity() {
         let origins = vec![

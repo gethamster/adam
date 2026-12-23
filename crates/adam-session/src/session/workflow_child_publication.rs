@@ -23,8 +23,8 @@ pub(super) fn fact(kind: &str, owner: &JsonValue, data: JsonValue) -> SessionRes
     Ok(serde_json::to_value(SessionRecord {
         record_type: kind.into(),
         scope: Some(SessionScope {
-            turn_id: Some(owner["turnId"].as_str().ok_or_else(invalid)?.into()),
-            run_id: Some(owner["runId"].as_str().ok_or_else(invalid)?.into()),
+            turn_id: Some(owner["turnId"].as_str().ok_or_else(|| invalid())?.into()),
+            run_id: Some(owner["runId"].as_str().ok_or_else(|| invalid())?.into()),
             ..Default::default()
         }),
         data,
@@ -164,7 +164,7 @@ async fn observe(step: &StepCtx, source: SessionCompletedSource) -> SessionResul
         serde_json::from_value(source.input["message"].clone())?;
     let state = DeliveryState::load(step.engine.store(), &step.run_id)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let WorkflowToolRequest::Agent(request) = &message.request else {
         return Ok(JsonValue::Null);
     };
@@ -249,7 +249,7 @@ async fn observe(step: &StepCtx, source: SessionCompletedSource) -> SessionResul
             let row = super::call_publication::rows(&state)?
                 .get(&input.call_id)
                 .cloned()
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             if !row.started
                 || row.outcome.is_some()
                 || row.workflow_input.as_deref() != Some(&input)
@@ -274,7 +274,7 @@ async fn observe(step: &StepCtx, source: SessionCompletedSource) -> SessionResul
             let child_source = child_result(step, &opening, result)
                 .await
                 .map_err(|e| crate::error::SessionError::message(e.to_string()))?
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             let mut owner = opening["owner"].clone();
             owner["outcome"] = json!(if matches!(
                 result.outcome.result(),
@@ -289,7 +289,7 @@ async fn observe(step: &StepCtx, source: SessionCompletedSource) -> SessionResul
             (
                 owner,
                 "settled",
-                opening["replyTo"].as_str().ok_or_else(invalid)?.into(),
+                opening["replyTo"].as_str().ok_or_else(|| invalid())?.into(),
                 Some(child_source),
             )
         }
@@ -318,7 +318,7 @@ fn facts(input: &JsonValue, introduce: bool) -> SessionResult<Vec<JsonValue>> {
         fact("call.started", owner, json!({"callId":call}))?,
     ];
     if introduce {
-        output.push(fact("child.opened",owner,json!({"name":owner["name"],"owner":{"callId":call},"sessionId":owner["sessionId"],"stream":adam_protocol::routes::create_eve_session_stream_route_path(owner["sessionId"].as_str().ok_or_else(invalid)?)}))?);
+        output.push(fact("child.opened",owner,json!({"name":owner["name"],"owner":{"callId":call},"sessionId":owner["sessionId"],"stream":adam_protocol::routes::create_eve_session_stream_route_path(owner["sessionId"].as_str().ok_or_else(|| invalid())?)}))?);
     }
     Ok(output)
 }
@@ -340,7 +340,7 @@ pub(super) fn validate(
                 && s.step_name == "observeNativeWorkflowChild"
                 && s.status == StepStatus::Completed
         })
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     if native.output.as_ref() != Some(binding.input()) || source.output != (*binding.input()) {
         return Err(invalid());
     }
@@ -372,7 +372,7 @@ pub(crate) async fn publish(
         proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid())?
             .into(),
         input: original.clone(),
         output: recorded.clone(),
@@ -398,7 +398,7 @@ pub(crate) async fn publish(
                 let result = async {
                     let state = DeliveryState::load(step.engine.store(), &step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let sources: Vec<_> = state
                         .steps
                         .iter()
@@ -433,7 +433,7 @@ pub(crate) async fn publish(
                         Vec::new(),
                     )
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                     Ok(JsonValue::Null)
                 }
                 .await;

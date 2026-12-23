@@ -116,7 +116,7 @@ fn interaction(
             {
                 let id = fact["data"]["interactionId"]
                     .as_str()
-                    .ok_or_else(invalid)?
+                    .ok_or_else(|| invalid())?
                     .to_owned();
                 pending.insert(id, ());
             } else if fact["type"] == "interaction.settled"
@@ -130,7 +130,7 @@ fn interaction(
     if pending.len() != 1 {
         return Err(invalid());
     }
-    pending.into_keys().next().ok_or_else(invalid)
+    pending.into_keys().next().ok_or_else(|| invalid())
 }
 pub(super) fn approval_was_settled(
     state: &DeliveryState,
@@ -219,7 +219,7 @@ async fn indexed_approval_decision(
     let selected =
         DeliveryState::load_selected(store, run, std::slice::from_ref(&key.step_id), false)
             .await?
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
     let receipt = selected
         .records
         .iter()
@@ -227,7 +227,7 @@ async fn indexed_approval_decision(
             SessionJournalRecord::Publication(record) if record.key == key => Some(&record.receipt),
             _ => None,
         })
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     if !selected.steps.iter().any(|step| {
         step.step_id == key.step_id
             && step.status == adam_workflow::StepStatus::Completed
@@ -275,7 +275,7 @@ pub(super) fn clearance(
         }
         NativeCallClearance::AcceptedResponse => {
             let id = interaction(state, row.request.call_id(), &row.turn, before)?;
-            let decision = decision.ok_or_else(invalid)?;
+            let decision = decision.ok_or_else(|| invalid())?;
             if decision.request_id != id
                 || decision.selector.is_none()
                 || !matches!(
@@ -375,7 +375,7 @@ fn apply_record(
             {
                 return Err(invalid());
             }
-            let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+            let row = rows.get_mut(request.call_id()).ok_or_else(|| invalid())?;
             if row.request != *request
                 || match transition.as_ref() {
                     NativeCallTransition::BackgroundCleared { .. } => {
@@ -447,7 +447,7 @@ fn apply_record(
                 request,
                 clearance: kind,
             } => {
-                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+                let row = rows.get_mut(request.call_id()).ok_or_else(|| invalid())?;
                 if row.request != *request
                     || row.started
                     || row.background.is_some()
@@ -475,7 +475,7 @@ fn apply_record(
                 request,
                 settlement,
             } => {
-                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+                let row = rows.get_mut(request.call_id()).ok_or_else(|| invalid())?;
                 let id = interaction(state, request.call_id(), &row.turn, order)?;
                 if row.request != *request
                     || row.outcome.is_some()
@@ -496,7 +496,7 @@ fn apply_record(
                 settled(row, NativeCallOutcome::Rejected)?
             }
             NativeCallTransition::Settled { request, outcome } => {
-                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+                let row = rows.get_mut(request.call_id()).ok_or_else(|| invalid())?;
                 if row.request != *request
                     || row.outcome.is_some()
                     || closed.contains(&row.turn)
@@ -529,7 +529,7 @@ fn apply_record(
         let mut expected = Vec::new();
         for ending in &facts {
             for id in closures(rows, ending, &BTreeSet::new()) {
-                let row = rows.get_mut(&id).ok_or_else(invalid)?;
+                let row = rows.get_mut(&id).ok_or_else(|| invalid())?;
                 let disposition = closure_outcome(ending);
                 expected.push(settled(row, disposition)?);
                 row.outcome = Some(disposition);
@@ -585,7 +585,7 @@ pub(crate) async fn load_current(
     let partitions = state
         .model_rows
         .as_ref()
-        .ok_or_else(invalid)?
+        .ok_or_else(|| invalid())?
         .keys()
         .cloned()
         .collect::<Vec<_>>();
@@ -674,7 +674,7 @@ pub(super) async fn current_updates(
     let mut closed = state
         .model_turns
         .as_ref()
-        .ok_or_else(invalid)?
+        .ok_or_else(|| invalid())?
         .iter()
         .filter(|(_, closed)| **closed)
         .map(|(id, _)| id.clone())
@@ -686,7 +686,7 @@ pub(super) async fn current_updates(
         usize::try_from(record.receipt.receipt_index).map_err(|_| invalid())?,
         &SessionJournalRecord::Publication(record.clone()),
     )?;
-    let owner = step.owner.as_ref().ok_or_else(invalid)?;
+    let owner = step.owner.as_ref().ok_or_else(|| invalid())?;
     let store = step.engine().store();
     let mut entries = Vec::new();
     for (id, row) in current {
@@ -737,7 +737,7 @@ pub(super) fn with_closures(
     for ending in facts {
         for id in closures(&rows, &ending, &ended) {
             output.push(settled(
-                rows.get(&id).ok_or_else(invalid)?,
+                rows.get(&id).ok_or_else(|| invalid())?,
                 closure_outcome(&ending),
             )?);
             ended.insert(id);
@@ -812,7 +812,7 @@ impl DeliveryCapture {
                     return Err(invalid());
                 }
             }
-            let row = rows.get(request.call_id()).ok_or_else(invalid)?;
+            let row = rows.get(request.call_id()).ok_or_else(|| invalid())?;
             if row.request != *request
                 || (row.background.is_none() && row.blocking.is_none())
                 || row.started
@@ -857,7 +857,7 @@ impl DeliveryCapture {
                 Vec::new(),
             )
             .await?
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
             *ordinal += 1;
             return Ok(());
         }
@@ -904,7 +904,7 @@ impl DeliveryCapture {
                 request,
                 clearance: kind,
             } => {
-                let row = rows.get(request.call_id()).ok_or_else(invalid)?;
+                let row = rows.get(request.call_id()).ok_or_else(|| invalid())?;
                 if row.request != *request
                     || row.background.is_some()
                     || row.blocking.is_some()
@@ -951,7 +951,7 @@ impl DeliveryCapture {
                             .interactions
                             .iter()
                             .find(|i| i.interaction_id == id && i.turn_id == row.turn && !i.settled)
-                            .ok_or_else(invalid)?;
+                            .ok_or_else(|| invalid())?;
                         delta
                             .interactions
                             .push(adam_workflow::store::SessionTerminalInteraction {
@@ -995,7 +995,7 @@ impl DeliveryCapture {
                     .interactions
                     .iter()
                     .find(|i| i.interaction_id == id && i.turn_id == row.turn && !i.settled)
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 delta
                     .interactions
                     .push(adam_workflow::store::SessionTerminalInteraction {
@@ -1010,7 +1010,7 @@ impl DeliveryCapture {
                 settled(row, NativeCallOutcome::Rejected)?
             }
             NativeCallTransition::Settled { request, outcome } => {
-                let row = rows.get(request.call_id()).ok_or_else(invalid)?;
+                let row = rows.get(request.call_id()).ok_or_else(|| invalid())?;
                 if row.request != *request
                     || self.0.owner_turn.lock().as_deref() != Some(row.turn.as_str())
                 {
@@ -1044,7 +1044,7 @@ impl DeliveryCapture {
             Vec::new(),
         )
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
         *ordinal += 1;
         Ok(())
     }

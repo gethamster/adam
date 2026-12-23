@@ -75,7 +75,7 @@ fn completed_turn_sources(
         .steps
         .iter()
         .find(|step| step.step_id == current.step_id)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let completed_slot = |source: &SessionCompletedSource| {
         state
             .events
@@ -86,7 +86,7 @@ fn completed_turn_sources(
                     && matches!(&event.data, adam_workflow::EventData::StepCompleted { .. }))
                 .then_some(event.slot)
             })
-            .ok_or_else(invalid)
+            .ok_or_else(|| invalid())
     };
     let current_slot = completed_slot(current)?;
     let mut owners = state.terminal.turns.iter().filter(|turn| !turn.settled);
@@ -162,7 +162,7 @@ fn completed_turn_sources(
             .iter()
             .find(|source| source.step.step_id == native.step_id)
             .map(|source| source.compact())
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         let slot = completed_slot(&source)?;
         if slot >= current_slot {
             continue;
@@ -205,7 +205,7 @@ pub(super) fn normalized(
         .steps
         .iter()
         .find(|step| step.step_id == source.step_id)
-        .ok_or_else(invalid)?
+        .ok_or_else(|| invalid())?
         .attempt;
     let mut events = Vec::new();
     let mut decisions = Vec::new();
@@ -264,7 +264,7 @@ fn parts_for(
             .meta
             .as_ref()
             .and_then(|meta| meta.id.clone())
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         match &event.body {
             StreamEventBody::MessageCompleted(data) => {
                 if let Some(text) = &data.message {
@@ -474,7 +474,7 @@ fn live_transition(
         }
         let mut control_error = None;
         if let Some(control) = control {
-            let observed = maintenance.as_ref().ok_or_else(invalid)?;
+            let observed = maintenance.as_ref().ok_or_else(|| invalid())?;
             let kind = match observed.kind {
                 adam_harness::usage_handoff::SessionMaintenanceKind::Clear => "clear",
                 adam_harness::usage_handoff::SessionMaintenanceKind::Compact => "compact",
@@ -596,7 +596,7 @@ fn no_turn_finalizer_source(
                 _ => None,
             }
         })
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     if !super::delivery_publication::enabled(entry_context) {
         return Err(invalid());
     }
@@ -614,7 +614,7 @@ fn no_turn_finalizer_source(
             .input
             .get("serializedContext")
             .and_then(JsonValue::as_object)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         let turn_key = if failed { "turnId" } else { "turn" };
         if !native.input.get(turn_key).is_some_and(JsonValue::is_null)
             || !super::delivery_publication::enabled(context)
@@ -629,7 +629,7 @@ fn no_turn_finalizer_source(
             context
                 .get("eve.sessionInbox")
                 .cloned()
-                .ok_or_else(invalid)?,
+                .ok_or_else(|| invalid())?,
         )
         .map_err(|_| invalid())?;
         if inbox.session_id != *run_id {
@@ -659,7 +659,7 @@ fn no_turn_finalizer_source(
                     _ => None,
                 }
             })
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         let source = SessionCompletedSource {
             proof: None,
             step_id: native.step_id.clone(),
@@ -671,7 +671,7 @@ fn no_turn_finalizer_source(
             return Err(invalid());
         }
     }
-    found.ok_or_else(invalid)
+    found.ok_or_else(|| invalid())
 }
 
 pub(crate) async fn stage_terminal_ready(
@@ -706,7 +706,7 @@ pub(crate) async fn stage_terminal_ready(
                         native.status == StepStatus::Completed && native.step_name == "turnStep" && (!state.accounted_sources.contains(&native.step_id) || state.terminal.turns.iter().any(|turn| turn.turn_id == native.step_id))
                     })
                     .map(|native| state.sources.iter().find(|source| source.step.step_id == native.step_id)
-                        .map(|source| source.compact()).ok_or_else(invalid))
+                        .map(|source| source.compact()).ok_or_else(|| invalid()))
                     .collect::<SessionResult<Vec<_>>>().map_err(step_error)?;
                 if sources.is_empty() {
                     sources.push(no_turn_finalizer_source(&state, &input["entry"]).map_err(step_error)?);
@@ -1011,13 +1011,13 @@ fn is_conversational_relay_intake(
             .events
             .iter()
             .find(|event| event.run_id == state.terminal.session_run_id && &event.event_id == id)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         let body = match (&event.data, source) {
             (EventData::RunCreated { input, .. }, SessionNativeSource::Initial { .. })
                 if ordinal == 0 =>
             {
                 serde_json::from_value::<adam_protocol::DeliverPayload>(
-                    input.get("input").cloned().ok_or_else(invalid)?,
+                    input.get("input").cloned().ok_or_else(|| invalid())?,
                 )?
             }
             (
@@ -1033,7 +1033,7 @@ fn is_conversational_relay_intake(
                     .payloads
                     .get(ordinal)
                     .cloned()
-                    .ok_or_else(invalid)?
+                    .ok_or_else(|| invalid())?
             }
             _ => return Err(invalid()),
         };
@@ -1120,7 +1120,7 @@ pub(crate) async fn publish_relay_admission(
         step_id: recorded
             .get("nativeStepId")
             .and_then(JsonValue::as_str)
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid())?
             .into(),
         input: original_input.clone(),
         output: recorded.clone(),
@@ -1129,7 +1129,7 @@ pub(crate) async fn publish_relay_admission(
         let result = async {
             let source:SessionCompletedSource = serde_json::from_value(input.clone())?;
             super::delivery_state::verify_relay_source(&step,&source,&["runProxySubagentEvent","emitRecordedTaskInputRequest","emitTaskInputRequestReplaced","emitFinishedRunQuestionWithdrawn","acceptTaskAuthorizationEvent","observeNativeTaskQuestions"]).await?;
-            let admission:crate::child_session_runtime::NativeRelayAdmission = serde_json::from_value(source.output.get("relayAdmission").cloned().ok_or_else(invalid)?)?;
+            let admission:crate::child_session_runtime::NativeRelayAdmission = serde_json::from_value(source.output.get("relayAdmission").cloned().ok_or_else(|| invalid())?)?;
             if admission.session_id != step.run_id {return Err(invalid());}
             let Some(state)=DeliveryState::load(step.engine.store(),&step.run_id).await? else{return Err(invalid());};
             // A re-run of this step after its own publication committed must not rebuild the
@@ -1159,7 +1159,7 @@ pub(crate) async fn publish_relay_admission(
                 delta.interactions.push(adam_workflow::store::SessionTerminalInteraction{interaction_id:request.request.request_id.clone(),turn_id:owner.clone(),task_id:task_owner.as_ref().map(|task|task.task_id.clone()),settled:false});
                 let shown_request=if task_owner.is_some(){
                     let mut value=serde_json::to_value(&request.request)?;
-                    let object=value.as_object_mut().ok_or_else(invalid)?;object.remove("action");object.remove("requestId");value
+                    let object=value.as_object_mut().ok_or_else(|| invalid())?;object.remove("action");object.remove("requestId");value
                 }else{serde_json::to_value(&request.request)?};
                 let data=serde_json::json!({"interactionId":request.request.request_id,"subject":if let Some(task)=task_owner.as_ref(){serde_json::json!({"taskId":task.task_id})}else{serde_json::json!({"turnId":owner,"callId":request.request.action.call_id})},"request":shown_request});
                 facts.push(if let Some(task)=task_owner.as_ref(){super::task_interactions::fact("interaction.opened",task,data)?}else{fact("interaction.opened",data,Some(owner))?});
@@ -1180,7 +1180,7 @@ pub(crate) async fn publish_relay_admission(
                 facts.push(if let Some(task)=task_owner.as_ref(){super::task_interactions::fact("interaction.settled",task,data)?}else{fact("interaction.settled",data,Some(&owner))?});
             }
             if has_live_question {
-                pause_relay_intakes(&state,owner.as_deref().ok_or_else(invalid)?,&mut delta,&mut facts)?;
+                pause_relay_intakes(&state,owner.as_deref().ok_or_else(|| invalid())?,&mut delta,&mut facts)?;
             }
             if !facts.is_empty(){ publish_relay_facts(&step,&input,delta,facts,source).await?; }
             Ok::<_,crate::error::SessionError>(JsonValue::Null)
@@ -1226,7 +1226,7 @@ async fn publish_relay_facts(
                 .await?;
             publish(step, input, 0, delta, facts, vec![source])
                 .await?
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             Ok(())
         }
         Err(error) => Err(error),
@@ -1267,7 +1267,7 @@ pub(crate) async fn verified_relay_routing_for_run(
             .output
             .get("relayRouting")
             .cloned()
-            .ok_or_else(invalid)?,
+            .ok_or_else(|| invalid())?,
     )?;
     if routing.session_id != run_id || routing.inherited_auth.len() > 1 {
         return Err(invalid());
@@ -1325,7 +1325,7 @@ pub(crate) async fn verified_relay_routing_for_run(
             let event = events
                 .iter()
                 .find(|event| event.event_id == source.receipt().receipt_id)
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             source.validate_native_response(
                 run_id,
                 event,
@@ -1376,7 +1376,7 @@ pub(crate) async fn publish_relay_answer_facts(
     for answer in &routing.answers {
         if let Some(owner) = owner.as_ref() {
             let admitted = super::delivery_state::relay_interaction_owner(&state, &answer.request)?
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             if &admitted != owner {
                 return Err(invalid());
             }
@@ -1410,7 +1410,7 @@ pub(crate) async fn publish_relay_answer_facts(
                     .deliveries
                     .iter()
                     .find(|delivery| delivery.delivery_id == delivery_id)
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 if delivery.settlement.is_some() {
                     return Err(invalid());
                 }
@@ -1502,11 +1502,11 @@ pub(crate) async fn publish_relay_answer_facts(
         && !routing.has_parent_work
         && !routing.cancelled;
     if waiting {
-        let owner = owner.as_ref().ok_or_else(invalid)?;
+        let owner = owner.as_ref().ok_or_else(|| invalid())?;
         let mut awaiting = Vec::new();
         for request in &routing.remaining {
             let actual = super::delivery_state::relay_interaction_owner(&state, request)?
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             if &actual != owner {
                 return Err(invalid());
             }
@@ -1587,7 +1587,7 @@ fn has_relay_response(
                         .events
                         .iter()
                         .find(|event| event.event_id == source.receipt().receipt_id)
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     source.validate_native_response(
                         &state.terminal.session_run_id,
                         event,

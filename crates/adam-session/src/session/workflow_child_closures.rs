@@ -20,14 +20,14 @@ pub(crate) fn retired_calls(
             && (*binding.input())["kind"] == "opened"
         {
             let owner = &(*binding.input())["owner"];
-            let call = owner["callId"].as_str().ok_or_else(invalid)?;
+            let call = owner["callId"].as_str().ok_or_else(|| invalid())?;
             if active.insert(call.to_string(), owner.clone()).is_some() {
                 return Err(invalid());
             }
         }
         for f in super::super::model_publication::current_facts(record)? {
             if f["type"] == "call.settled" {
-                active.remove(f["data"]["callId"].as_str().ok_or_else(invalid)?);
+                active.remove(f["data"]["callId"].as_str().ok_or_else(|| invalid())?);
             }
         }
     }
