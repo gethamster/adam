@@ -208,11 +208,8 @@ impl SpanProcessor for AgentTraceSpanProcessor {
         Ok(())
     }
 
-    // `set_resource` is not overridden: children are held as `Arc<dyn SpanProcessor>` (shared,
-    // since `AgentTraceSpanProcessor` itself is shared behind an `Arc` once installed), and the
-    // trait's default no-op is what every other read-only wrapper in this crate relies on too.
-    // The `TracerProvider` builder sets the resource once at startup, before any processor is
-    // wrapped, so no processor here ever observes a `set_resource` call in practice.
+    // `set_resource` is not overridden: the children write the local trace store, which records no
+    // resource.
 }
 
 #[cfg(test)]

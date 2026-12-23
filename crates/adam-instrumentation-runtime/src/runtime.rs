@@ -8,9 +8,11 @@
 
 use std::sync::Arc;
 
+use adam_context::emission_state::get_harness_emission_state;
 use adam_context::keys::{CONVERSATION_ID_KEY, PARENT_SESSION_KEY};
 use adam_context::{ContextReaderExt, SharedContext};
 use adam_definitions::BoxFuture;
+use adam_harness::active_turn_id::active_turn_id;
 use adam_harness::types::{HandleEventFn, HarnessEmitFn};
 use adam_instrumentation::channel_delivery::{ChannelDeliveryMetadata, start_channel_deliveries};
 use adam_instrumentation::dispatch::{InstrumentationHooks, InstrumentationTraceBindingOptions};
@@ -741,6 +743,9 @@ impl SessionInstrumentation {
             span_context,
             attempt: Mutex::new(None),
             model_terminals: NativeModelTerminalClaims::default(),
+            active_turn_id: active_turn_id(&get_harness_emission_state(
+                input.session_state.as_ref(),
+            )),
         });
         scope.publish_prior_abandoned_models().await;
         scope
@@ -779,6 +784,7 @@ pub struct InstrumentationStepScope {
     span_context: Option<SpanContext>,
     attempt: Mutex<Option<ActiveAttempt>>,
     model_terminals: NativeModelTerminalClaims,
+    active_turn_id: String,
 }
 
 impl InstrumentationStepScope {
@@ -1042,9 +1048,12 @@ impl InstrumentationStepScope {
     ///
     /// It is eve's `createInstrumentationHandleEvent` wrapper over a no-op emit: the event has
     /// already been written by the time the sink observes it, so the wrapper only publishes.
+    ///
+    /// A turn that calls a tool ends in a later step than the one that saw `turn.started`, so the
+    /// turn id comes from session state; without it `session.waiting` settles no turn.
     pub fn event_publisher(self: &Arc<Self>) -> HarnessEmitFn {
         let noop: HarnessEmitFn = Arc::new(|_event, _messages| Box::pin(async { Ok(()) }));
-        self.wrap_handle_event(noop, "")
+        self.wrap_handle_event(noop, &self.active_turn_id)
     }
 
     /// The `handle_event` wrapper for this step, attributing every event to the active attempt.

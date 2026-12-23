@@ -13,10 +13,15 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use adam_definitions::Export;
 use adam_definitions::instrumentation::InstrumentationExport;
-use opentelemetry_sdk::trace::SpanProcessor;
+use opentelemetry::KeyValue;
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
+use parking_lot::RwLock;
 
 use crate::span_export_policy::SpanExportPolicy;
 use adam_instrumentation::trace_policy::TraceCapturePolicy;
@@ -109,7 +114,9 @@ pub type RuntimeContextContributor = Arc<
 #[derive(Clone, Default)]
 pub struct OtelIntegrationOptions {
     pub export_policy: Vec<SpanExportPolicy>,
-    /// Merged into the pipeline in declaration order.
+    /// Merged into the pipeline in declaration order. Hand over the only handle: the SDK sets the
+    /// resource (`service.name`) through `&mut`, so a processor the author also keeps exports
+    /// without one.
     pub span_processors: Vec<Arc<dyn SpanProcessor>>,
     /// Reserved: adam's meter provider wiring is not implemented yet (see the crate's final
     /// report); a destination may still declare readers here for a future runtime to pick up.
@@ -138,6 +145,56 @@ impl InstrumentationExport for OtelDeclaration {
 pub struct OtelIntegration {
     pub name: String,
     pub options: OtelIntegrationOptions,
+    resource_targets: Vec<Arc<ResourceTarget>>,
+}
+
+/// An author's processor, still reachable for `set_resource` once the pipeline shares it.
+///
+/// The declaration is built before the resource is known, and outlives registration inside the
+/// module cache, so the SDK's own `set_resource(&mut self)` cannot reach through the shared
+/// handles. Written once, by registration, before any span exists.
+#[derive(Debug)]
+pub(crate) struct ResourceTarget {
+    processor: RwLock<Arc<dyn SpanProcessor>>,
+    /// Replaces the pipeline's `service.name` for this destination.
+    service_name: Option<String>,
+}
+
+impl ResourceTarget {
+    pub(crate) fn apply(&self, resource: &Resource) {
+        let mut processor = self.processor.write();
+        let Some(processor) = Arc::get_mut(&mut processor) else {
+            return;
+        };
+        match &self.service_name {
+            None => processor.set_resource(resource),
+            Some(name) => processor.set_resource(
+                &Resource::builder_empty()
+                    .with_attributes(
+                        resource
+                            .iter()
+                            .map(|(key, value)| KeyValue::new(key.clone(), value.clone())),
+                    )
+                    .with_service_name(name.clone())
+                    .build(),
+            ),
+        }
+    }
+}
+
+impl SpanProcessor for ResourceTarget {
+    fn on_start(&self, span: &mut Span, cx: &opentelemetry::Context) {
+        self.processor.read().on_start(span, cx);
+    }
+    fn on_end(&self, span: SpanData) {
+        self.processor.read().on_end(span);
+    }
+    fn force_flush(&self) -> OTelSdkResult {
+        self.processor.read().force_flush()
+    }
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.processor.read().shutdown_with_timeout(timeout)
+    }
 }
 
 impl InstrumentationExport for OtelIntegration {
@@ -165,10 +222,34 @@ pub fn otel(options: OtelOptions) -> Export {
 /// `managedOtelIntegration`, folded into one constructor since adam has no managed backend of
 /// its own to give `managedOtelIntegration` a distinct body -- see [`crate::public_otel`]).
 pub fn otel_integration(name: impl Into<String>, options: OtelIntegrationOptions) -> Export {
+    named_otel_integration(name.into(), options, None)
+}
+
+/// [`otel_integration`] whose spans carry `service_name` instead of the pipeline's.
+pub(crate) fn named_otel_integration(
+    name: String,
+    options: OtelIntegrationOptions,
+    service_name: Option<String>,
+) -> Export {
+    let mut resource_targets = Vec::new();
     let filtered_processors = options
         .span_processors
         .into_iter()
-        .map(|processor| {
+        .map(|mut processor| {
+            if Arc::get_mut(&mut processor).is_some() {
+                let target = Arc::new(ResourceTarget {
+                    processor: RwLock::new(processor),
+                    service_name: service_name.clone(),
+                });
+                resource_targets.push(target.clone());
+                processor = target;
+            } else if name != "local" {
+                // adam's own local trace store shares its processor and records no resource.
+                tracing::warn!(
+                    destination = %name,
+                    "span processor is shared, so its spans are exported without service.name; pass otel_integration the only handle"
+                );
+            }
             crate::content_span_processor::content_filtering_processor(
                 processor,
                 options.export_policy.clone(),
@@ -176,13 +257,14 @@ pub fn otel_integration(name: impl Into<String>, options: OtelIntegrationOptions
         })
         .collect();
     Export::Instrumentation(Arc::new(OtelIntegration {
-        name: name.into(),
+        name,
         options: OtelIntegrationOptions {
             export_policy: options.export_policy,
             span_processors: filtered_processors,
             metric_readers_reserved: options.metric_readers_reserved,
             runtime_context: options.runtime_context,
         },
+        resource_targets,
     }))
 }
 
@@ -200,12 +282,31 @@ pub struct OtelHarnessSettings {
 
 pub type RuntimeContextResolver = RuntimeContextContributor;
 
+struct NoOtelDestination(String);
+
+impl InstrumentationExport for NoOtelDestination {
+    fn name(&self) -> &str {
+        &self.0
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A slot with nothing to export to. It declares nothing, unlike an [`otel_integration`] with no
+/// processors, and leaves the other slots and the local trace store alone, unlike
+/// `disable_instrumentation`.
+pub(crate) fn no_otel_destination(name: String) -> Export {
+    Export::Instrumentation(Arc::new(NoOtelDestination(name)))
+}
+
 /// The one pipeline a process can register (`OtelPipeline`).
 #[derive(Clone, Default)]
 pub struct OtelPipeline {
     pub resource: BTreeMap<String, ResourceAttributeValue>,
     pub sampler: Option<Sampler>,
     pub span_processors: Vec<Arc<dyn SpanProcessor>>,
+    pub(crate) resource_targets: Vec<Arc<ResourceTarget>>,
 }
 
 /// Folds every declared value into the one pipeline a process can register (`CollectedOtel`).
@@ -226,6 +327,7 @@ pub struct CollectedOtel {
 /// values is a boot error rather than a silent win for whichever adam happened to visit first.
 pub fn collect_otel_pipeline(values: &[Export]) -> Result<CollectedOtel, String> {
     let mut span_processors = Vec::new();
+    let mut resource_targets = Vec::new();
     let mut runtime_context_resolvers = Vec::new();
     let mut declaration: Option<&OtelDeclaration> = None;
     let mut declared = false;
@@ -236,6 +338,7 @@ pub fn collect_otel_pipeline(values: &[Export]) -> Result<CollectedOtel, String>
             declared = true;
             captures_content = true;
             span_processors.extend(integration.options.span_processors.iter().cloned());
+            resource_targets.extend(integration.resource_targets.iter().cloned());
             if let Some(runtime_context) = &integration.options.runtime_context {
                 runtime_context_resolvers.push(runtime_context.clone());
             }
@@ -270,6 +373,7 @@ pub fn collect_otel_pipeline(values: &[Export]) -> Result<CollectedOtel, String>
             resource: options.map(|o| o.resource.clone()).unwrap_or_default(),
             sampler: options.and_then(|o| o.sampler.clone()),
             span_processors,
+            resource_targets,
         },
         runtime_context_resolvers,
         settings,

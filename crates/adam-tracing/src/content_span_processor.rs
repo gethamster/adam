@@ -337,6 +337,7 @@ impl SpanProcessor for PolicyFilteringProcessor {
         self.downstream.shutdown_with_timeout(timeout)
     }
 
+    // `register_otel_pipeline` hands the resource to the destination beneath this policy itself.
     fn set_resource(&mut self, _resource: &Resource) {}
 }
 
