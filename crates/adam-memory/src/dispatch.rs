@@ -14,6 +14,7 @@
 //! (`settle_all` below).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use adam_context::ContextContainer;
 use adam_context::callback_context::build_callback_context_from;
@@ -59,6 +60,18 @@ pub enum MemoryDispatchError {
     #[error("memory compaction callback requires a verified live native opening")]
     CompactionOpening(#[source] adam_context::keys::MemoryCompactionOpeningError),
 }
+
+/// An error the authored provider returned, told apart from a result adam refused.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct ProviderRecallError(BoxError);
+
+/// A recall that failed within this time is tried once more. One that took longer already waited
+/// for an owner that does not answer, and a second try would only add to that wait.
+const RECALL_RETRY_WITHIN: Duration = Duration::from_secs(1);
+const RECALL_RETRY_PAUSE: Duration = Duration::from_millis(100);
+/// The longest the second try may take.
+const RECALL_RETRY_LIMIT: Duration = Duration::from_secs(2);
 
 /// Builds `eve-memory-operation-v1:<sessionId>:<sequence>:<turnId|"standalone">:<phase>:<slot>`
 /// (`memoryOperationId` in eve).
@@ -292,29 +305,55 @@ fn memory_records(messages: &Option<Vec<MemoryRecallMessage>>) -> Vec<Instrument
         .collect()
 }
 
+/// Asks the provider, and once more when it failed quickly. A recall only reads.
+#[allow(clippy::disallowed_methods)] // Runs inside the turn step, not in a workflow body.
+async fn recall_with_retry<Fut>(
+    abort: &CancelToken,
+    recall: impl Fn() -> Fut,
+) -> Result<MemoryRecallResult, BoxError>
+where
+    Fut: std::future::Future<Output = Result<MemoryRecallResult, BoxError>>,
+{
+    let started = tokio::time::Instant::now();
+    let error = match recall().await {
+        Ok(recalled) => return Ok(recalled),
+        Err(error) => error,
+    };
+    if abort.is_cancelled() || started.elapsed() > RECALL_RETRY_WITHIN {
+        return Err(error);
+    }
+    tokio::select! {
+        biased;
+        () = abort.cancelled() => return Err(error),
+        () = tokio::time::sleep(RECALL_RETRY_PAUSE) => {}
+    }
+    tokio::time::timeout(RECALL_RETRY_LIMIT, recall())
+        .await
+        .unwrap_or(Err(error))
+}
+
 /// Runs one `recall` call under instrumentation and validates its result
 /// (shared by turn.started and compaction.completed).
-async fn recall_one(
+///
+/// A provider error that a second try does not clear recalls nothing. It does not fail the turn: a
+/// failed turn step is not repeated, so the error would end the session. The caller still commits
+/// the empty batch, which puts the current scope's lock in place of the previous turn's. An error
+/// after the turn was aborted propagates, so a stop stays a stop.
+async fn recall_one<Fut>(
     instrumentation: Option<&dyn MemoryInstrumentation>,
-    operation_id: String,
-    phase: &'static str,
-    slot: &str,
-    store_id: &str,
-    turn_id: Option<&str>,
-    recall: impl std::future::Future<Output = Result<MemoryRecallResult, BoxError>>,
-) -> Result<Vec<adam_context::memory_state::NormalizedMemoryRecallMessage>, MemoryDispatchError> {
-    let operation = instrumentation_operation(
-        operation_id,
-        InstrumentationMemoryOperationName::SearchMemory,
-        phase,
-        slot,
-        store_id,
-        turn_id,
-    );
-    let slot = slot.to_string();
-    let normalized = instrument_memory_operation(instrumentation, operation, move || async move {
-        let result = recall.await?;
-        let normalized = validate_memory_recall_result(result.as_deref(), &slot)?;
+    abort: &CancelToken,
+    operation: InstrumentationMemoryOperation,
+    recall: impl Fn() -> Fut,
+) -> Result<Vec<adam_context::memory_state::NormalizedMemoryRecallMessage>, MemoryDispatchError>
+where
+    Fut: std::future::Future<Output = Result<MemoryRecallResult, BoxError>>,
+{
+    let (phase, slot) = (operation.phase, &*operation.slot.clone());
+    let outcome = instrument_memory_operation(instrumentation, operation, || async move {
+        let result = recall_with_retry(abort, recall)
+            .await
+            .map_err(ProviderRecallError)?;
+        let normalized = validate_memory_recall_result(result.as_deref(), slot)?;
         Ok(MemoryInstrumentationResult {
             outcome: MemoryInstrumentationOutcome {
                 record_count: Some(normalized.len()),
@@ -323,8 +362,19 @@ async fn recall_one(
             value: normalized,
         })
     })
-    .await?;
-    Ok(normalized)
+    .await;
+    let error = match outcome {
+        Ok(normalized) => return Ok(normalized),
+        Err(error) => error,
+    };
+    match error.downcast::<ProviderRecallError>() {
+        Ok(failed) if abort.is_cancelled() => Err(failed.0.into()),
+        Ok(failed) => {
+            tracing::error!(error = %failed, slot, phase, "Memory recall failed; the turn continues without it.");
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Runs one `capture` call under instrumentation (shared by compaction.requested and
@@ -435,6 +485,7 @@ pub async fn dispatch_memory_turn_started(
                 &memory.slot,
                 Some(&turn.id),
             );
+            let recall_abort = abort.clone();
             let context = MemoryTurnStartedContext {
                 operation: MemoryOperationContext {
                     session,
@@ -447,15 +498,23 @@ pub async fn dispatch_memory_turn_started(
                 turn: turn.clone(),
             };
             let provider = Arc::clone(&memory.definition.provider);
-            let messages = recall_one(
+            // On the heap: a turn already runs deep in the stack here.
+            let messages = Box::pin(recall_one(
                 instrumentation,
-                operation_id.clone(),
-                "turn.started",
-                &memory.slot,
-                &lock.slot.scope.key,
-                Some(&turn.id),
-                async move { provider.recall_turn_started(context).await },
-            )
+                &recall_abort,
+                instrumentation_operation(
+                    operation_id.clone(),
+                    InstrumentationMemoryOperationName::SearchMemory,
+                    "turn.started",
+                    &memory.slot,
+                    &lock.slot.scope.key,
+                    Some(&turn.id),
+                ),
+                || {
+                    let (provider, context) = (Arc::clone(&provider), context.clone());
+                    async move { provider.recall_turn_started(context).await }
+                },
+            ))
             .await?;
             Ok(Some(MemoryRecallBatch {
                 lock: lock.clone(),
@@ -699,6 +758,7 @@ pub async fn dispatch_memory_compaction_completed(
                 session.as_ref(),
             )
             .await?;
+            let recall_abort = abort.clone();
             let context = MemoryCompactionCompletedContext {
                 operation: MemoryOperationContext {
                     session,
@@ -712,15 +772,23 @@ pub async fn dispatch_memory_compaction_completed(
                 compaction_model_id: event.model_id.clone(),
             };
             let provider = Arc::clone(&memory.definition.provider);
-            let recalled = recall_one(
+            // On the heap: a turn already runs deep in the stack here.
+            let recalled = Box::pin(recall_one(
                 instrumentation,
-                operation_id.clone(),
-                "compaction.completed",
-                &memory.slot,
-                &lock.slot.scope.key,
-                turn.as_ref().map(|t| t.id.as_str()),
-                async move { provider.recall_compaction_completed(context).await },
-            )
+                &recall_abort,
+                instrumentation_operation(
+                    operation_id.clone(),
+                    InstrumentationMemoryOperationName::SearchMemory,
+                    "compaction.completed",
+                    &memory.slot,
+                    &lock.slot.scope.key,
+                    turn.as_ref().map(|t| t.id.as_str()),
+                ),
+                || {
+                    let (provider, context) = (Arc::clone(&provider), context.clone());
+                    async move { provider.recall_compaction_completed(context).await }
+                },
+            ))
             .await?;
             Ok(Some(MemoryRecallBatch {
                 lock: lock.clone(),
@@ -860,7 +928,8 @@ pub struct MemoryLifecycleEventInput<'a> {
 /// `dispatchMemoryLifecycleEvent`: routes one stream event to the matching dispatcher and returns
 /// the (possibly unchanged) message history. A `compaction.requested`/`turn.completed` capture
 /// failure is logged rather than propagated for `turn.completed` (eve: `log.error(...)`, turn
-/// completion must not fail the turn); the other three propagate errors.
+/// completion must not fail the turn). A provider error during a recall is logged and recalls
+/// nothing; every other error propagates.
 pub async fn dispatch_memory_lifecycle_event(
     input: MemoryLifecycleEventInput<'_>,
 ) -> Result<Vec<ModelMessage>, MemoryDispatchError> {

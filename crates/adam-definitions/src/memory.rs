@@ -96,6 +96,7 @@ pub struct MemoryTurnContext {
 }
 
 /// Shared context for every memory operation.
+#[derive(Clone)]
 pub struct MemoryOperationContext {
     pub session: Arc<dyn SessionContext>,
     pub abort: CancelToken,
@@ -105,11 +106,13 @@ pub struct MemoryOperationContext {
     pub slot: String,
 }
 
+#[derive(Clone)]
 pub struct MemoryTurnStartedContext {
     pub operation: MemoryOperationContext,
     pub turn: MemoryTurnContext,
 }
 
+#[derive(Clone)]
 pub struct MemoryCompactionCompletedContext {
     pub operation: MemoryOperationContext,
     pub turn: Option<MemoryTurnContext>,
@@ -149,6 +152,9 @@ pub struct MemoryToolDefinition {
 pub type MemoryToolSet = BTreeMap<String, MemoryToolDefinition>;
 
 /// Memory provider lifecycle: recall at turn/compaction boundaries, capture after them, tools.
+///
+/// A recall that fails quickly is asked once more with the same `operation_id`. When it still
+/// fails, the turn goes on without recalled memory.
 pub trait MemoryProvider: Send + Sync {
     fn recall_turn_started(
         &self,
