@@ -85,11 +85,23 @@ fn has_resolving_session_limit_input(
             // Explicit wrappers, including anonymous attribution, never inherit ambient auth.
             attributed.any(|entry| matches(&entry.response, entry.auth.as_ref()))
         } else {
+            let carriers = input.session_delivery_carriers.as_deref();
             input
                 .input_responses
                 .iter()
                 .flatten()
-                .any(|response| matches(response, current.as_ref()))
+                .enumerate()
+                .any(|(index, response)| {
+                    matches(
+                        response,
+                        crate::approval_delivery_coordinator::plain_responder(
+                            carriers,
+                            index,
+                            current.clone(),
+                        )
+                        .as_ref(),
+                    )
+                })
         }
     })
 }

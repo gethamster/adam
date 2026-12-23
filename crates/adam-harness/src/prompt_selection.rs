@@ -123,11 +123,27 @@ fn deferred_waiting_response_ids(
                 )
             })
         } else {
-            crate::approval_delivery_coordinator::session_limit_answer_matches_requester(
-                session,
-                id,
-                current.as_ref(),
-            )
+            input.iter().any(|input| {
+                let carriers = input.session_delivery_carriers.as_deref();
+                input
+                    .input_responses
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .filter(|(_, response)| response.request_id == *id)
+                    .any(|(index, _)| {
+                        crate::approval_delivery_coordinator::session_limit_answer_matches_requester(
+                            session,
+                            id,
+                            crate::approval_delivery_coordinator::plain_responder(
+                                carriers,
+                                index,
+                                current.clone(),
+                            )
+                            .as_ref(),
+                        )
+                    })
+            })
         }
     });
     Ok(ids)
