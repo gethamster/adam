@@ -1,5 +1,7 @@
 //! Flushing the real batch processor from a runtime worker, as an agent step does.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::net::TcpListener;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};

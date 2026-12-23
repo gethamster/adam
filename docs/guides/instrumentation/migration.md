@@ -67,8 +67,8 @@ This applies to versions after 0.1.30.
   variables, but adam replaces the values. `SSL_CERT_FILE` and `SSL_CERT_DIR` still change which
   servers the exporter trusts.
 - **Service name:** exported spans now carry `service.name`: the one from `OtlpSettings`, then the
-  one from `otel()`, then the agent name. Dashboards that filter on `unknown_service` need the new
-  name.
+  one from `otel()`, then the agent name. Before, they carried none, so a backend that showed them
+  under a name of its own, such as `unknown_service`, now shows this one.
 
 ## What to read next
 
