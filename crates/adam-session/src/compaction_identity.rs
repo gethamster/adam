@@ -144,12 +144,11 @@ impl SourceBinding {
         {
             return Self::Unavailable;
         }
-        let Ok(journal) = serde_json::from_value::<
-            crate::session::turn_step_types::TurnStepJournalInput,
-        >(input.clone()) else {
+        // A native turn step stores a reference to its conversation; the codec reads both forms.
+        let Ok(recorded) = crate::session::turn_step_codec::input_descriptor(input) else {
             return Self::Unavailable;
         };
-        let mode = match journal.input.and_then(|payload| payload.control) {
+        let mode = match recorded.input.and_then(|payload| payload.control) {
             Some(crate::session::turn_step_types::TurnStepControl::Compact) => {
                 MemoryCompactionMode::Manual
             }
