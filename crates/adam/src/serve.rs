@@ -849,8 +849,17 @@ pub async fn run_serve(
         deployment.sandbox_backend.as_deref().unwrap_or("none")
     );
     let served = adam_host::serve(deployment.host).await;
+    flush_instrumentation().await;
     shutdown_sandboxes().await;
     served
+}
+
+/// Sends the spans that are still queued. Bounded, so a silent backend cannot hold the process open.
+async fn flush_instrumentation() {
+    if let Some(runtime) = adam_instrumentation_runtime::get_instrumentation_runtime() {
+        let flush = (runtime.force_flush)();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), flush).await;
+    }
 }
 
 /// Shuts down every sandbox this process opened, once the host has drained
@@ -882,6 +891,7 @@ pub async fn run_worker(
     let worker = deployment.engine.spawn_worker();
     adam_host::drain::shutdown_signal().await;
     worker.shutdown().await;
+    flush_instrumentation().await;
     shutdown_sandboxes().await;
     Ok(())
 }
@@ -932,6 +942,7 @@ pub async fn run_invoke(
         }
     }
     worker.shutdown().await;
+    flush_instrumentation().await;
     shutdown_sandboxes().await;
     Ok(())
 }

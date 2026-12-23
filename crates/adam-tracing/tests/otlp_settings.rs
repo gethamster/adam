@@ -1,8 +1,8 @@
-//! What a real OTLP receiver sees when hostile `OTEL_*` variables are set: only the app configures
+//! What a real OTLP receiver sees when hostile `OTEL_*` and proxy variables are set: only the app configures
 //! its telemetry. One test in its own binary, because it sets process environment variables and
 //! takes the global tracer provider.
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -16,11 +16,9 @@ use adam_tracing::otel_declaration::{
 use adam_tracing::otel_registration::register_otel_pipeline;
 use opentelemetry::KeyValue;
 use opentelemetry::trace::{Span, Tracer};
+use otlp_receiver::{Request, receive_one};
 
-struct Request {
-    headers: String,
-    body: Vec<u8>,
-}
+mod otlp_receiver;
 
 impl Request {
     fn contains(&self, bytes: &[u8]) -> bool {
@@ -38,40 +36,6 @@ impl Request {
             "expected service.name {name}, got {}",
             String::from_utf8_lossy(&self.body)
         );
-    }
-}
-
-/// Accepts one OTLP request.
-fn receive_one(listener: &TcpListener) -> Request {
-    let (mut stream, _) = listener.accept().expect("accept");
-    let mut request = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        let read = stream.read(&mut chunk).expect("read");
-        request.extend_from_slice(&chunk[..read]);
-        let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
-            assert!(read > 0, "connection closed before the headers ended");
-            continue;
-        };
-        let headers = String::from_utf8_lossy(&request[..end]).into_owned();
-        let length: usize = headers
-            .lines()
-            .find_map(|line| {
-                line.split_once(':')
-                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            })
-            .and_then(|(_, value)| value.trim().parse().ok())
-            .expect("content-length");
-        if request.len() >= end + 4 + length {
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-                .expect("respond");
-            return Request {
-                headers,
-                body: request[end + 4..].to_vec(),
-            };
-        }
-        assert!(read > 0, "connection closed before the body ended");
     }
 }
 
@@ -145,6 +109,11 @@ fn only_the_app_decides_what_is_exported_and_where() {
         ("OTEL_TRACES_SAMPLER", "always_off"),
         ("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "0"),
         ("OTEL_BSP_MAX_QUEUE_SIZE", "0"),
+        ("HTTP_PROXY", trap_url.as_str()),
+        ("http_proxy", trap_url.as_str()),
+        ("ALL_PROXY", trap_url.as_str()),
+        ("NO_PROXY", ""),
+        ("no_proxy", ""),
     ] {
         // SAFETY: the only test in this binary, before it starts any thread.
         unsafe { std::env::set_var(key, value) };

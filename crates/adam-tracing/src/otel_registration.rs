@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use opentelemetry::trace::{Span as _, SpanKind, Tracer};
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::resource::TelemetryResourceDetector;
 use opentelemetry_sdk::trace::{
     SdkTracerProvider, ShouldSample, Span, SpanData, SpanLimits, SpanProcessor,
@@ -240,18 +240,19 @@ impl SpanProcessor for PrivateSpanFilteringProcessor {
 
     fn force_flush(&self) -> OTelSdkResult {
         self.drain_pending_spans();
-        for processor in &self.processors {
-            processor.force_flush()?;
-        }
-        Ok(())
+        // Every destination gets its spans, also after another one failed.
+        self.processors
+            .iter()
+            .map(|processor| processor.force_flush())
+            .fold(Ok(()), OTelSdkResult::and)
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         self.drain_pending_spans();
-        for processor in &self.processors {
-            processor.shutdown_with_timeout(timeout)?;
-        }
-        Ok(())
+        self.processors
+            .iter()
+            .map(|processor| processor.shutdown_with_timeout(timeout))
+            .fold(Ok(()), OTelSdkResult::and)
     }
 
     // `register_otel_pipeline` hands the resource to the destinations itself.
@@ -289,6 +290,9 @@ fn to_sdk_sampler(sampler: &Sampler) -> SharedSampler {
     })
 }
 
+/// How long an agent step waits for its spans to be sent. Sending continues after it.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Lifecycle retained from the provider that owns every destination (`RegisteredOtelPipeline`).
 pub struct RegisteredOtelPipeline {
     provider: SdkTracerProvider,
@@ -297,11 +301,23 @@ pub struct RegisteredOtelPipeline {
 
 impl RegisteredOtelPipeline {
     pub async fn force_flush(&self) -> OTelSdkResult {
-        self.provider.force_flush()
+        self.drain(SdkTracerProvider::force_flush).await
     }
 
     pub async fn shutdown(&self) -> OTelSdkResult {
-        self.provider.shutdown()
+        self.drain(SdkTracerProvider::shutdown).await
+    }
+
+    /// The SDK blocks its thread until the batch task answers. On a runtime worker that can block
+    /// the very thread the batch task waits for, so it runs on a blocking thread.
+    async fn drain(&self, drain: fn(&SdkTracerProvider) -> OTelSdkResult) -> OTelSdkResult {
+        let provider = self.provider.clone();
+        let drained = tokio::task::spawn_blocking(move || drain(&provider));
+        match tokio::time::timeout(DRAIN_TIMEOUT, drained).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => Err(OTelSdkError::InternalFailure(error.to_string())),
+            Err(_) => Err(OTelSdkError::Timeout(DRAIN_TIMEOUT)),
+        }
     }
 
     /// A tracer from this process's own provider (`trace.getTracer("eve.agent", version)`).

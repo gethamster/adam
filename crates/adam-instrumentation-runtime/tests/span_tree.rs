@@ -33,7 +33,7 @@ use adam_protocol::conversation::{
 use adam_protocol::{
     ActionResultData, ActionResultStatus, ActionsRequestedData, AssistantStepFinishReason,
     ChannelAudience, RunMode, SessionStartedData, StepCompletedData, StepStartedData, StepUsage,
-    StreamEventBody, TurnCompletedData, TurnStartedData,
+    StreamEventBody, TurnCompletedData, TurnStartedData, create_session_waiting_event,
 };
 use adam_tracing::otel_declaration::{
     OtelIntegrationOptions, OtelOptions, collect_otel_pipeline, otel, otel_integration,
@@ -567,6 +567,15 @@ async fn combines_local_traces_with_an_authored_destination_in_development() {
 /// That step binds a fresh publisher, which must still settle the turn it resumed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_ends_in_a_later_step_still_exports_its_invocation_span() {
+    for session_event in [
+        StreamEventBody::SessionCompleted,
+        create_session_waiting_event("http:token"),
+    ] {
+        a_later_step_exports_its_invocation_span(session_event).await;
+    }
+}
+
+async fn a_later_step_exports_its_invocation_span(session_event: StreamEventBody) {
     let _global = GLOBAL_RUNTIME.lock().await;
     reset_instrumentation_runtime();
     let exporter = InMemorySpanExporter::default();
@@ -636,12 +645,39 @@ async fn a_turn_that_ends_in_a_later_step_still_exports_its_invocation_span() {
             .begin_step(begin(false, in_flight.as_object().cloned()))
             .await;
         let publisher = last.event_publisher();
+        let attempt = HarnessStepInstrumentation::new(last.clone())
+            .prepare_attempt(PrepareAttemptInput {
+                attempt_index: 0,
+                runtime_context: Default::default(),
+                step_index: 1,
+                turn_id: TURN_ID.into(),
+            })
+            .expect("attempt");
+        for event in [
+            StreamEventBody::StepStarted(StepStartedData {
+                model_id: MODEL_ID.into(),
+                sequence: 1,
+                step_index: 1,
+                turn_id: TURN_ID.into(),
+            }),
+            StreamEventBody::StepCompleted(StepCompletedData {
+                finish_reason: AssistantStepFinishReason::Stop,
+                sequence: 1,
+                step_index: 1,
+                turn_id: TURN_ID.into(),
+                usage: None,
+                provider_metadata: None,
+            }),
+        ] {
+            publisher(event, None).await.expect("step event");
+        }
+        attempt.complete().await;
         for event in [
             StreamEventBody::TurnCompleted(TurnCompletedData {
                 sequence: 2,
                 turn_id: TURN_ID.into(),
             }),
-            StreamEventBody::SessionCompleted,
+            session_event,
         ] {
             publisher(event, None).await.expect("terminal event");
         }
@@ -655,6 +691,10 @@ async fn a_turn_that_ends_in_a_later_step_still_exports_its_invocation_span() {
     assert_eq!(
         attribute(invocation, "agent.turn.outcome").map(|v| v.to_string()),
         Some("completed".to_string())
+    );
+    assert_eq!(
+        find(&spans, "agent.step").parent_span_id,
+        invocation.span_context.span_id()
     );
     reset_instrumentation_runtime();
 }

@@ -29,10 +29,11 @@ adam::export!(otel(OtelOptions {
 `function_id` sets the function identifier attached to telemetry spans (`ai.telemetry.functionId`),
 defaulting to the agent name. `trace_channel_requests` emits an adam-owned HTTP `SERVER` span
 around each channel request. `resource` merges extra resource attributes into adam's own, and its
-`service.name` replaces the agent name as the default service name. `sampler` is head sampling — `AlwaysOn`, `AlwaysOff`,
-`TraceIdRatio(f64)`, or `ParentBased(Box<Sampler>)` — and is global: it decides whether a span is
-created at all, thinning both adam's own local trace store and every integration's exporters. To
-thin one backend only, filter in that destination's export policy instead.
+`service.name` replaces the agent name as the default service name. `sampler` is head sampling —
+`AlwaysOn`, `AlwaysOff`, `TraceIdRatio(f64)`, or `ParentBased(Box<Sampler>)` — and is global: it
+decides whether a span is created at all, thinning both adam's own local trace store and every
+integration's exporters. To thin one backend only, filter in that destination's export policy
+instead.
 
 ## Send traces to an OTLP backend
 
@@ -94,10 +95,14 @@ adam start --release --no-build
 - **Content:** prompts, answers, tool arguments and tool results are always removed. Tool names,
   model ids, token counts, and the ids of the session, turn and user are sent.
 - **Variables:** adam reads no `OTEL_*` variable for its traces, so one has an effect only where
-  your file reads it, as above. The HTTP client still follows proxy variables such as
-  `HTTPS_PROXY`.
+  your file reads it, as above. Proxy variables such as `HTTPS_PROXY` have no effect either, so the
+  agent needs a direct route to the backend. `SSL_CERT_FILE` and `SSL_CERT_DIR` do change which
+  servers the exporter trusts.
 - **Transport:** OTLP over HTTP with protobuf. Use the backend's HTTP port (usually 4318), not its
   gRPC port.
+- **Known limits:** a batch that fails is logged and not sent again, also after a 429 or 503. A
+  request holds up to 512 spans and has no limit in bytes. An agent step waits up to 3 seconds for
+  its spans to be sent; sending continues after that.
 
 ## Destinations
 
@@ -109,13 +114,12 @@ use adam_tracing::exporters::{otlp_http_proto_span_processor, redact_content_exp
 use adam_tracing::otel_declaration::{OtelIntegrationOptions, otel_integration};
 
 fn collector() -> adam::Export {
-    let processor = otlp_http_proto_span_processor("http://localhost:4318/v1/traces", [])
-        .expect("valid OTLP trace exporter configuration");
+    let processor = otlp_http_proto_span_processor("http://localhost:4318/v1/traces", []);
     otel_integration(
         "collector",
         OtelIntegrationOptions {
             export_policy: vec![redact_content_export_policy()],
-            span_processors: vec![processor],
+            span_processors: processor.into_iter().collect(),
             ..Default::default()
         },
     )
@@ -127,6 +131,8 @@ adam::export!(collector());
 **Without an `export_policy`, a destination made with `otel_integration` receives content.** In
 development, and on channels with a public audience, spans then carry prompts, tool arguments and
 tool results. Keep `redact_content_export_policy()` unless the backend may store them.
+
+As above, a URL or header that cannot be used is logged, and the agent starts without sending.
 
 The export policy wraps every processor in that destination, including ones you supplied: they are
 this destination, and nothing beneath the policy sees what it removes. This folds together eve's

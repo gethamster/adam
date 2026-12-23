@@ -49,6 +49,27 @@ Direct Harness callers retain their existing identity behavior. Verified legacy 
 receipts remain readable and retain their paid totals; their absent model lifecycle metadata
 is unknown, so adam does not invent historical abandoned models from those receipts.
 
+## OTLP export without variables
+
+This applies to versions after 0.1.30.
+
+- **Removed** from `adam_tracing::exporters`: `OtlpExporterPreset`, `otlp_preset`, `datadog_preset`,
+  `braintrust_preset` and `build_otlp_span_exporter`. Use `otlp_integration`, or
+  `otlp_http_proto_span_processor` for your own destination. See
+  [OpenTelemetry](./otel.md#send-traces-to-an-otlp-backend).
+- **New error type:** `otlp_http_proto_span_processor` returns `OtlpConfigError` in its `Result`. A
+  URL or header that cannot be used is logged and sends nothing; it does not return an error.
+- **No longer built as literals:** `OtelIntegration` and `OtelPipeline`. Use `otel_integration` and
+  `collect_otel_pipeline`.
+- **Variables:** `OTEL_*` variables no longer change adam's traces, and the exporter no longer uses
+  `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`. Read a variable in your own instrumentation file if
+  you want it to count. The OpenTelemetry SDK still reads its sampler, span limit and `OTEL_BSP_*`
+  variables, but adam replaces the values. `SSL_CERT_FILE` and `SSL_CERT_DIR` still change which
+  servers the exporter trusts.
+- **Service name:** exported spans now carry `service.name`: the one from `OtlpSettings`, then the
+  one from `otel()`, then the agent name. Dashboards that filter on `unknown_service` need the new
+  name.
+
 ## What to read next
 
 - [Instrumentation](./instrumentation.md): add lifecycle instrumentation under `agent/instrumentation/`.
