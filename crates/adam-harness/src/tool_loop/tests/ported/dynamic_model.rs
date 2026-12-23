@@ -357,8 +357,19 @@ async fn passes_projected_history_and_incoming_input_to_turn_started_on_every_tu
     );
 }
 
+fn assert_parked_by_a_failed_model_choice(result: &StepResult, collector: &StdArc<EventCollector>) {
+    assert!(matches!(result.next, StepNext::Park), "{:?}", result.next);
+    assert_eq!(result.settled_turn.as_ref().unwrap().is_error, Some(true));
+    let data = &event_json(collector, "turn.failed")["data"];
+    assert_eq!(data["code"], json!("MODEL_SELECTION_FAILED"));
+    assert_eq!(data["failure"]["code"], json!("model_choice_failed"));
+    assert_eq!(data["failure"]["retryable"], json!(true));
+}
+
+/// Adapted: eve ends the session here with `session.failed`. adam fails only the turn, as for a
+/// failed model call, because the person can send the message again.
 #[tokio::test]
-async fn emits_a_terminal_failure_when_no_dynamic_model_selection_is_active() {
+async fn parks_the_session_when_no_dynamic_model_selection_is_active() {
     let model = ok_model();
     let collector = EventCollector::new();
     let (config, _) = dynamic_config(&model, &collector);
@@ -370,10 +381,7 @@ async fn emits_a_terminal_failure_when_no_dynamic_model_selection_is_active() {
     .await
     .unwrap();
 
-    let StepNext::Done(done) = &result.next else {
-        panic!("expected done, got {:?}", result.next);
-    };
-    assert_eq!(done.output, json!(""));
+    assert_parked_by_a_failed_model_choice(&result, &collector);
     assert_eq!(
         collector.types(),
         vec![
@@ -382,7 +390,7 @@ async fn emits_a_terminal_failure_when_no_dynamic_model_selection_is_active() {
             "message.received",
             "step.failed",
             "turn.failed",
-            "session.failed",
+            "session.waiting",
         ]
     );
     assert!(
@@ -429,8 +437,10 @@ async fn dispatches_model_selection_with_the_active_turn_id_when_a_continuation_
     assert_eq!(*dispatched_turn_id.lock(), Some("turn_0".to_string()));
 }
 
+/// Adapted: eve ends the session here with `session.failed`. adam fails only the turn, as for a
+/// failed model call, because the person can send the message again.
 #[tokio::test]
-async fn emits_a_terminal_failure_when_a_turn_scoped_dynamic_model_resolver_throws() {
+async fn parks_the_session_when_a_turn_scoped_dynamic_model_resolver_throws() {
     let model = ok_model();
     let collector = EventCollector::new();
     let mut config = scripted_config(
@@ -455,10 +465,7 @@ async fn emits_a_terminal_failure_when_a_turn_scoped_dynamic_model_resolver_thro
         .await
         .unwrap();
 
-    let StepNext::Done(done) = &result.next else {
-        panic!("expected done, got {:?}", result.next);
-    };
-    assert_eq!(done.output, json!(""));
+    assert_parked_by_a_failed_model_choice(&result, &collector);
     assert_eq!(
         collector.types(),
         vec![
@@ -466,7 +473,7 @@ async fn emits_a_terminal_failure_when_a_turn_scoped_dynamic_model_resolver_thro
             "turn.started",
             "step.failed",
             "turn.failed",
-            "session.failed",
+            "session.waiting",
         ]
     );
     assert_eq!(
@@ -474,4 +481,24 @@ async fn emits_a_terminal_failure_when_a_turn_scoped_dynamic_model_resolver_thro
         json!("flag service unavailable")
     );
     assert_eq!(model.calls(), 0);
+}
+
+/// A task run and a delegated call have a caller that waits for the result: the failure is it.
+#[tokio::test]
+async fn a_failed_model_choice_still_ends_a_run_that_has_a_caller() {
+    let model = ok_model();
+    let collector = EventCollector::new();
+    let (mut config, _) = dynamic_config(&model, &collector);
+    config.mode = RunMode::Task;
+    let result = adam_context::scoped(
+        context_with(|_| {}),
+        ToolLoopHarness::new(config).run_step(dynamic_session(), Some(user_input("Hi"))),
+    )
+    .await
+    .unwrap();
+    let StepNext::Done(done) = &result.next else {
+        panic!("expected done, got {:?}", result.next);
+    };
+    assert_eq!(done.is_error, Some(true));
+    assert_eq!(collector.types().last(), Some(&"session.failed"));
 }

@@ -13,6 +13,7 @@ use adam_context::lifecycles::PENDING_SKILL_ANNOUNCEMENT_KEY;
 use adam_context::{ContextReaderExt, SandboxAccess, SharedContext};
 use adam_definitions::sandbox::SandboxSession;
 use adam_definitions::skill::{DynamicSkillResult, NamedSkillDefinition, SkillDefinition};
+use adam_harness::HarnessError;
 use adam_protocol::ModelMessage;
 use adam_sandbox::skills::{remove_skill_package, resolve_skill_root, write_skill_package};
 use futures::future::join_all;
@@ -112,6 +113,40 @@ pub struct EvaluateDynamicSkillsInput<'a> {
     pub resolvers: &'a [ResolvedDynamicSkillResolver],
     pub messages: &'a [ModelMessage],
     pub channel_kind: Option<String>,
+}
+
+/// Brings the sandbox's skill packages to `next` and describes them for the model.
+async fn write_skill_packages(
+    ctx: &SharedContext,
+    previous: &IndexMap<String, Vec<DurableDynamicSkillMetadata>>,
+    next: &IndexMap<String, Vec<DurableDynamicSkillMetadata>>,
+    updates: &[DynamicSkillUpdate],
+) -> Result<String, BoxError> {
+    check_dynamic_evaluation_abort(ctx)?;
+    if let Some(session) = sandbox_session(ctx).await? {
+        check_dynamic_evaluation_abort(ctx)?;
+        let root = resolve_skill_root(&*session).await;
+        let kept: BTreeSet<&str> = next
+            .values()
+            .flatten()
+            .map(|skill| skill.name.as_str())
+            .collect();
+        let removed: BTreeSet<&str> = updates
+            .iter()
+            .flat_map(|update| previous.get(&update.resolver_slug).into_iter().flatten())
+            .map(|skill| skill.name.as_str())
+            .filter(|name| !kept.contains(name))
+            .collect();
+        for name in removed {
+            check_dynamic_evaluation_abort(ctx)?;
+            remove_skill_package(&*session, &root, name).await?;
+        }
+        for skill in updates.iter().flat_map(|update| &update.skills) {
+            check_dynamic_evaluation_abort(ctx)?;
+            write_skill_package(&*session, &root, skill).await?;
+        }
+    }
+    format_dynamic_skill_announcement(ctx, next).await
 }
 
 /// Evaluates skills for the current model call and materializes their validated packages.
@@ -219,36 +254,9 @@ pub async fn evaluate_dynamic_skills(
         }
     }
 
-    check_dynamic_evaluation_abort(input.ctx)?;
-    if let Some(session) = sandbox_session(input.ctx).await? {
-        check_dynamic_evaluation_abort(input.ctx)?;
-        let root = resolve_skill_root(&*session).await;
-        let final_names: BTreeSet<&str> = new_manifest
-            .values()
-            .flatten()
-            .map(|skill| skill.name.as_str())
-            .collect();
-        let mut removed_names: BTreeSet<&str> = BTreeSet::new();
-        for update in &updates {
-            for skill in manifest.get(&update.resolver_slug).into_iter().flatten() {
-                if !final_names.contains(skill.name.as_str()) {
-                    removed_names.insert(skill.name.as_str());
-                }
-            }
-        }
-        for name in removed_names {
-            check_dynamic_evaluation_abort(input.ctx)?;
-            remove_skill_package(&*session, &root, name).await?;
-        }
-        for update in &updates {
-            for skill in &update.skills {
-                check_dynamic_evaluation_abort(input.ctx)?;
-                write_skill_package(&*session, &root, skill).await?;
-            }
-        }
-    }
-
-    let announcement = format_dynamic_skill_announcement(input.ctx, &new_manifest).await?;
+    let announcement = write_skill_packages(input.ctx, &manifest, &new_manifest, &updates)
+        .await
+        .map_err(HarnessError::sandbox_files)?;
     check_dynamic_evaluation_abort(input.ctx)?;
     for commit in commits {
         commit.commit()?;

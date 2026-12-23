@@ -24,6 +24,7 @@ pub const MEMORY_SANDBOX_BACKEND_NAME: &str = "adam-test-memory";
 #[derive(Default)]
 pub struct MemorySandboxBackend {
     deletions: Arc<AtomicUsize>,
+    refused_writes: Arc<AtomicUsize>,
 }
 
 impl MemorySandboxBackend {
@@ -35,11 +36,22 @@ impl MemorySandboxBackend {
     pub fn deletions(&self) -> usize {
         self.deletions.load(Ordering::SeqCst)
     }
+
+    /// Refuses the next `count` file writes in any sandbox of this backend.
+    pub fn refuse_writes(&self, count: usize) {
+        self.refused_writes.store(count, Ordering::SeqCst);
+    }
+
+    /// How many of those refusals are still to come.
+    pub fn refused_writes_left(&self) -> usize {
+        self.refused_writes.load(Ordering::SeqCst)
+    }
 }
 
 struct MemoryFiles {
     id: String,
     files: Mutex<BTreeMap<String, Bytes>>,
+    refused_writes: Arc<AtomicUsize>,
 }
 
 impl InternalSandboxSession for MemoryFiles {
@@ -74,7 +86,16 @@ impl InternalSandboxSession for MemoryFiles {
         mut data: BoxStream<'static, Result<Bytes, BoxError>>,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
         let path = path.to_string();
+        let refused = self
+            .refused_writes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
         Box::pin(async move {
+            if refused {
+                return Err("sandbox 10.0.0.7 refused the write".into());
+            }
             let mut content = Vec::new();
             while let Some(chunk) = data.next().await {
                 content.extend_from_slice(&chunk?);
@@ -149,10 +170,12 @@ impl SandboxBackend for MemorySandboxBackend {
         input: SandboxBackendCreateInput,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
         let deletions = self.deletions.clone();
+        let refused_writes = self.refused_writes.clone();
         Box::pin(async move {
             let files = Arc::new(MemoryFiles {
                 id: input.session_key.clone(),
                 files: Mutex::new(BTreeMap::new()),
+                refused_writes,
             });
             Ok(Box::new(MemoryHandle {
                 session_key: input.session_key,

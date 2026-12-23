@@ -27,10 +27,10 @@ use adam_protocol::{
     ActionResultData, ActionResultStatus, ApprovalCandidateData, ApprovalCandidateOutcome,
     ApprovalSettledData, ApprovalSettledOutcome, AuthorizationCompletedData, AuthorizationOutcome,
     AuthorizationRequiredData, CompactionCompletedData, CompactionRequestedData,
-    ContextClearedData, InputRequestedData, InputResolution, InputResolutionOutcome,
-    InputResolvedData, JsonObject, JsonValue, ModelMessage, ResultCompletedData, RunMode,
-    StepCompletedData, StepStartedData, StepUsage, StreamEventBody, ToolContentPart, UserContent,
-    UserMessageKind, create_message_completed_event,
+    ContextClearedData, FailureCode, FailureEffect, FailureEnvelope, InputRequestedData,
+    InputResolution, InputResolutionOutcome, InputResolvedData, JsonObject, JsonValue,
+    ModelMessage, ResultCompletedData, RunMode, StepCompletedData, StepStartedData, StepUsage,
+    StreamEventBody, ToolContentPart, UserContent, UserMessageKind, create_message_completed_event,
 };
 use adam_tasks::{
     ResolveDeliveryPolicyInput, TaskDeliveryPhase, resolve_delivery_policy,
@@ -2660,6 +2660,16 @@ impl<'a> StepExecution<'a> {
                     )
                     .await;
                 }
+                if error.is_sandbox_files()
+                    && config.mode == RunMode::Conversation
+                    && !has_delegated_caller
+                    && let Some(emit) = &emit
+                {
+                    throw_if_turn_aborted(config.abort.as_ref())?;
+                    return self
+                        .fail_sandbox_files(emit, error, &emission_state, session)
+                        .await;
+                }
                 return Err(error);
             }
         }
@@ -3050,6 +3060,23 @@ impl<'a> StepExecution<'a> {
         };
         let error_id = create_error_id();
         let message = error.error_message();
+        // A task run or a delegated call has a caller that waits for the result. In a
+        // conversation the person can send the message again, so only this turn fails.
+        if self.config.mode == RunMode::Conversation && !has_delegated_caller {
+            tracing::error!(error = %error, error_id, session_id = %session.session_id, turn_id = %failure_state.turn_id, "model selection failed — parking session");
+            return park_unstarted_turn(
+                emit,
+                failure_state,
+                session,
+                UnstartedTurn {
+                    event_code: "MODEL_SELECTION_FAILED",
+                    failure: FailureCode::ModelChoiceFailed,
+                    message,
+                    error_id,
+                },
+            )
+            .await;
+        }
         tracing::error!(error = %error, error_id, session_id = %session.session_id, turn_id = %failure_state.turn_id, "model selection failed terminally");
         let mut details = JsonObject::new();
         details.insert("errorId".into(), JsonValue::String(error_id));
@@ -3063,12 +3090,45 @@ impl<'a> StepExecution<'a> {
             None,
         )
         .await?;
-        let next = if self.config.mode == RunMode::Task || has_delegated_caller {
-            StepDone::error(message)
-        } else {
-            StepDone::output("")
-        };
-        Ok(StepResult::new(StepNext::Done(next), session))
+        Ok(StepResult::new(
+            StepNext::Done(StepDone::error(message)),
+            session,
+        ))
+    }
+
+    /// The agent's files did not reach its sandbox, so no model was called.
+    async fn fail_sandbox_files(
+        &self,
+        emit: &HarnessEmitFn,
+        error: HarnessError,
+        state: &HarnessEmissionState,
+        session: HarnessSession,
+    ) -> HarnessResult<StepResult> {
+        if let Some(instrumentation) = &self.config.instrumentation {
+            instrumentation.record_error(&error);
+        }
+        let error_id = create_error_id();
+        // The private native cause stays in this log; the event carries the safe message.
+        tracing::error!(
+            %error,
+            cause = std::error::Error::source(&error).map(tracing::field::display),
+            error_id,
+            session_id = %session.session_id,
+            turn_id = %state.turn_id,
+            "the agent's sandbox files could not be written — parking session"
+        );
+        park_unstarted_turn(
+            emit,
+            state,
+            session,
+            UnstartedTurn {
+                event_code: "SANDBOX_PREPARATION_FAILED",
+                failure: FailureCode::SandboxFilesNotWritten,
+                message: error.error_message(),
+                error_id,
+            },
+        )
+        .await
     }
 
     async fn fail_boundary_event(
@@ -5511,6 +5571,51 @@ async fn finish_conversation_turn(
         usage: None,
         notify_caller: None,
     }))
+}
+
+/// Why a turn ended before its model was called.
+struct UnstartedTurn {
+    event_code: &'static str,
+    failure: FailureCode,
+    message: String,
+    error_id: String,
+}
+
+/// Fails a turn whose model was not called and leaves the session open. The typed failure says
+/// what failed and that the person can send the message again.
+async fn park_unstarted_turn(
+    emit: &HarnessEmitFn,
+    state: &HarnessEmissionState,
+    session: HarnessSession,
+    turn: UnstartedTurn,
+) -> HarnessResult<StepResult> {
+    let mut details = JsonObject::new();
+    details.insert("errorId".into(), JsonValue::String(turn.error_id));
+    let failure = FailureEnvelope::new(turn.failure, FailureEffect::None, true, None);
+    let emission = emit_recoverable_failed_turn(
+        emit,
+        state,
+        turn.event_code,
+        Some(details),
+        &turn.message,
+        &session.continuation_token,
+        Some(&failure),
+    )
+    .await?;
+    let parked = HarnessSession {
+        output_schema: None,
+        ..session
+    };
+    Ok(
+        StepResult::park(set_harness_emission_state(&parked, &emission)).with_settled_turn(
+            SettledTurn {
+                output: turn.message.into(),
+                is_error: Some(true),
+                usage: None,
+                notify_caller: None,
+            },
+        ),
+    )
 }
 
 /// Settles only a native connection preparation failure. The failed delivery is consumed by
