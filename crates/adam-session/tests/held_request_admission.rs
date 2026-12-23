@@ -36,6 +36,8 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::Notify;
 
+#[path = "held_request_admission/changed_sign_in.rs"]
+mod changed_sign_in;
 #[path = "held_request_admission/current_calls.rs"]
 mod current_calls;
 #[path = "held_request_admission/speakers.rs"]
@@ -54,6 +56,8 @@ struct Audit {
 }
 #[derive(Default)]
 struct Gates {
+    /// The first model call asks the person a question instead of calling the guarded tool.
+    ask: AtomicBool,
     block_model: AtomicBool,
     block_hook: AtomicBool,
     model_entered: Notify,
@@ -170,10 +174,18 @@ fn model(audit: Arc<Audit>, gates: Arc<Gates>) -> MockModel {
                     gates.model_entered.notify_one();
                     gates.model_release.notified().await;
                 }
+                let call = if gates.ask.load(Ordering::SeqCst) {
+                    MockModelToolCall::new(
+                        "ask_question",
+                        json!({"prompt":"Go on?","options":[{"id":"yes","label":"Yes"},{"id":"no","label":"No"}]}),
+                    )
+                } else {
+                    MockModelToolCall::new("guarded", json!({}))
+                };
                 Ok(MockModelResponse {
                     tool_calls: vec![MockModelToolCall {
                         id: Some("call-guarded".into()),
-                        ..MockModelToolCall::new("guarded", json!({}))
+                        ..call
                     }],
                     ..Default::default()
                 })
@@ -260,6 +272,34 @@ async fn install_bundle(audit: Arc<Audit>, gates: Arc<Gates>) {
                 name.into(),
                 adam_compiler::namespace::ModuleNamespace::default_export(
                     adam_definitions::Export::Tool(Arc::new(guarded_tool(audit.clone()))),
+                ),
+            );
+        }
+        {
+            let question = adam_tools::tools::ask_question();
+            let logical_path = "tools/ask_question.rs";
+            bindings.insert("ask_question".into(), binding(logical_path, true));
+            tools.push(CompiledToolDefinition {
+                available_in_subagents: None,
+                behavior: question.behavior.clone(),
+                description: question.description.clone(),
+                execution: None,
+                export_name: None,
+                has_execute: false,
+                has_model_output_projection: false,
+                input_schema: Some(adam_tools::tools::ask_question_input_schema()),
+                logical_path: logical_path.into(),
+                name: "ask_question".into(),
+                output_schema: None,
+                requires_approval: false,
+                source_id: "ask_question".into(),
+                workflow_program: None,
+                web_search_layout: false,
+            });
+            tool_modules.insert(
+                "ask_question".into(),
+                adam_compiler::namespace::ModuleNamespace::default_export(
+                    adam_definitions::Export::Tool(Arc::new(question)),
                 ),
             );
         }
@@ -409,7 +449,16 @@ impl Fixture {
         source: &str,
         payload: DeliverPayload,
     ) -> AcceptedDeliveryReceipt {
-        self.send_as(id, actor(who), source, Some(TurnPolicy::Queue), payload)
+        self.send_signed(id, actor(who), source, payload).await
+    }
+    async fn send_signed(
+        &self,
+        id: &str,
+        auth: SessionAuthContext,
+        source: &str,
+        payload: DeliverPayload,
+    ) -> AcceptedDeliveryReceipt {
+        self.send_as(id, auth, source, Some(TurnPolicy::Queue), payload)
             .await
     }
     async fn send_as(
@@ -568,6 +617,7 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
     install_bundle(audit.clone(), gates.clone()).await;
     current_calls::check(audit.clone(), gates.clone()).await;
     speakers::check(audit.clone(), gates.clone()).await;
+    changed_sign_in::check(audit.clone(), gates.clone()).await;
     for scenario in ["before-prompt-cold", "published-steer", "published-approve"] {
         eprintln!("held admission scenario: {scenario}");
         audit.models.store(0, Ordering::SeqCst);

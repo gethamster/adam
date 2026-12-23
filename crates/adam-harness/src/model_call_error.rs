@@ -475,8 +475,10 @@ pub fn describe_model_call_failure(error: &HarnessError) -> ModelCallFailure {
                 || summarize_known_error(error)
                     .is_some_and(|summary| summary.id == "model-context-overflow")
             {
+                // The turn itself knows whether a new conversation has more room: see
+                // `ModelCallState::over_limit_failure`.
                 return ModelCallFailure::new(
-                    Code::ModelRequestRefused,
+                    Code::ConversationTooLong,
                     Effect::None,
                     false,
                     Recovery::Stop,
@@ -809,6 +811,10 @@ fn truncate_snippet(value: &str, max_length: usize) -> String {
 #[cfg(test)]
 #[path = "model_call_error_refusal_tests.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "model_call_error_overflow_tests.rs"]
+mod overflow_tests;
 
 #[cfg(test)]
 mod tests {

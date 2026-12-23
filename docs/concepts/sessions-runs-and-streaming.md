@@ -257,8 +257,10 @@ for example `Model call failed: HTTP 403 Forbidden from the model route.`, and `
 carries the number. Only a provider's own content or policy refusal (`cyber_policy`,
 `bio_policy`, `content_policy_violation`, a usage-policy `invalid_prompt`, Azure
 `content_filter`, Anthropic's output content filter, OpenRouter moderation) is
-`model_request_refused`. `effect` says whether the
-call happened: `none`, `unknown` or `done`. A model client states it with
+`model_request_refused`. A request that does not fit in the model's context, by adam's own
+estimate or by the server's answer, is `conversation_too_long`. It is `model_context_too_small`
+when the agent's instructions, tools and memory fill the context by themselves, so that a new
+conversation does not fit either. `effect` says whether the call happened: `none`, `unknown` or `done`. A model client states it with
 `adam_model::ModelError::CallFailed { message, effect, retryable, retry_after_ms }`, so the
 harness does not infer it from an HTTP status. `message` there is diagnostic text for logs.
 

@@ -19,7 +19,7 @@ pub fn model_provider_rules() -> Vec<SemanticErrorRule> {
                 all_of(vec![
                     status_code_is(&[400, 413]),
                     message_matches(
-                        "(?i)prompt is too long|exceed context limit|input is too long|maximum context length|exceeds the context window|input token count.*exceeds the maximum",
+                        "(?i)prompt is too long|exceed context limit|input is too long|maximum context length|exceeds the context window|input token count.*exceeds the maximum|exceeds the available context size|larger than the max context size|longer than the maximum model length|exceeds the context length",
                     ),
                 ]),
             ]),
