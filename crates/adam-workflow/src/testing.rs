@@ -52,7 +52,8 @@ pub struct ChaosStore {
     stream_event_fault: Option<(String, AtomicUsize)>,
     event_fault: Mutex<Option<EventFailure>>,
     before_event: Mutex<Option<BeforeEvent>>,
-    after_delivery_view: Mutex<Option<AfterDeliveryView>>,
+    after_delivery_view: Mutex<Option<Skipped>>,
+    before_publication: Mutex<Option<Skipped>>,
 }
 
 /// Work another writer does just before one owned append, armed by [`ChaosStore::arm_before_event`].
@@ -64,8 +65,8 @@ type BeforeEffectCommit = (
     Box<dyn FnOnce(String, crate::SessionEffectCommit) -> BoxFuture<'static, ()> + Send>,
 );
 
-/// How many reads to let pass, then what happens after the next one.
-type AfterDeliveryView = (usize, Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>);
+/// How many calls to let pass, then what happens at the next one.
+type Skipped = (usize, Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>);
 
 type BeforeEvent = (
     String,
@@ -95,6 +96,7 @@ impl ChaosStore {
             event_fault: Mutex::new(None),
             before_event: Mutex::new(None),
             after_delivery_view: Mutex::new(None),
+            before_publication: Mutex::new(None),
         }
     }
 
@@ -172,10 +174,20 @@ impl ChaosStore {
         *self.after_delivery_view.lock() = Some((skip, Box::new(action)));
     }
 
-    fn take_after_delivery_view(
+    /// Runs `action` once, just before a publication of a Session is committed: after its owner
+    /// read the state it is checked against. The first `skip` publications pass untouched.
+    pub fn arm_before_publication(
         &self,
+        skip: usize,
+        action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
+    ) {
+        *self.before_publication.lock() = Some((skip, Box::new(action)));
+    }
+
+    fn take_skipped(
+        armed: &Mutex<Option<Skipped>>,
     ) -> Option<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>> {
-        let mut armed = self.after_delivery_view.lock();
+        let mut armed = armed.lock();
         match armed.take() {
             Some((0, action)) => Some(action),
             Some((skip, action)) => {
@@ -584,7 +596,7 @@ impl WorldStore for ChaosStore {
                 .inner
                 .session_delivery_view(run_id, extra_steps, include_completed)
                 .await;
-            if let Some(action) = self.take_after_delivery_view() {
+            if let Some(action) = Self::take_skipped(&self.after_delivery_view) {
                 action().await;
             }
             view
@@ -613,6 +625,10 @@ impl WorldStore for ChaosStore {
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
         Box::pin(async move {
+            let armed = Self::take_skipped(&self.before_publication);
+            if let Some(action) = armed {
+                action().await;
+            }
             let fail = request.appends.iter().any(|append| {
                 self.stream_should_fail_for_run(run_id, &append.name, &append.chunks)
             });
