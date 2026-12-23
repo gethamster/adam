@@ -24,7 +24,7 @@ fn source(step: &adam_workflow::Step) -> SessionResult<SessionCompletedSource> {
         proof: None,
         step_id: step.step_id.clone(),
         input: step.input.clone(),
-        output: step.output.clone().ok_or_else(invalid)?,
+        output: step.output.clone().ok_or_else(|| invalid())?,
     })
 }
 fn matching_input(input: &JsonValue, response: &InputResponse) -> SessionResult<bool> {
@@ -150,7 +150,7 @@ async fn observe(step: &StepCtx, input: &JsonValue) -> SessionResult<JsonValue> 
     };
     let state = DeliveryState::load(step.engine.store(), &step.run_id)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let mut delta = SessionTerminalDelta::default();
     let mut facts = Vec::new();
     let mut parents = Vec::new();
@@ -189,7 +189,7 @@ async fn observe(step: &StepCtx, input: &JsonValue) -> SessionResult<JsonValue> 
             continue;
         };
         let owner = super::delivery_state::relay_interaction_owner(&state, &request)?
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         if owner != interaction.turn_id
             || !state
                 .terminal
@@ -255,7 +255,7 @@ async fn observe(step: &StepCtx, input: &JsonValue) -> SessionResult<JsonValue> 
                     .deliveries
                     .iter()
                     .find(|d| d.delivery_id == id)
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 if !delivery.admitted {
                     return Err(invalid());
                 }
@@ -299,7 +299,7 @@ async fn observe(step: &StepCtx, input: &JsonValue) -> SessionResult<JsonValue> 
             .deliveries
             .iter()
             .find(|d| d.delivery_id == id)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         if delivery.consumed_turn.as_ref().is_some_and(|t| t != &owner) {
             return Err(invalid());
         }
@@ -378,7 +378,7 @@ pub(crate) async fn publish(
         proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid())?
             .into(),
         input: original.clone(),
         output: recorded.clone(),
@@ -412,7 +412,7 @@ pub(crate) async fn publish(
                 let result = async {
                     let state = DeliveryState::load(step.engine.store(), &step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let matches: Vec<_> = state
                         .steps
                         .iter()
@@ -432,7 +432,7 @@ pub(crate) async fn publish(
                     let facts: Vec<JsonValue> = serde_json::from_value(input["facts"].clone())?;
                     publish_facts(&step, &input, 0, delta, facts, vec![observation])
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     Ok(())
                 }
                 .await;
@@ -497,7 +497,7 @@ async fn admission(step: &StepCtx, input: &JsonValue) -> SessionResult<JsonValue
     };
     let state = DeliveryState::load(step.engine.store(), &step.run_id)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let handles = read_agent_handles(parent.session_state());
     let mut known = false;
     let refused = |reason: &str| serde_json::json!({"kind":"refused","reason":reason});

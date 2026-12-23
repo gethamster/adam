@@ -240,7 +240,7 @@ impl NativeCallProjection {
             }
         }
         next.apply_record(state, &SessionJournalRecord::Publication(record.clone()))?;
-        let owner = step.owner.as_ref().ok_or_else(invalid)?;
+        let owner = step.owner.as_ref().ok_or_else(|| invalid())?;
         let store = step.engine().store();
         let mut entries = Vec::new();
         for id in ids {

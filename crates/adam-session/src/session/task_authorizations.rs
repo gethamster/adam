@@ -57,7 +57,7 @@ fn owner(
                     continue;
                 }
                 let (_, turn, sequence, index) =
-                    coordinates(&delivery.hook_payload.event).ok_or_else(invalid)?;
+                    coordinates(&delivery.hook_payload.event).ok_or_else(|| invalid())?;
                 let body = crate::tools::workflow::body::create_workflow_body_ref(
                     run_input,
                     &entry.address.run_id,
@@ -75,7 +75,7 @@ fn owner(
                 found = Some(Owner {
                     task_id: delivery.task_id.clone(),
                     turn_id: super::delivery_state::relay_owner_turn(state, &entry.origin.turn_id)?
-                        .ok_or_else(invalid)?,
+                        .ok_or_else(|| invalid())?,
                 });
             }
             _ => {}
@@ -118,7 +118,7 @@ async fn native_source(
         proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
-        output: marker.output.clone().ok_or_else(invalid)?,
+        output: marker.output.clone().ok_or_else(|| invalid())?,
     };
     let mut events = Vec::new();
     let mut after = 0;
@@ -128,7 +128,7 @@ async fn native_source(
         if page.is_empty() {
             return Err(invalid());
         }
-        after = page.last().ok_or_else(invalid)?.slot;
+        after = page.last().ok_or_else(|| invalid())?.slot;
         events.extend(page);
     }
     super::delivery_state::verify_completed(child, &source, &steps, &events)?;
@@ -208,7 +208,7 @@ pub(crate) async fn publish(
         proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid())?
             .into(),
         input: original.clone(),
         output: recorded.clone(),
@@ -218,10 +218,10 @@ pub(crate) async fn publish(
             let source:SessionCompletedSource = serde_json::from_value(input)?;
             super::delivery_state::verify_relay_source(&step, &source, &["acceptTaskAuthorizationEvent"]).await?;
             let delivery:TaskAuthorizationEventDelivery = serde_json::from_value(source.input["delivery"].clone())?;
-            let state = DeliveryState::load(step.engine.store(), &step.run_id).await?.ok_or_else(invalid)?;
+            let state = DeliveryState::load(step.engine.store(), &step.run_id).await?.ok_or_else(|| invalid())?;
             let Some((owner, ended)) = owner(&state, &delivery)? else { return Ok(JsonValue::Null); };
             let Some(native) = native_source(&step, &delivery).await? else { return Ok(JsonValue::Null); };
-            let (id, ..) = coordinates(&delivery.hook_payload.event).ok_or_else(invalid)?;
+            let (id, ..) = coordinates(&delivery.hook_payload.event).ok_or_else(|| invalid())?;
             let prior = state.terminal.interactions.iter().find(|i| i.interaction_id == id);
             let (fact, interaction) = match &delivery.hook_payload.event {
                 SubagentAuthorizationEvent::AuthorizationRequired(data) => {
@@ -254,13 +254,13 @@ pub(crate) async fn publish(
                 let result = async {
                     let state = DeliveryState::load(step.engine.store(), &step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let mut observations = state.steps.iter().filter(|s| {
                         s.step_name == "observeNativeTaskAuthorization"
                             && s.status == StepStatus::Completed
                             && s.output.as_ref() == Some(&input)
                     });
-                    let observation = observations.next().ok_or_else(invalid)?;
+                    let observation = observations.next().ok_or_else(|| invalid())?;
                     if observations.next().is_some() {
                         return Err(invalid());
                     }
@@ -283,7 +283,7 @@ pub(crate) async fn publish(
                         vec![source],
                     )
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                     Ok(JsonValue::Null)
                 }
                 .await;
@@ -312,7 +312,7 @@ pub(crate) async fn terminal_sources(
     }
     let state = DeliveryState::load(step.engine.store(), &step.run_id)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let slot = |id: &str| -> SessionResult<Option<u64>> {
         let mut matches = events.iter().filter(|e| {
             e.correlation_id.as_deref() == Some(id)
@@ -326,7 +326,7 @@ pub(crate) async fn terminal_sources(
         }
         Ok(Some(event.slot))
     };
-    let terminal_slot = slot(&terminal.step_id)?.ok_or_else(invalid)?;
+    let terminal_slot = slot(&terminal.step_id)?.ok_or_else(|| invalid())?;
     let mut result = Vec::new();
     for marker in steps.iter().filter(|s| {
         s.step_name == "recordNativeTaskAuthorizationEvent"
@@ -361,7 +361,7 @@ pub(crate) async fn terminal_sources(
             proof: None,
             step_id: marker.step_id.clone(),
             input: marker.input.clone(),
-            output: marker.output.clone().ok_or_else(invalid)?,
+            output: marker.output.clone().ok_or_else(|| invalid())?,
         };
         if source.input != source.output {
             return Err(invalid());
@@ -381,7 +381,7 @@ pub(crate) fn terminal_outcome(
     if sources.is_null() {
         return Ok(None);
     }
-    let sources = sources.as_array().ok_or_else(invalid)?;
+    let sources = sources.as_array().ok_or_else(|| invalid())?;
     if sources.is_empty() || interaction_owner(state, id)?.is_none() {
         return Ok(None);
     }

@@ -62,7 +62,7 @@ pub(super) fn task_owner(
         .steps
         .iter()
         .find(|s| s.step_id == record.key.step_id)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     if binding.run_id != state.terminal.session_run_id
         || step.run_id != binding.run_id
         || binding.publisher_step_id != step.step_id
@@ -89,14 +89,17 @@ fn verify_start(
         .steps
         .iter()
         .find(|s| s.step_id == source.step_id)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let result = super::super::turn_step_codec::result_metadata(&source.output)?;
-    let snapshot = result.fields.background_task_state.ok_or_else(invalid)?;
-    let tasks = result.fields.background_tasks.ok_or_else(invalid)?;
+    let snapshot = result
+        .fields
+        .background_task_state
+        .ok_or_else(|| invalid())?;
+    let tasks = result.fields.background_tasks.ok_or_else(|| invalid())?;
     let indexed = find_background_workflow_tool_run(snapshot.session_state(), &entry.task.task_id)
         .map_err(|_| invalid())?
-        .ok_or_else(invalid)?;
-    let definition = row.background.as_ref().ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
+    let definition = row.background.as_ref().ok_or_else(|| invalid())?;
     // The common publisher/load validates the exact completed source before accepting facts.
     if source_step.step_name != "turnStep"
         || source_step.status != StepStatus::Completed
@@ -156,7 +159,7 @@ fn start_facts(
     entry: &BackgroundWorkflowToolRun,
     before: usize,
 ) -> SessionResult<Vec<JsonValue>> {
-    let (kind, decision) = row.cleared.as_ref().ok_or_else(invalid)?;
+    let (kind, decision) = row.cleared.as_ref().ok_or_else(|| invalid())?;
     let proof = clearance(state, row, *kind, decision.as_deref(), before)?;
     let mut facts = Vec::new();
     if let Some(id) = proof.as_ref().and_then(|p| p["interactionId"].as_str())
@@ -181,7 +184,7 @@ fn end_facts(
     terminal: &JsonValue,
 ) -> SessionResult<Vec<JsonValue>> {
     let summary = &terminal["summary"];
-    let task = row.task_id.as_deref().ok_or_else(invalid)?;
+    let task = row.task_id.as_deref().ok_or_else(|| invalid())?;
     let outcome = match summary["outcome"].as_str() {
         Some("completed") => NativeCallOutcome::Completed,
         Some("failed") => NativeCallOutcome::Failed,
@@ -190,7 +193,9 @@ fn end_facts(
     };
     let mut facts = super::super::task_interactions::withdrawals(state, task, before)?;
     for fact in &mut facts {
-        let id = fact["data"]["interactionId"].as_str().ok_or_else(invalid)?;
+        let id = fact["data"]["interactionId"]
+            .as_str()
+            .ok_or_else(|| invalid())?;
         if let Some(outcome) = super::super::task_authorizations::terminal_outcome(
             state,
             task,
@@ -224,8 +229,8 @@ pub(super) fn fold(
                 return Err(invalid());
             };
             task_owner(state, binding, record, "publishNativeTaskStarted")?;
-            let row = rows.get_mut(&entry.call_id).ok_or_else(invalid)?;
-            let source = binding.completed.first().ok_or_else(invalid)?;
+            let row = rows.get_mut(&entry.call_id).ok_or_else(|| invalid())?;
+            let source = binding.completed.first().ok_or_else(|| invalid())?;
             verify_start(state, source, entry, row, run_input)?;
             if binding.completed != [source.clone()]
                 || (*binding.input())
@@ -249,7 +254,7 @@ pub(super) fn fold(
             let row = rows
                 .values_mut()
                 .find(|r| r.task_id.as_ref() == Some(task_id))
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             let [source] = binding.completed.as_slice() else {
                 return Err(invalid());
             };
@@ -257,7 +262,7 @@ pub(super) fn fold(
                 .steps
                 .iter()
                 .find(|s| s.step_id == source.step_id)
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             let summary = &source.output["summary"];
             if step.step_name != "verifyNativeTaskTerminal"
                 || (*binding.input()) != json!({"source":source,"taskId":task_id})
@@ -310,27 +315,27 @@ pub(crate) async fn publish_started(
                 let result = async {
                     let state = DeliveryState::load(step.engine.store(), &step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let native = state
                         .steps
                         .iter()
                         .find(|s| input["sourceStepId"] == s.step_id)
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let source = SessionCompletedSource {
                         proof: None,
                         step_id: native.step_id.clone(),
                         input: native.input.clone(),
-                        output: native.output.clone().ok_or_else(invalid)?,
+                        output: native.output.clone().ok_or_else(|| invalid())?,
                     };
                     let snapshot = super::super::turn_step_codec::result_metadata(&source.output)?
                         .fields
                         .background_task_state
-                        .ok_or_else(invalid)?;
-                    let task_id = input["taskId"].as_str().ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
+                    let task_id = input["taskId"].as_str().ok_or_else(|| invalid())?;
                     let entry =
                         find_background_workflow_tool_run(snapshot.session_state(), task_id)
                             .map_err(|_| invalid())?
-                            .ok_or_else(invalid)?;
+                            .ok_or_else(|| invalid())?;
                     let calls = rows(&state)?;
                     let Some(row) = calls.get(&entry.call_id).filter(|r| r.background.is_some())
                     else {
@@ -358,7 +363,7 @@ pub(crate) async fn publish_started(
                                 .find(|i| {
                                     fact["data"]["interactionId"] == i.interaction_id && !i.settled
                                 })
-                                .ok_or_else(invalid)?;
+                                .ok_or_else(|| invalid())?;
                             delta.interactions.push(
                                 adam_workflow::store::SessionTerminalInteraction {
                                     settled: true,
@@ -381,7 +386,7 @@ pub(crate) async fn publish_started(
                         Vec::new(),
                     )
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                     Ok(())
                 }
                 .await;
@@ -427,7 +432,7 @@ async fn read_terminal(
         proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
-        output: marker.output.clone().ok_or_else(invalid)?,
+        output: marker.output.clone().ok_or_else(|| invalid())?,
     };
     let mut events = Vec::new();
     let mut after = 0;
@@ -437,7 +442,7 @@ async fn read_terminal(
         if page.is_empty() {
             break;
         }
-        after = page.last().ok_or_else(invalid)?.slot;
+        after = page.last().ok_or_else(|| invalid())?.slot;
         events.extend(page);
     }
     crate::session::delivery_state::verify_completed(
@@ -476,7 +481,7 @@ pub(crate) async fn publish_ended(
                 let entry: BackgroundWorkflowToolRun = decoded_entry(input["entry"].clone())?;
                 let state = DeliveryState::load(step.engine.store(), &step.run_id)
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 if !rows(&state)?
                     .values()
                     .any(|r| r.task_id.as_ref() == Some(&entry.task.task_id) && r.outcome.is_none())
@@ -510,15 +515,15 @@ pub(crate) async fn publish_ended(
             let result = async {
                 let source: SessionCompletedSource =
                     serde_json::from_value(input["source"].clone())?;
-                let task = input["taskId"].as_str().ok_or_else(invalid)?;
+                let task = input["taskId"].as_str().ok_or_else(|| invalid())?;
                 let state = DeliveryState::load(step.engine.store(), &step.run_id)
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 let calls = rows(&state)?;
                 let row = calls
                     .values()
                     .find(|r| r.task_id.as_deref() == Some(task))
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 if row.outcome.is_some() {
                     return Ok(());
                 }
@@ -533,7 +538,7 @@ pub(crate) async fn publish_ended(
                         .interactions
                         .iter()
                         .find(|i| fact["data"]["interactionId"] == i.interaction_id && !i.settled)
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     delta
                         .interactions
                         .push(adam_workflow::store::SessionTerminalInteraction {
@@ -554,7 +559,7 @@ pub(crate) async fn publish_ended(
                     Vec::new(),
                 )
                 .await?
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
                 Ok(())
             }
             .await;

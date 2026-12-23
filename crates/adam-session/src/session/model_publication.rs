@@ -187,7 +187,7 @@ fn apply_record(
             }
             let mut expected = Vec::new();
             for id in replaced(rows, &owner, model) {
-                let old = rows.get_mut(&id).ok_or_else(invalid)?;
+                let old = rows.get_mut(&id).ok_or_else(|| invalid())?;
                 expected.push(settled(&old.source, &old.owner_turn, "abandoned")?);
                 old.settled = true;
                 old.outcome = Some("abandoned".into());
@@ -222,7 +222,7 @@ fn apply_record(
             let mut expected = Vec::new();
             let mut ids = BTreeSet::new();
             for model in models {
-                let row = rows.get_mut(&model.attempt_id).ok_or_else(invalid)?;
+                let row = rows.get_mut(&model.attempt_id).ok_or_else(|| invalid())?;
                 if !ids.insert(&model.attempt_id)
                     || row.settled
                     || row.owner.step_id != owner.step_id
@@ -266,8 +266,8 @@ fn apply_record(
                     continue;
                 }
                 let row = rows
-                    .get_mut(fact["data"]["runId"].as_str().ok_or_else(invalid)?)
-                    .ok_or_else(invalid)?;
+                    .get_mut(fact["data"]["runId"].as_str().ok_or_else(|| invalid())?)
+                    .ok_or_else(|| invalid())?;
                 if row.settled
                     || !ended.contains(row.owner_turn.as_str())
                     || *fact != settled(&row.source, &row.owner_turn, "interrupted")?
@@ -298,7 +298,7 @@ pub(super) fn owning_turn(
     // The validated introduction is indexed by its native attempt identity. A call must
     // point backwards to that exact source and owner; it never scans prior call/model rows.
     let rows = rows(state)?;
-    let row = rows.get(&source.attempt_id).ok_or_else(invalid)?;
+    let row = rows.get(&source.attempt_id).ok_or_else(|| invalid())?;
     if row.source != *source || row.owner != *owner || row.order >= before {
         return Err(invalid());
     }
@@ -405,7 +405,7 @@ impl DeliveryCapture {
         let mut ordinal = self.0.ordinal.lock().await;
         let state = self.provider_state().await?;
         let rows = rows(&state)?;
-        let row = rows.get(&model.attempt_id).ok_or_else(invalid)?;
+        let row = rows.get(&model.attempt_id).ok_or_else(|| invalid())?;
         if row.owner != self.native_provider_owner()
             || row.source.ordinal != model.ordinal
             || row.source.turn_id != model.turn_id
@@ -438,7 +438,7 @@ impl DeliveryCapture {
             Vec::new(),
         )
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
         *ordinal += 1;
         Ok(())
     }
@@ -450,7 +450,7 @@ impl DeliveryCapture {
         let mut ordinal = self.0.ordinal.lock().await;
         let state = self.provider_state().await?;
         let owner = self.native_provider_owner();
-        let owner_turn = self.0.owner_turn.lock().clone().ok_or_else(invalid)?;
+        let owner_turn = self.0.owner_turn.lock().clone().ok_or_else(|| invalid())?;
         if model.attempt_id
             != adam_harness::usage_handoff::model_attempt_id(
                 &owner.run_id,
@@ -481,8 +481,8 @@ impl DeliveryCapture {
         let mut facts = Vec::new();
         for id in replaced(&rows, &owner, &model) {
             facts.push(settled(
-                &rows.get(&id).ok_or_else(invalid)?.source,
-                &rows.get(&id).ok_or_else(invalid)?.owner_turn,
+                &rows.get(&id).ok_or_else(|| invalid())?.source,
+                &rows.get(&id).ok_or_else(|| invalid())?.owner_turn,
                 "abandoned",
             )?);
         }
@@ -498,7 +498,7 @@ impl DeliveryCapture {
             Vec::new(),
         )
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
         *ordinal += 1;
         Ok(())
     }
@@ -535,7 +535,7 @@ impl DeliveryCapture {
         let mut models = Vec::new();
         let mut facts = Vec::new();
         for row in pending {
-            if row.source.ordinal >= *reserved.get(&row.owner.attempt).ok_or_else(invalid)? {
+            if row.source.ordinal >= *reserved.get(&row.owner.attempt).ok_or_else(|| invalid())? {
                 return Err(invalid());
             }
             let model = observed_by_id
@@ -576,7 +576,7 @@ impl DeliveryCapture {
             Vec::new(),
         )
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
         *ordinal += 1;
         Ok(())
     }
@@ -649,7 +649,7 @@ pub(super) async fn current_updates(
 ) -> SessionResult<adam_workflow::store::SessionProjectionBatch> {
     use adam_workflow::store::{SessionProjectionBatch, SessionProjectionEntry};
     let mut prior = (*rows(state)?).clone();
-    let mut prior_turns = (**state.model_turns.as_ref().ok_or_else(invalid)?).clone();
+    let mut prior_turns = (**state.model_turns.as_ref().ok_or_else(|| invalid())?).clone();
     let import = !state.current_models;
     let mut selected = BTreeSet::new();
     let mut selected_turns = BTreeSet::new();
@@ -753,7 +753,7 @@ pub(super) async fn current_updates(
         record.receipt.receipt_index as usize,
         &SessionJournalRecord::Publication(record.clone()),
     )?;
-    let owner = step.owner.as_ref().ok_or_else(invalid)?;
+    let owner = step.owner.as_ref().ok_or_else(|| invalid())?;
     let store = step.engine().store();
     let mut entries = Vec::new();
     for (id, row) in models {

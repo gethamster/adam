@@ -56,7 +56,7 @@ pub(crate) fn request_owner(
                     .route
                     .child_request_id
                     .as_ref()
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 if owner.is_some()
                     || request.route.input_source.as_ref() != Some(&source)
                     || action.call_id != expected.call_id
@@ -82,7 +82,7 @@ pub(crate) fn request_owner(
                 owner = Some(Owner {
                     task_id: task_id.clone(),
                     turn_id: super::delivery_state::relay_owner_turn(state, &entry.origin.turn_id)?
-                        .ok_or_else(invalid)?,
+                        .ok_or_else(|| invalid())?,
                 });
             }
             _ => {}
@@ -154,7 +154,7 @@ pub(crate) fn withdrawals(
                     Some(owner) => Some(owner),
                     None => super::task_authorizations::interaction_owner(state, id)?,
                 };
-                open.insert(id.to_owned(), owner.ok_or_else(invalid)?);
+                open.insert(id.to_owned(), owner.ok_or_else(|| invalid())?);
             } else if value["type"] == "interaction.settled" {
                 open.remove(id);
             }
@@ -212,7 +212,7 @@ pub(crate) async fn publish_answer(
         proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid())?
             .into(),
         input: original.clone(),
         output: recorded.clone(),
@@ -223,7 +223,7 @@ pub(crate) async fn publish_answer(
             super::delivery_state::verify_relay_source(&step,&source,&["acceptTaskAuthorizationEvent"]).await?;
             let delivery:adam_protocol::TaskAuthorizationEventDelivery=serde_json::from_value(source.input["delivery"].clone())?;
             let adam_protocol::SubagentAuthorizationEvent::InputResolved(resolved)=&delivery.hook_payload.event else{return Ok(JsonValue::Null);};
-            let state=DeliveryState::load(step.engine.store(),&step.run_id).await?.ok_or_else(invalid)?;
+            let state=DeliveryState::load(step.engine.store(),&step.run_id).await?.ok_or_else(|| invalid())?;
             let marker_input=serde_json::json!({"taskId":delivery.task_id,"event":delivery.hook_payload});
             let mut facts=Vec::new();let mut interactions=Vec::new();
             for resolution in &resolved.resolutions {
@@ -236,11 +236,11 @@ pub(crate) async fn publish_answer(
                     || request.route.input_source.as_ref()!=Some(&expected_source)
                     || request.request.action.call_id!=delivery.hook_payload.call_id || request.request.action.tool_name!=delivery.hook_payload.subagent_name
                     || request.event.sequence!=resolved.sequence || request.event.step_index!=resolved.step_index || request.event.turn_id!=resolved.turn_id {return Err(invalid());}
-                let interaction=state.terminal.interactions.iter().find(|i|i.interaction_id==id&&i.task_id.as_ref()==Some(&owner.task_id)&&i.turn_id==owner.turn_id).ok_or_else(invalid)?;
+                let interaction=state.terminal.interactions.iter().find(|i|i.interaction_id==id&&i.task_id.as_ref()==Some(&owner.task_id)&&i.turn_id==owner.turn_id).ok_or_else(|| invalid())?;
                 if interaction.settled {continue;}
                 let mut data=serde_json::json!({"interactionId":id,"outcome":if resolution.outcome==adam_protocol::InputResolutionOutcome::Answered{"answered"}else{"withdrawn"}});
                 if resolution.outcome==adam_protocol::InputResolutionOutcome::Answered {
-                    let response=resolution.response.as_ref().filter(|r|r.request_id==resolution.request_id).ok_or_else(invalid)?;
+                    let response=resolution.response.as_ref().filter(|r|r.request_id==resolution.request_id).ok_or_else(|| invalid())?;
                     let mut response=response.clone();response.request_id=id.clone();data["response"]=serde_json::to_value(response)?;
                 }else if resolution.response.is_some(){return Err(invalid());}
                 facts.push(fact("interaction.settled",&owner,data)?);
@@ -254,11 +254,11 @@ pub(crate) async fn publish_answer(
             let steps=step.engine.store().list_steps(child).await?;
             let mut markers=steps.iter().filter(|s|s.step_name=="recordNativeTaskQuestionResolution"&&s.status==adam_workflow::StepStatus::Completed&&s.input==marker_input&&s.output.as_ref()==Some(&marker_input));
             let Some(marker)=markers.next() else{return Ok(JsonValue::Null);};if markers.next().is_some(){return Err(invalid());}
-            let ack=SessionCompletedSource{proof:None,step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(invalid)?};
+            let ack=SessionCompletedSource{proof:None,step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(|| invalid())?};
             let mut events=Vec::new();let mut after=0;
             while after<run.event_count {
                 let mut page=step.engine.store().list_events(child,after,256).await?;page.retain(|e|e.slot<=run.event_count);
-                if page.is_empty(){return Err(invalid());}after=page.last().ok_or_else(invalid)?.slot;events.extend(page);
+                if page.is_empty(){return Err(invalid());}after=page.last().ok_or_else(|| invalid())?.slot;events.extend(page);
             }
             super::delivery_state::verify_completed(child,&ack,&steps,&events)?;
             Ok(serde_json::json!({"facts":facts,"interactions":interactions,"nativeAck":ack}))
@@ -278,13 +278,13 @@ pub(crate) async fn publish_answer(
                     async {
                         let state = DeliveryState::load(step.engine.store(), &step.run_id)
                             .await?
-                            .ok_or_else(invalid)?;
+                            .ok_or_else(|| invalid())?;
                         let mut observed = state.steps.iter().filter(|s| {
                             s.step_name == "observeNativeTaskQuestionResolution"
                                 && s.status == adam_workflow::StepStatus::Completed
                                 && s.output.as_ref() == Some(&input)
                         });
-                        let source = observed.next().ok_or_else(invalid)?;
+                        let source = observed.next().ok_or_else(|| invalid())?;
                         if observed.next().is_some() {
                             return Err(invalid());
                         }
@@ -316,7 +316,7 @@ pub(crate) async fn publish_answer(
                             vec![source],
                         )
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                         Ok(JsonValue::Null)
                     }
                     .await;
@@ -347,7 +347,7 @@ pub(crate) async fn observe_questions(
         proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid())?
             .into(),
         input: original.clone(),
         output: recorded.clone(),
@@ -358,24 +358,24 @@ pub(crate) async fn observe_questions(
             let source:SessionCompletedSource=serde_json::from_value(input)?;
             super::delivery_state::verify_relay_source(&step,&source,&["runProxySubagentEvent","emitRecordedTaskInputRequest"]).await?;
             let mut admission:crate::child_session_runtime::NativeRelayAdmission=serde_json::from_value(source.output["relayAdmission"].clone())?;
-            let state=DeliveryState::load(step.engine.store(),&step.run_id).await?.ok_or_else(invalid)?;
+            let state=DeliveryState::load(step.engine.store(),&step.run_id).await?.ok_or_else(|| invalid())?;
             let mut requests=Vec::new();let mut proofs=Vec::new();
             for request in admission.requests {
                 if request.route.request_owner.is_some() || request.route.task_id.is_none() {requests.push(request);continue;}
                 let Some(owner)=request_owner(&state,&request,true)? else{continue;};
-                let source: (String,String,Option<String>)=serde_json::from_str(request.route.input_source.as_ref().ok_or_else(invalid)?)?;
+                let source: (String,String,Option<String>)=serde_json::from_str(request.route.input_source.as_ref().ok_or_else(|| invalid())?)?;
                 let child=&source.1;
                 let run=step.engine.store().get_run(child).await?;
                 let input:crate::tools::workflow::WorkflowToolRunInput=serde_json::from_value(run.input)?;
                 if run.workflow_name!=crate::tools::workflow::start::workflow_tool_run_workflow_id() || input.session.id!=step.run_id || input.task_id.as_ref()!=Some(&owner.task_id) || input.call_id!=request.request.action.call_id {return Err(invalid());}
-                let mut native_request=request.request.clone();native_request.request_id=request.route.child_request_id.clone().ok_or_else(invalid)?;
+                let mut native_request=request.request.clone();native_request.request_id=request.route.child_request_id.clone().ok_or_else(|| invalid())?;
                 let expected=serde_json::json!({"taskId":owner.task_id,"request":native_request});
                 let steps=step.engine.store().list_steps(child).await?;
                 let mut markers=steps.iter().filter(|s|s.step_name=="recordNativeTaskQuestionOpened"&&s.status==adam_workflow::StepStatus::Completed&&s.input==expected&&s.output.as_ref()==Some(&expected));
                 let Some(marker)=markers.next() else{continue;};if markers.next().is_some(){return Err(invalid());}
-                let native=SessionCompletedSource{proof:None,step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(invalid)?};
+                let native=SessionCompletedSource{proof:None,step_id:marker.step_id.clone(),input:marker.input.clone(),output:marker.output.clone().ok_or_else(|| invalid())?};
                 let mut events=Vec::new();let mut after=0;
-                while after<run.event_count {let mut page=step.engine.store().list_events(child,after,256).await?;page.retain(|e|e.slot<=run.event_count);if page.is_empty(){return Err(invalid());}after=page.last().ok_or_else(invalid)?.slot;events.extend(page);}
+                while after<run.event_count {let mut page=step.engine.store().list_events(child,after,256).await?;page.retain(|e|e.slot<=run.event_count);if page.is_empty(){return Err(invalid());}after=page.last().ok_or_else(|| invalid())?.slot;events.extend(page);}
                 super::delivery_state::verify_completed(child,&native,&steps,&events)?;
                 proofs.push(serde_json::json!({"runId":child,"source":native}));requests.push(request);
             }
@@ -446,7 +446,7 @@ pub(crate) async fn allows_answer(
         proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
-        output: marker.output.clone().ok_or_else(invalid)?,
+        output: marker.output.clone().ok_or_else(|| invalid())?,
     };
     let mut events = Vec::new();
     let mut after = 0;
@@ -456,7 +456,7 @@ pub(crate) async fn allows_answer(
         if page.is_empty() {
             return Err(invalid());
         }
-        after = page.last().ok_or_else(invalid)?.slot;
+        after = page.last().ok_or_else(|| invalid())?.slot;
         events.extend(page);
     }
     super::delivery_state::verify_completed(child, &source, &steps, &events)?;

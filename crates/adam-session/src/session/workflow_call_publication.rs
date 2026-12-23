@@ -31,7 +31,7 @@ fn completed(state: &DeliveryState, id: &str) -> SessionResult<SessionCompletedS
         .steps
         .iter()
         .find(|s| s.step_id == id && s.status == StepStatus::Completed)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     Ok(SessionCompletedSource {
         proof: None,
         step_id: step.step_id.clone(),
@@ -73,24 +73,24 @@ fn verify_start(
     source: &SessionCompletedSource,
     input: &WorkflowToolRunInput,
 ) -> SessionResult<()> {
-    let owner = row.clearance_owner.as_ref().ok_or_else(invalid)?;
+    let owner = row.clearance_owner.as_ref().ok_or_else(|| invalid())?;
     let step = state
         .steps
         .iter()
         .find(|s| s.step_id == source.step_id)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let snapshot = super::super::turn_step_codec::result_metadata(&source.output)?
         .fields
         .session_state;
     let batch =
         adam_harness::coordination::get_pending_coordination_batch(snapshot.session_state())
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
     let task = batch
         .tasks
         .iter()
         .find(|t| t.call_id == row.request.call_id())
-        .ok_or_else(invalid)?;
-    let metadata = row.blocking.as_ref().ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
+    let metadata = row.blocking.as_ref().ok_or_else(|| invalid())?;
     let RuntimeActionRequest::ToolCall {
         input: arguments,
         tool_name,
@@ -144,7 +144,7 @@ fn start_facts(
     row: &CallRow,
     before: usize,
 ) -> SessionResult<Vec<JsonValue>> {
-    let (kind, decision) = row.cleared.as_ref().ok_or_else(invalid)?;
+    let (kind, decision) = row.cleared.as_ref().ok_or_else(|| invalid())?;
     let proof = clearance(state, row, *kind, decision.as_deref(), before)?;
     let mut facts = Vec::new();
     let mut data = json!({"callId":row.request.call_id()});
@@ -190,7 +190,7 @@ pub(super) fn fold(
     match &binding.detail {
         SourceDetail::WorkflowStarted { call_id, input } => {
             task_owner(state, binding, record, "publishNativeWorkflowCallStarted")?;
-            let row = calls.get_mut(call_id).ok_or_else(invalid)?;
+            let row = calls.get_mut(call_id).ok_or_else(|| invalid())?;
             let [source] = binding.completed.as_slice() else {
                 return Err(invalid());
             };
@@ -206,7 +206,7 @@ pub(super) fn fold(
         }
         SourceDetail::WorkflowEnded { call_id } => {
             task_owner(state, binding, record, "publishNativeWorkflowCallEnded")?;
-            let row = calls.get_mut(call_id).ok_or_else(invalid)?;
+            let row = calls.get_mut(call_id).ok_or_else(|| invalid())?;
             let [verified, start] = binding.completed.as_slice() else {
                 return Err(invalid());
             };
@@ -214,9 +214,9 @@ pub(super) fn fold(
                 .steps
                 .iter()
                 .find(|s| s.step_id == verified.step_id)
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
             let summary = &verified.output["summary"];
-            let input = row.workflow_input.as_ref().ok_or_else(invalid)?;
+            let input = row.workflow_input.as_ref().ok_or_else(|| invalid())?;
             if step.step_name != "verifyNativeWorkflowTerminal"
                 || (*binding.input()) != json!({"callId":call_id,"source":verified,"start":start})
                 || summary["callId"] != *call_id
@@ -262,7 +262,7 @@ pub(crate) async fn publish_started(
                         serde_json::from_value(payload["input"].clone())?;
                     let state = DeliveryState::load(step.engine.store(), &step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let calls = rows(&state)?;
                     let Some(row) = calls.get(&input.call_id).filter(|r| r.blocking.is_some())
                     else {
@@ -279,7 +279,10 @@ pub(crate) async fn publish_started(
                     }
                     let source = completed(
                         &state,
-                        &row.clearance_owner.as_ref().ok_or_else(invalid)?.step_id,
+                        &row.clearance_owner
+                            .as_ref()
+                            .ok_or_else(|| invalid())?
+                            .step_id,
                     )?;
                     verify_start(&state, row, &source, &input)?;
                     let facts = start_facts(&state, row, state.next_receipt())?;
@@ -293,7 +296,7 @@ pub(crate) async fn publish_started(
                                 .find(|i| {
                                     fact["data"]["interactionId"] == i.interaction_id && !i.settled
                                 })
-                                .ok_or_else(invalid)?;
+                                .ok_or_else(|| invalid())?;
                             delta.interactions.push(
                                 adam_workflow::store::SessionTerminalInteraction {
                                     settled: true,
@@ -316,7 +319,7 @@ pub(crate) async fn publish_started(
                         Vec::new(),
                     )
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                     Ok(true)
                 }
                 .await;
@@ -324,7 +327,7 @@ pub(crate) async fn publish_started(
             },
         )
         .await?;
-    value.as_bool().ok_or_else(invalid)
+    value.as_bool().ok_or_else(|| invalid())
 }
 fn encoded_entry(entry: &BlockingWorkflowToolRun) -> SessionResult<JsonValue> {
     Ok(serde_json::to_value(WorkflowToolRun::Blocking(
@@ -344,7 +347,7 @@ async fn read_terminal(
     entry: &BlockingWorkflowToolRun,
     summary: &JsonValue,
 ) -> SessionResult<JsonValue> {
-    let expected = row.workflow_input.as_ref().ok_or_else(invalid)?;
+    let expected = row.workflow_input.as_ref().ok_or_else(|| invalid())?;
     let store = step.engine.store();
     let run = store.get_run(&entry.address.run_id).await?;
     if run.workflow_name != crate::tools::workflow::start::workflow_tool_run_workflow_id()
@@ -392,7 +395,7 @@ async fn read_terminal(
         proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
-        output: marker.output.clone().ok_or_else(invalid)?,
+        output: marker.output.clone().ok_or_else(|| invalid())?,
     };
     let mut events = Vec::new();
     let mut after = 0;
@@ -402,7 +405,7 @@ async fn read_terminal(
         if page.is_empty() {
             break;
         }
-        after = page.last().ok_or_else(invalid)?.slot;
+        after = page.last().ok_or_else(|| invalid())?.slot;
         events.extend(page);
     }
     crate::session::delivery_state::verify_completed(
@@ -431,7 +434,7 @@ pub(crate) async fn publish_ended(
                 let entry = decoded_entry(&payload["entry"])?;
                 let state = DeliveryState::load(step.engine.store(), &step.run_id)
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                 let calls = rows(&state)?;
                 let Some(row) = calls.get(&entry.call_id).filter(|r| r.blocking.is_some()) else {
                     return Ok(JsonValue::Null);
@@ -471,11 +474,11 @@ pub(crate) async fn publish_ended(
                         serde_json::from_value(payload["start"].clone())?;
                     let state = DeliveryState::load(step.engine.store(), &step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let calls = rows(&state)?;
                     let row = calls
-                        .get(payload["callId"].as_str().ok_or_else(invalid)?)
-                        .ok_or_else(invalid)?;
+                        .get(payload["callId"].as_str().ok_or_else(|| invalid())?)
+                        .ok_or_else(|| invalid())?;
                     if row.outcome.is_some() {
                         return Ok(());
                     }
@@ -493,7 +496,7 @@ pub(crate) async fn publish_ended(
                         Vec::new(),
                     )
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                     Ok(())
                 }
                 .await;

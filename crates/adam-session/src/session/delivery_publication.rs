@@ -88,7 +88,7 @@ async fn publish_with_detail(
     else {
         return Ok(None);
     };
-    let owner = step.owner.as_ref().ok_or_else(invalid)?;
+    let owner = step.owner.as_ref().ok_or_else(|| invalid())?;
     let native = store.get_step(&step.run_id, &step.step_id).await?;
     if native.input != *input || native.step_name != step.step_name {
         return Err(invalid());
@@ -346,7 +346,7 @@ fn build_owned_publication(
         publisher_step_id: step.step_id.clone(),
         original_input: (!compact).then(|| input.clone()),
         input_digest: if compact {
-            Some(identity.ok_or_else(invalid)?)
+            Some(identity.ok_or_else(|| invalid())?)
         } else {
             None
         },
@@ -463,7 +463,7 @@ pub(crate) async fn defer_prewarm_control(
                 adam_workflow::store::SessionNativeSource::Inbox { event_id: id, .. } if id == event_id)));
         Ok(JsonValue::Bool(deferred))
     }).await?;
-    result.as_bool().ok_or_else(invalid)
+    result.as_bool().ok_or_else(|| invalid())
 }
 
 fn flush_prewarm_controls(
@@ -662,7 +662,7 @@ impl DeliveryCapture {
             .steps
             .iter()
             .find(|native| native.step_id == step.step_id && native.run_id == step.run_id)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         if !state.sources.iter().any(|source| {
             source.step.step_id == native.step_id
                 && adam_workflow::store::session_value_identity(input)
@@ -714,11 +714,11 @@ impl DeliveryCapture {
                 Vec::new(),
             )
             .await?
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
             ordinal = 1;
             state = DeliveryState::load(step.engine.store(), &step.run_id)
                 .await?
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid())?;
         }
         let provider_available = NativeCallProjection::fold(&state)?.covered()
             && state
@@ -811,7 +811,7 @@ impl DeliveryCapture {
                 let state =
                     DeliveryState::load(capture.0.step.engine.store(), &capture.0.step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                 *capture.0.owner_turn.lock() = state
                     .terminal
                     .turns
@@ -870,7 +870,7 @@ impl DeliveryCapture {
         writer.write_many(Vec::new()).await?;
         let state = DeliveryState::load(self.0.step.engine.store(), &self.0.step.run_id)
             .await?
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         writer.write_many(Vec::new()).await?;
         Ok(state)
     }
@@ -1142,7 +1142,7 @@ impl DeliveryCapture {
             extra,
         )
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
         let commit = ProviderCallCommit {
             owner,
             ordinal: *ordinal,
@@ -1192,7 +1192,7 @@ impl DeliveryCapture {
                 },
             )
             .await?
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         let binding: SourceBinding = serde_json::from_slice(&record.binding)?;
         if !matches!(
             &binding.detail,
@@ -1225,7 +1225,7 @@ impl DeliveryCapture {
             Vec::new(),
         )
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
         *ordinal += 1;
         Ok(())
     }
@@ -1418,12 +1418,12 @@ pub(crate) async fn begin_step(
                 origin.event_id == item.source_event_id
                     && origin.payload_index == item.payload_index
             })
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         let id = state
             .origin_ids(std::slice::from_ref(origin))?
             .into_iter()
             .next()
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         if content_by_delivery.insert(id, item).is_some() {
             return Err(invalid());
         }
@@ -1435,7 +1435,7 @@ pub(crate) async fn begin_step(
             .deliveries
             .iter()
             .find(|delivery| delivery.delivery_id == id)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         if !delivery.admitted {
             delta.admitted.push(id.clone());
             facts.push(admission_fact(&state, delivery)?);
@@ -1485,10 +1485,10 @@ pub(crate) async fn begin_step(
         let position = facts
             .iter()
             .position(|fact| fact["type"] == "delivery.consumed")
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid())?;
         facts.insert(position, fact(
             "turn.started",
-            serde_json::json!({"turnId":owner_turn,"cause":{"deliveryId":delta.consumed.first().ok_or_else(invalid)?.delivery_id},"follows":follows}),
+            serde_json::json!({"turnId":owner_turn,"cause":{"deliveryId":delta.consumed.first().ok_or_else(|| invalid())?.delivery_id},"follows":follows}),
             Some(&owner_turn),
         )?);
     }
@@ -1659,12 +1659,12 @@ pub(crate) fn unsupported_control(
         .events
         .iter()
         .find(|event| event.event_id == *event_id && event.run_id == state.terminal.session_run_id)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let adam_workflow::EventData::HookReceived { payload, .. } = &event.data else {
         return Err(invalid());
     };
     let control =
-        adam_protocol::session::unsupported_session_control(payload).ok_or_else(invalid)?;
+        adam_protocol::session::unsupported_session_control(payload).ok_or_else(|| invalid())?;
     if control.delivery_id != delivery.delivery_id {
         return Err(invalid());
     }
@@ -1733,7 +1733,7 @@ pub(crate) async fn settle_unsupported_control(
             },
         )
         .await?;
-    output.as_bool().ok_or_else(invalid)
+    output.as_bool().ok_or_else(|| invalid())
 }
 
 pub(crate) fn admission_fact(

@@ -27,7 +27,7 @@ async fn observe(
     }
     let state = DeliveryState::load(step.engine.store(), &step.run_id)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let Some(input) = owned_input(&state, &message.from.call_id)? else {
         // Framework-owned calls keep their existing path only for the actually recorded
         // parent body. A copied caller cannot select legacy handling for a known child.
@@ -215,7 +215,7 @@ async fn observe(
             }
         }
     }
-    let turn = relay_owner_turn(&state, &expected.turn_id)?.ok_or_else(invalid)?;
+    let turn = relay_owner_turn(&state, &expected.turn_id)?.ok_or_else(|| invalid())?;
     if !state
         .terminal
         .turns

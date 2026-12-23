@@ -61,12 +61,12 @@ pub(super) fn completed(state: &DeliveryState, id: &str) -> SessionResult<Sessio
         .steps
         .iter()
         .find(|s| s.step_id == id && s.status == StepStatus::Completed)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid())?;
     let source = SessionCompletedSource {
         proof: None,
         step_id: s.step_id.clone(),
         input: s.input.clone(),
-        output: s.output.clone().ok_or_else(invalid)?,
+        output: s.output.clone().ok_or_else(|| invalid())?,
     };
     verify_completed(
         &state.terminal.session_run_id,
@@ -166,7 +166,7 @@ async fn observe(
         proof: None,
         step_id: marker.step_id.clone(),
         input: marker.input.clone(),
-        output: marker.output.clone().ok_or_else(invalid)?,
+        output: marker.output.clone().ok_or_else(|| invalid())?,
     };
     let mut events = Vec::new();
     let mut after = 0;
@@ -180,12 +180,12 @@ async fn observe(
         if page.is_empty() {
             return Err(invalid());
         }
-        after = page.last().ok_or_else(invalid)?.slot;
+        after = page.last().ok_or_else(|| invalid())?.slot;
         events.extend(page);
     }
     verify_completed(&event.child_session_id, &source, &steps, &events)?;
-    let turn_id =
-        super::delivery_state::relay_owner_turn(state, &expected.turn_id)?.ok_or_else(invalid)?;
+    let turn_id = super::delivery_state::relay_owner_turn(state, &expected.turn_id)?
+        .ok_or_else(|| invalid())?;
     let mut ended = false;
     for record in state.records.iter() {
         if let SessionJournalRecord::Publication(record) = record {
@@ -256,7 +256,7 @@ pub(crate) async fn publish(
         proof: None,
         step_id: recorded["nativeStepId"]
             .as_str()
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid())?
             .into(),
         input: original.clone(),
         output: recorded.clone(),
@@ -267,7 +267,7 @@ pub(crate) async fn publish(
             super::delivery_state::verify_relay_source(&step,&proxy,&["runProxySubagentEvent"]).await?;
             let event:SubagentAuthorizationEventHookPayload=serde_json::from_value(proxy.input["hookPayload"].clone())?;
             let Some((id,..))=coordinates(&event.event) else{return Ok(JsonValue::Null);};
-            let state=DeliveryState::load(step.engine.store(),&step.run_id).await?.ok_or_else(invalid)?;
+            let state=DeliveryState::load(step.engine.store(),&step.run_id).await?.ok_or_else(|| invalid())?;
             let admission=state.steps.iter().find(|s|matches!(s.step_name.as_str(),"admitNativeWorkflowAuthorization"|"admitNativeNestedWorkflowAuthorization")&&s.status==StepStatus::Completed&&s.output.as_ref().is_some_and(|o|o["kind"]=="admitted"&&o["hookPayload"]==proxy.input["hookPayload"]));
             let Some(admission)=admission else{return Ok(JsonValue::Null);};
             let admission=completed(&state,&admission.step_id)?;
@@ -307,7 +307,7 @@ pub(crate) async fn publish(
                 let result = async {
                     let state = DeliveryState::load(step.engine.store(), &step.run_id)
                         .await?
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid())?;
                     let sources = state
                         .steps
                         .iter()
@@ -344,7 +344,7 @@ pub(crate) async fn publish(
                         vec![source],
                     )
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| invalid())?;
                     Ok(JsonValue::Null)
                 }
                 .await;
