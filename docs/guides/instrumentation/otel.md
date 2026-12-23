@@ -101,8 +101,9 @@ adam start --release --no-build
 - **Transport:** OTLP over HTTP with protobuf. Use the backend's HTTP port (usually 4318), not its
   gRPC port.
 - **Known limits:** a batch that fails is logged and not sent again, also after a 429 or 503. A
-  request holds up to 512 spans and has no limit in bytes. An agent step waits up to 3 seconds for
-  its spans to be sent; sending continues after that.
+  request holds up to 512 spans and has no limit in bytes. Spans are sent every 5 seconds. When a
+  session ends and when the agent stops, it waits up to 3 seconds for the rest. Spans that are not
+  sent when the agent stops are lost.
 
 ## Destinations
 
