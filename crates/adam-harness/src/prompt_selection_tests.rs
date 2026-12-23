@@ -519,3 +519,79 @@ fn proxy_order_regression_unknown_publication_does_not_block_explicit_or_no_text
         );
     }
 }
+
+/// Plain text, as most channels deliver it: only the message itself names its writer.
+fn typed(writer: &str, word: &str) -> StepInput {
+    StepInput {
+        message: Some(word.into()),
+        input_text: None,
+        message_source_delivery_id: None,
+        session_delivery_carriers: Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+            message: Some(adam_protocol::SessionDeliveryCarrier {
+                source_event_id: "typed".into(),
+                payload_index: 0,
+                response_index: None,
+                kind: adam_protocol::SessionDeliveryCarrierKind::Message,
+            }),
+            ..Default::default()
+        })),
+        ..raw(writer, "unused")
+    }
+}
+
+#[tokio::test]
+async fn a_typed_decision_counts_as_from_the_person_who_wrote_it() {
+    let alice = raw("alice", "unused").message_auth.unwrap();
+    for (kind, word) in [("tool-approval", "approve"), ("session-limit", "continue")] {
+        // The step runs for Alice, who was asked. Bob's words are his, not hers.
+        for (writer, accepted) in [("alice", 1), ("bob", 0)] {
+            let context = adam_context::share(adam_context::ContextContainer::new());
+            context
+                .lock()
+                .set(&adam_context::keys::AUTH_KEY, alice.clone());
+            let decided = adam_context::scoped(context, async {
+                let asked = serde_json::from_value(json!({
+                    "kind": kind, "requestId": "decision", "prompt": "Go on?",
+                    "options": [{"id": word, "label": word}],
+                    "action": {"kind": "tool-call", "callId": "decision", "toolName": "gate", "input": {}}
+                }))
+                .unwrap();
+                let session = append_pending_input_batch(
+                    &HarnessSession {
+                        session_id: "typed-decision".into(),
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                    vec![asked],
+                    None,
+                    Vec::new(),
+                );
+                let (session, fresh) = prepare_fresh_typed_input(
+                    InputTextPolicy::HumanResponses,
+                    &session,
+                    Some(&typed(writer, word)),
+                )
+                .unwrap();
+                let result =
+                    coordinate_approval_delivery(1, &session, fresh.as_ref(), &Default::default())
+                        .await
+                        .unwrap();
+                if kind == "tool-approval" {
+                    crate::approval_candidates::get_approval_audit_state(
+                        result.session.state.as_ref(),
+                    )
+                    .settlements
+                    .len()
+                } else {
+                    result
+                        .step_input
+                        .and_then(|input| input.input_responses)
+                        .map_or(0, |responses| responses.len())
+                }
+            })
+            .await;
+            assert_eq!(decided, accepted, "{kind} typed by {writer}");
+        }
+    }
+}

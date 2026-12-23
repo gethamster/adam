@@ -739,11 +739,29 @@ pub(crate) fn prepare_fresh_typed_input(
         else {
             return Ok((session, Some(result)));
         };
-        result
-            .input_responses
-            .get_or_insert_with(Vec::new)
-            .push(response);
-        crate::usage_handoff::promote_message_delivery_carrier(&mut result, false);
+        // A typed approval or budget answer is given by whoever wrote the message. A question
+        // gets its attribution below, beside its record.
+        let attributed = match &input.message_auth {
+            Some(auth) if request.kind != InputRequestKind::Question => {
+                result
+                    .attributed_input_responses
+                    .get_or_insert_with(Vec::new)
+                    .push(AttributedInputResponse {
+                        auth: auth.clone(),
+                        source_delivery_id: input.message_source_delivery_id.clone(),
+                        response,
+                    });
+                true
+            }
+            _ => {
+                result
+                    .input_responses
+                    .get_or_insert_with(Vec::new)
+                    .push(response);
+                false
+            }
+        };
+        crate::usage_handoff::promote_message_delivery_carrier(&mut result, attributed);
         result.message = None;
         result.message_auth = None;
         result.input_text = None;
