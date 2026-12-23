@@ -4552,7 +4552,10 @@ impl<'a> ModelCallState<'a> {
     ///
     /// With a known window, that is when this fixed part alone passes the point where a
     /// conversation is shortened. When a server measured a request to be over its own limit,
-    /// the first message of a conversation tells it: a new conversation is the same request.
+    /// the first message of a conversation tells it: if nearly all of that request is the fixed
+    /// part, a shorter message does not fit either. A first message that is itself large leaves
+    /// the advice to send a short one. The same rule serves a server that counts the room for the
+    /// reply: once a message was answered, that room was there, and the conversation grew.
     fn no_conversation_fits(&self) -> bool {
         let prompt = self.project(&self.create_model_messages(&self.messages));
         let conversation = match canonicalize_memory_records(&self.messages) {
@@ -4575,7 +4578,8 @@ impl<'a> ModelCallState<'a> {
             .messages
             .iter()
             .any(|message| matches!(message, ModelMessage::Assistant { .. }));
-        first_message && fixed_tokens > conversation_tokens
+        first_message
+            && fixed_tokens >= (fixed_tokens + conversation_tokens) * DEFAULT_THRESHOLD_PERCENT
     }
 
     /// Stops the turn on a model-call failure that was not recovered: its recovery budget is
