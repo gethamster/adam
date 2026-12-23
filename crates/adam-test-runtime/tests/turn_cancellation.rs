@@ -486,6 +486,20 @@ async fn never_reads_an_abort_shaped_memory_recall_error_as_turn_cancellation() 
     assert_eq!(events_of(&turn, "turn.completed").len(), 1, "{turn:#?}");
     assert_eq!(events_of(&turn, "turn.cancelled").len(), 0, "{turn:#?}");
 
+    // The next message is answered, and memory is asked again for it.
+    send(
+        &fixture.runtime,
+        "turn-active-memory-abort",
+        "message after the failed recall",
+        None,
+    )
+    .await;
+    let next = session.next_turn().await;
+    assert_eq!(events_of(&next, "turn.completed").len(), 1, "{next:#?}");
+    expect_no_failure_events(&next);
+    let sequences: Vec<_> = fixture.recalls().iter().map(|r| r.sequence).collect();
+    assert_eq!(sequences, [0, 0, 1], "one second try, then the next turn");
+
     session.cancel().await;
 }
 
