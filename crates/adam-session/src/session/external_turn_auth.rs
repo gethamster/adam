@@ -148,6 +148,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_same_speaker_steers_an_external_turn() {
+        for namespace in ["studio", "previous"] {
+            let spoken = |grant: Option<&str>, speaker: Option<&str>| {
+                let mut auth = identity(namespace, grant);
+                if let Some(speaker) = speaker {
+                    auth.attributes.insert(
+                        format!("{namespace}_speaker_id"),
+                        AuthAttributeValue::One(speaker.into()),
+                    );
+                }
+                auth
+            };
+            let turn = spoken(Some("grant"), Some("bob"));
+            assert_eq!(
+                delivery_auth(Some(&turn), Some(spoken(None, Some("bob"))), false).unwrap(),
+                Some(turn.clone())
+            );
+            for speaker in [None, Some("carol")] {
+                assert!(delivery_auth(Some(&turn), Some(spoken(None, speaker)), false).is_err());
+            }
+            let owners = spoken(Some("grant"), None);
+            assert!(delivery_auth(Some(&owners), Some(spoken(None, Some("bob"))), false).is_err());
+        }
+    }
+
+    #[test]
     fn audit_initiator_does_not_add_an_actor_scope_or_replace_stored_authority() {
         let mut previous = identity("studio", Some("grant-one"));
         previous.attributes.insert(

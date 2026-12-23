@@ -131,4 +131,30 @@ mod tests {
         assert!(!same_turn_principal(Some(&owner), Some(&refreshed)));
         assert!(!same_turn_principal(Some(&owner), Some(&auth("bob"))));
     }
+
+    #[test]
+    fn people_who_share_a_principal_are_told_apart_by_their_speaker() {
+        let spoken = |speaker: &str| {
+            let mut auth = auth("conversation");
+            auth.attributes.insert(
+                "studio_speaker_id".into(),
+                adam_protocol::AuthAttributeValue::One(speaker.into()),
+            );
+            auth
+        };
+        // The person who owns the conversation is sent without a speaker.
+        let owner = auth("conversation");
+        assert!(same_turn_principal(Some(&owner), Some(&owner)));
+        assert!(same_turn_principal(
+            Some(&spoken("bob")),
+            Some(&spoken("bob"))
+        ));
+        for (running, incoming) in [
+            (&owner, &spoken("bob")),
+            (&spoken("bob"), &owner),
+            (&spoken("bob"), &spoken("carol")),
+        ] {
+            assert!(!same_turn_principal(Some(running), Some(incoming)));
+        }
+    }
 }

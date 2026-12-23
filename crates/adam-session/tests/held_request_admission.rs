@@ -38,6 +38,8 @@ use tokio::sync::Notify;
 
 #[path = "held_request_admission/current_calls.rs"]
 mod current_calls;
+#[path = "held_request_admission/speakers.rs"]
+mod speakers;
 
 const TOKEN: &str = "http:held-request-admission";
 #[derive(Default)]
@@ -48,6 +50,7 @@ struct Audit {
     requests: Mutex<Vec<MockModelRequest>>,
     effect_history: Mutex<Option<(std::sync::Weak<SessionRuntime>, String)>>,
     current_at_effect: Mutex<Vec<Value>>,
+    turns: Mutex<Vec<Value>>,
 }
 #[derive(Default)]
 struct Gates {
@@ -112,8 +115,16 @@ fn guarded_tool(audit: Arc<Audit>) -> ToolDefinition {
     });
     tool
 }
-fn prompt_hook(gates: Arc<Gates>) -> HookDefinition {
+fn prompt_hook(audit: Arc<Audit>, gates: Arc<Gates>) -> HookDefinition {
     let mut hook = HookDefinition::default();
+    hook.events.insert(
+        HookEventKey::Event("turn.started"),
+        Arc::new(move |_, ctx| {
+            let caller = json!(ctx.session.session().auth.current);
+            audit.turns.lock().unwrap().push(caller);
+            Box::pin(async { Ok(()) })
+        }),
+    );
     hook.events.insert(
         HookEventKey::Event("input.requested"),
         Arc::new(move |_, _| {
@@ -256,7 +267,7 @@ async fn install_bundle(audit: Arc<Audit>, gates: Arc<Gates>) {
         tool_modules.insert(
             "held-hook".into(),
             adam_compiler::namespace::ModuleNamespace::default_export(
-                adam_definitions::Export::Hook(Arc::new(prompt_hook(gates))),
+                adam_definitions::Export::Hook(Arc::new(prompt_hook(audit, gates))),
             ),
         );
         let manifest = create_compiled_agent_manifest(
@@ -266,7 +277,7 @@ async fn install_bundle(audit: Arc<Audit>, gates: Arc<Gates>) {
                 bindings,
                 tools,
                 hooks: vec![adam_compiler::manifest::CompiledHookDefinition {
-                    event_names: vec!["input.requested".into()],
+                    event_names: vec!["input.requested".into(), "turn.started".into()],
                     export_name: None,
                     logical_path: "hooks/held.rs".into(),
                     slug: "held".into(),
@@ -396,6 +407,17 @@ impl Fixture {
         id: &str,
         who: &str,
         source: &str,
+        payload: DeliverPayload,
+    ) -> AcceptedDeliveryReceipt {
+        self.send_as(id, actor(who), source, Some(TurnPolicy::Queue), payload)
+            .await
+    }
+    async fn send_as(
+        &self,
+        id: &str,
+        auth: SessionAuthContext,
+        source: &str,
+        turn_policy: Option<TurnPolicy>,
         mut payload: DeliverPayload,
     ) -> AcceptedDeliveryReceipt {
         if let Some(UserContent::Text(text)) = &payload.message {
@@ -406,10 +428,10 @@ impl Fixture {
             .dispatch_session(
                 id,
                 SessionCommand::Send(SendCommand {
-                    auth: Some(Some(actor(who))),
+                    auth: Some(Some(auth)),
                     delivery_id: Some(source.into()),
                     idempotency_key: Some(source.into()),
-                    turn_policy: Some(TurnPolicy::Queue),
+                    turn_policy,
                     delivery: Some(ChannelDeliveryMetadata {
                         accepted_deployment_id: Some("fixture:held-admission".into()),
                         channel_kind: "http".into(),
@@ -545,6 +567,7 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
     install_default_model_resolver(Arc::new(MockResolver(model(audit.clone(), gates.clone()))));
     install_bundle(audit.clone(), gates.clone()).await;
     current_calls::check(audit.clone(), gates.clone()).await;
+    speakers::check(audit.clone(), gates.clone()).await;
     for scenario in ["before-prompt-cold", "published-steer", "published-approve"] {
         eprintln!("held admission scenario: {scenario}");
         audit.models.store(0, Ordering::SeqCst);
