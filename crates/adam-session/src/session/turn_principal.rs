@@ -25,11 +25,7 @@ pub fn same_turn_principal(
 fn actor_scope(auth: &SessionAuthContext) -> Vec<(&str, &adam_protocol::AuthAttributeValue)> {
     auth.attributes
         .iter()
-        .filter(|(key, _)| {
-            matches!(key.as_str(), "browser_tenant_id" | "browser_project_id")
-                || (key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
-                || key.ends_with("_organization_id")
-        })
+        .filter(|(key, _)| super::external_turn_auth::scope_attribute(key))
         .map(|(key, value)| (key.as_str(), value))
         .collect()
 }

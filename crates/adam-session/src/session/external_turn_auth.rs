@@ -10,9 +10,12 @@ fn external(auth: &SessionAuthContext) -> bool {
             .any(|key| key.ends_with("_external_grant_id"))
 }
 
-fn scope_attribute(key: &str) -> bool {
+/// Attributes that tell apart people and scopes sharing one principal. A conversation several
+/// people write in names whoever speaks; its owner is sent without a speaker.
+pub(super) fn scope_attribute(key: &str) -> bool {
     matches!(key, "browser_tenant_id" | "browser_project_id")
         || (key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
+        || key.ends_with("_speaker_id")
         || key.ends_with("_organization_id")
 }
 
