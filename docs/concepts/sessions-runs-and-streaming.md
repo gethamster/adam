@@ -221,11 +221,12 @@ A task run has nobody to ask: it fails with the failure as its output, and `sess
 closes the run. A decision that only a person can make (a spent budget, a refused admission)
 is never reissued.
 
-A turn can also fail before its model is called: the agent cannot choose the model
-(`MODEL_SELECTION_FAILED`, failure code `model_choice_failed`), or cannot write its own skill
-files to its sandbox (`SANDBOX_PREPARATION_FAILED`, `sandbox_files_not_written`). In a
-conversation only that turn fails, with the same three events, and the person can send the
-message again. adam does not try another model. eve ends the session here.
+A turn can also fail while it prepares any of its model calls: the agent cannot choose the
+model (`MODEL_SELECTION_FAILED`, failure code `model_choice_failed`), or cannot write its own
+skill files to its sandbox (`SANDBOX_PREPARATION_FAILED`, `sandbox_files_not_written`). In a
+conversation only that turn fails, with the same three events. The results of tools that
+already ran stay in the history, and the person can send a message to continue. adam does not
+try another model. eve ends the session here.
 
 Accepted turn input and model-facing announcements join the authoritative session history before
 provider work. If recovery is exhausted or a call is declined without starting, the failed turn

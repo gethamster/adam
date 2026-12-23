@@ -64,9 +64,11 @@ pub enum FailureCode {
     ModelConfigurationInvalid,
     /// The model call needs a decision that only a person can make.
     ModelAccessRefused,
-    /// The agent could not settle which model to call, so it called none.
+    /// The agent could not settle which model to call, so this step called none. An earlier
+    /// step of the turn may have done work.
     ModelChoiceFailed,
-    /// The agent's own files did not reach its sandbox, so it called no model.
+    /// The agent's own files did not reach its sandbox, so this step called no model. An
+    /// earlier step of the turn may have done work.
     SandboxFilesNotWritten,
 }
 
@@ -128,7 +130,9 @@ impl FailureCode {
             | FailureCode::ModelCallOutcomeUnknown
             | FailureCode::ModelCallUnavailable
             | FailureCode::ModelCallFailed
-            | FailureCode::ModelReplyUnusable => {
+            | FailureCode::ModelReplyUnusable
+            | FailureCode::ModelChoiceFailed
+            | FailureCode::SandboxFilesNotWritten => {
                 "The work done before the call stands. Send a message to continue."
             }
             FailureCode::ModelReplyFiltered => "Change the request, then send it again.",
@@ -143,9 +147,6 @@ impl FailureCode {
             }
             FailureCode::ModelAccessRefused => {
                 "Check the model access and its budget, then send a message to continue."
-            }
-            FailureCode::ModelChoiceFailed | FailureCode::SandboxFilesNotWritten => {
-                "Send your message again."
             }
         }
     }

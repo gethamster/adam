@@ -367,7 +367,7 @@ fn assert_parked_by_a_failed_model_choice(result: &StepResult, collector: &StdAr
 }
 
 /// Adapted: eve ends the session here with `session.failed`. adam fails only the turn, as for a
-/// failed model call, because the person can send the message again.
+/// failed model call, because the person can send a message to continue.
 #[tokio::test]
 async fn parks_the_session_when_no_dynamic_model_selection_is_active() {
     let model = ok_model();
@@ -438,7 +438,7 @@ async fn dispatches_model_selection_with_the_active_turn_id_when_a_continuation_
 }
 
 /// Adapted: eve ends the session here with `session.failed`. adam fails only the turn, as for a
-/// failed model call, because the person can send the message again.
+/// failed model call, because the person can send a message to continue.
 #[tokio::test]
 async fn parks_the_session_when_a_turn_scoped_dynamic_model_resolver_throws() {
     let model = ok_model();

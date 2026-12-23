@@ -1,10 +1,11 @@
-//! What an agent does before it calls its model can fail once: choosing the model, or writing
-//! the agent's own files to its sandbox. Only that turn fails. The person reads what failed and
-//! that they can send the message again, and the next message is answered.
+//! What an agent does before each model call can fail once: choosing the model, or writing the
+//! agent's own files to its sandbox. Only that turn fails, also when a tool of the turn already
+//! acted. The person reads what failed and that they can send a message to continue. The next
+//! message is answered from the same history, so the agent does not act twice.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use adam_channel::adapter::ChannelAdapter;
 use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
@@ -12,12 +13,54 @@ use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_definitions::agent::{AgentDefinition, ModelSelection, StaticModel};
 use adam_definitions::dynamic::DynamicDefinition;
 use adam_definitions::skill::{DynamicSkillResult, SkillDefinition};
+use adam_definitions::tool::{ToolContext, ToolDefinition, ToolOutcome};
 use adam_definitions::{BoxError, BoxFuture, Export};
+use adam_model::mock_authored::MockAuthoredModel;
+use adam_model::{LanguageModel, ModelRequest, ModelResult, ModelStream};
 use adam_protocol::{DeliverPayload, RunMode, SendCommand, SessionCommand, UserContent};
-use adam_test_runtime::{TestApp, TestRuntime, TestSession};
+use adam_test_runtime::{MemorySandboxBackend, TestApp, TestRuntime, TestSession};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-const NEXT: &str = "Send your message again.";
+const NEXT: &str = "The work done before the call stands. Send a message to continue.";
+const TOOL: &str = "open_ticket";
+const OPENED: &str = "Ticket 4711 is open.";
+
+/// The authored mock model, keeping the last prompt it was sent.
+struct RecordingModel(Arc<Mutex<String>>);
+
+impl LanguageModel for RecordingModel {
+    fn provider(&self) -> &str {
+        "recording"
+    }
+    fn model_id(&self) -> &str {
+        "recording"
+    }
+    fn is_mock(&self) -> bool {
+        true
+    }
+    fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        *self.0.lock() = format!("{:?}", request.messages);
+        Box::pin(async { MockAuthoredModel::new("recording").stream(request).await })
+    }
+}
+
+/// A tool that acts once for each call: it counts, and then lets `then` break the next step.
+fn open_ticket(
+    opened: Arc<AtomicUsize>,
+    then: impl Fn() + Send + Sync + 'static,
+) -> ToolDefinition {
+    let schema = json!({ "additionalProperties": false, "properties": {}, "type": "object" });
+    ToolDefinition::new(
+        "Opens a ticket.",
+        schema.as_object().cloned().unwrap_or_default(),
+        Arc::new(move |_input, _context: Arc<dyn ToolContext>| {
+            opened.fetch_add(1, Ordering::SeqCst);
+            then();
+            Box::pin(async { Ok(ToolOutcome::Value(json!(OPENED))) })
+        }),
+    )
+}
 
 /// An agent whose model is chosen for each call. The choice fails while `failures` is not 0.
 fn chosen_model(failures: Arc<AtomicUsize>) -> AgentDefinition {
@@ -65,9 +108,9 @@ fn guidance() -> ProgrammaticAgentModule {
     })
 }
 
-async fn first_message(runtime: &TestRuntime) -> TestSession {
+async fn first_message(runtime: &TestRuntime, text: &str) -> TestSession {
     let message = RunInputMessage {
-        message: Some(UserContent::text("Hello.")),
+        message: Some(UserContent::text(text)),
         ..Default::default()
     };
     runtime
@@ -137,7 +180,7 @@ async fn a_failed_model_choice_fails_only_its_turn() {
     let failures = Arc::new(AtomicUsize::new(0));
     let app = TestApp::named("model-choice").with_agent(chosen_model(failures.clone()));
     let runtime = TestRuntime::start(app).await;
-    let mut session = first_message(&runtime).await;
+    let mut session = first_message(&runtime, "Hello.").await;
     answered(&session.next_turn().await);
 
     failures.store(1, Ordering::SeqCst);
@@ -155,7 +198,7 @@ async fn a_failed_model_choice_on_the_first_message_keeps_the_session() {
     let app = TestApp::named("model-choice-first")
         .with_agent(chosen_model(Arc::new(AtomicUsize::new(1))));
     let runtime = TestRuntime::start(app).await;
-    let mut session = first_message(&runtime).await;
+    let mut session = first_message(&runtime, "Hello.").await;
     let failed = session.next_turn().await;
     let reason = "The model for this conversation could not be chosen.";
     failed_plainly(&failed, "model_choice_failed", reason);
@@ -167,7 +210,7 @@ async fn a_failed_model_choice_on_the_first_message_keeps_the_session() {
 async fn a_refused_sandbox_write_fails_only_its_turn() {
     let app = TestApp::named("sandbox-write").with_module(guidance());
     let runtime = TestRuntime::start(app).await;
-    let mut session = first_message(&runtime).await;
+    let mut session = first_message(&runtime, "Hello.").await;
     answered(&session.next_turn().await);
 
     runtime.sandbox.refuse_writes(1);
@@ -179,5 +222,77 @@ async fn a_refused_sandbox_write_fails_only_its_turn() {
     assert!(!json!(failed).to_string().contains("10.0.0.7"));
     still_open(&runtime, &session).await;
     answered(&send(&runtime, &mut session, "Again.").await);
+    runtime.shutdown().await;
+}
+
+/// The turn's second step fails after its tool acted. The next message is answered from a
+/// history with the first message and the tool's result, and the tool does not run again.
+async fn goes_on_after_the_tool(
+    runtime: &TestRuntime,
+    prompt: &Mutex<String>,
+    opened: &AtomicUsize,
+    (code, reason): (&str, &str),
+) {
+    let mut session = first_message(runtime, &format!("Use the {TOOL} tool.")).await;
+    let failed = session.next_turn().await;
+    failed_plainly(&failed, code, reason);
+    assert!(kinds(&failed).contains(&"action.result"), "{failed:#?}");
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    assert!(!prompt.lock().contains(OPENED), "the second call was made");
+    still_open(runtime, &session).await;
+
+    answered(&send(runtime, &mut session, "Continue.").await);
+    let prompt = prompt.lock().clone();
+    for kept in [
+        format!("Use the {TOOL} tool.").as_str(),
+        OPENED,
+        "Continue.",
+    ] {
+        assert_eq!(prompt.matches(kept).count(), 1, "{kept}: {prompt}");
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_failed_model_choice_after_a_tool_does_not_repeat_the_tool() {
+    let (failures, opened) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+    let prompt = Arc::new(Mutex::new(String::new()));
+    let breaks = failures.clone();
+    let tool = open_ticket(opened.clone(), move || breaks.store(1, Ordering::SeqCst));
+    let app = TestApp::named("model-choice-after-tool")
+        .with_agent(chosen_model(failures.clone()))
+        .with_model(Arc::new(RecordingModel(prompt.clone())))
+        .with_tool(TOOL, tool);
+    let runtime = TestRuntime::start(app).await;
+    let reason = "The model for this conversation could not be chosen.";
+    goes_on_after_the_tool(&runtime, &prompt, &opened, ("model_choice_failed", reason)).await;
+    assert_eq!(failures.load(Ordering::SeqCst), 0);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refused_sandbox_write_after_a_tool_does_not_repeat_the_tool() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let prompt = Arc::new(Mutex::new(String::new()));
+    let sandbox = Arc::new(OnceLock::<Arc<MemorySandboxBackend>>::new());
+    let breaks = sandbox.clone();
+    let tool = open_ticket(opened.clone(), move || {
+        breaks.get().expect("the sandbox").refuse_writes(1);
+    });
+    let app = TestApp::named("sandbox-write-after-tool")
+        .with_module(guidance())
+        .with_model(Arc::new(RecordingModel(prompt.clone())))
+        .with_tool(TOOL, tool);
+    let runtime = TestRuntime::start(app).await;
+    assert!(sandbox.set(runtime.sandbox.clone()).is_ok());
+    let reason = "The agent could not write its working files to its sandbox.";
+    goes_on_after_the_tool(
+        &runtime,
+        &prompt,
+        &opened,
+        ("sandbox_files_not_written", reason),
+    )
+    .await;
+    assert_eq!(runtime.sandbox.refused_writes_left(), 0);
     runtime.shutdown().await;
 }
