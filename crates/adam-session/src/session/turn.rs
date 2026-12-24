@@ -107,7 +107,17 @@ fn turn_step_failure(
     }
 }
 
+#[track_caller]
 fn retained_result_failure(error: &SessionError) -> adam_workflow::StepError {
+    // The saved failure names no cause. The log keeps where it came from, never the error's text,
+    // which may repeat private content.
+    let line = std::panic::Location::caller().line();
+    let refused_at = super::delivery_state::refusal_place(error).unwrap_or_default();
+    tracing::warn!(
+        line,
+        refused_at,
+        "a turn step's result could not be retained"
+    );
     if error.is_execution_ownership_lost() {
         adam_workflow::StepError::OwnershipLost
     } else if super::delivery_publication::is_confirmed_publication_rollback(error) {

@@ -5,6 +5,11 @@ use adam_protocol::JsonValue;
 use adam_workflow::{SharedStore, store::SessionProjectionEntry};
 use std::collections::BTreeMap;
 
+/// The records that settled an approval as approved while its call has not started. A session
+/// that waits for the other answers of a batch settles each approval at once, and the call then
+/// starts in a later step, which must still prove the approval.
+pub(crate) const APPROVED_CALL_SOURCE: &str = "approval-settled-source";
+
 pub(crate) async fn entry(
     store: &SharedStore,
     run: &str,

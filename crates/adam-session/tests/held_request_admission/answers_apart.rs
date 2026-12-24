@@ -4,8 +4,8 @@ use super::*;
 
 pub(super) async fn check(audit: Arc<Audit>, gates: Arc<Gates>) {
     gates.twice.store(true, Ordering::SeqCst);
-    for question in [true, false] {
-        apart(&audit, &gates, question).await;
+    for (question, order) in [(true, [0, 1]), (false, [0, 1]), (false, [1, 0])] {
+        apart(&audit, &gates, question, order).await;
     }
     gates.twice.store(false, Ordering::SeqCst);
     gates.ask.store(false, Ordering::SeqCst);
@@ -29,8 +29,10 @@ fn answer(question: bool, request: &str, text: &str) -> DeliverPayload {
     }
 }
 
-async fn apart(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool) {
-    let case = format!("question={question}");
+/// `order` says which prompt the person answers first. The approved calls always start in the
+/// order of the prompts, so either approval can be the one that an earlier step settled.
+async fn apart(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool, order: [usize; 2]) {
+    let case = format!("question={question} order={order:?}");
     audit.models.store(0, Ordering::SeqCst);
     audit.effects.lock().unwrap().clear();
     audit.policies.lock().unwrap().clear();
@@ -55,7 +57,7 @@ async fn apart(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool) {
     assert_eq!(requests.len(), 2, "{case}: both prompts are open");
     assert_untouched(audit);
 
-    let first = answer(question, &requests[0], "yes");
+    let first = answer(question, &requests[order[0]], "yes");
     fixture.send(&id, "alice", "first", first).await;
     drive(fixture.engine.clone(), id.clone()).await;
     assert_eq!(
@@ -66,7 +68,7 @@ async fn apart(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool) {
     assert!(audit.effects.lock().unwrap().is_empty(), "{case}");
 
     // `drive` also asserts that the session stays usable after the second answer.
-    let second = answer(question, &requests[1], "no");
+    let second = answer(question, &requests[order[1]], "no");
     fixture.send(&id, "alice", "second", second).await;
     drive(fixture.engine.clone(), id.clone()).await;
 

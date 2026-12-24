@@ -307,10 +307,20 @@ pub(crate) fn invalid() -> SessionError {
     let place = std::panic::Location::caller();
     let file = std::path::Path::new(place.file()).file_stem();
     SessionError::message(format!(
-        "The native Session delivery publication could not be verified ({}:{}).",
+        "{REFUSAL}{}:{}).",
         file.unwrap_or_default().display(),
         place.line()
     ))
+}
+
+const REFUSAL: &str = "The native Session delivery publication could not be verified (";
+
+/// The place a refusal names, for a log. Any other error may repeat private content, so it
+/// names nothing.
+pub(crate) fn refusal_place(error: &SessionError) -> Option<String> {
+    let text = error.to_string();
+    let (_, place) = text.split_once(REFUSAL)?;
+    place.split_once(')').map(|(place, _)| place.to_owned())
 }
 
 pub(crate) fn journal_position(record: &SessionJournalRecord) -> usize {
@@ -435,18 +445,34 @@ impl DeliveryState {
         let mut records = BTreeMap::new();
         let mut bindings = cache::ParsedBindings::new();
         let mut interaction_sources = BTreeSet::new();
-        for interaction in &view.terminal.interactions {
-            let Some((entry, value)) = current_working_set::entry(
-                store,
-                run_id,
-                "interaction-source",
-                &interaction.interaction_id,
-            )
-            .await?
+        // An approved call that waits for the rest of its batch still needs the records that
+        // opened and settled its approval.
+        let mut interactions = view
+            .terminal
+            .interactions
+            .iter()
+            .map(|interaction| interaction.interaction_id.clone())
+            .collect::<BTreeSet<_>>();
+        for (entry, value) in current_working_set::entries(
+            store,
+            run_id,
+            current_working_set::APPROVED_CALL_SOURCE,
+            &[],
+        )
+        .await?
+        {
+            let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
+            interaction_sources.insert(key.step_id);
+            interactions.insert(entry.key);
+        }
+        for interaction in &interactions {
+            let Some((entry, value)) =
+                current_working_set::entry(store, run_id, "interaction-source", interaction)
+                    .await?
             else {
                 return Err(invalid());
             };
-            if entry.partition != interaction.interaction_id || entry.active {
+            if entry.partition != *interaction || entry.active {
                 return Err(invalid());
             }
             let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
@@ -1796,6 +1822,12 @@ mod coordinate_tests {
             "{first}"
         );
         assert_ne!(first, missing);
+        assert_eq!(
+            refusal_place(&SessionError::message(first)),
+            Some(format!("delivery_state:{line}"))
+        );
+        let other = SessionError::message("a person's answer (secret)");
+        assert_eq!(refusal_place(&other), None);
     }
 
     #[test]
