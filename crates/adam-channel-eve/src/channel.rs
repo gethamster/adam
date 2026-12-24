@@ -195,19 +195,17 @@ async fn require_session_owner_with_expired_metadata(
     Ok(())
 }
 
-/// Whether `refusal` is only about a session of `caller` that ended and kept no content. The
-/// caller may know that it ended, so that they can go on in a new one.
+/// Whether the refused session is `caller`'s own, which ended and kept no content. The caller may
+/// know that it ended, so that they can go on in a new one.
 async fn owns_expired_session(
     input: &EveChannelInput,
     args: &RouteHandlerArgs,
     session_id: &str,
     caller: &SessionAuthContext,
-    refusal: &ChannelResponse,
 ) -> bool {
-    refusal.status == StatusCode::FORBIDDEN
-        && require_session_owner_with_expired_metadata(input, args, session_id, caller, true)
-            .await
-            .is_ok()
+    require_session_owner_with_expired_metadata(input, args, session_id, caller, true)
+        .await
+        .is_ok()
 }
 
 /// The refusal of a message that the session did not take.
@@ -878,7 +876,9 @@ async fn session_message_route(
     if let Err(response) = require_session_owner(&input, &args, &session_id, &auth_result).await {
         return Ok(if modern {
             delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
-        } else if owns_expired_session(&input, &args, &session_id, &auth_result, &response).await {
+        } else if response.status == StatusCode::FORBIDDEN
+            && owns_expired_session(&input, &args, &session_id, &auth_result).await
+        {
             session_not_active(false)
         } else {
             response
