@@ -66,15 +66,16 @@ fn has_resolving_session_limit_input(
 ) -> bool {
     let current = crate::approval_delivery_coordinator::current_responder();
     batch.requests.iter().all(|request| {
-        let matches = |response: &InputResponse, responder| {
-            response.request_id == request.request_id
-                && matches!(response.option_id.as_deref(), Some("continue" | "stop"))
-                && crate::approval_delivery_coordinator::session_limit_answer_matches_requester(
-                    session,
-                    &request.request_id,
-                    responder,
-                )
-        };
+        let matches =
+            |response: &InputResponse, responder: Option<&adam_protocol::SessionAuthContext>| {
+                response.request_id == request.request_id
+                    && matches!(response.option_id.as_deref(), Some("continue" | "stop"))
+                    && crate::approval_delivery_coordinator::session_limit_answer_matches_requester(
+                        session,
+                        &request.request_id,
+                        responder,
+                    )
+            };
         let mut attributed = input
             .attributed_input_responses
             .iter()
@@ -85,11 +86,23 @@ fn has_resolving_session_limit_input(
             // Explicit wrappers, including anonymous attribution, never inherit ambient auth.
             attributed.any(|entry| matches(&entry.response, entry.auth.as_ref()))
         } else {
+            let carriers = input.session_delivery_carriers.as_deref();
             input
                 .input_responses
                 .iter()
                 .flatten()
-                .any(|response| matches(response, current.as_ref()))
+                .enumerate()
+                .any(|(index, response)| {
+                    matches(
+                        response,
+                        crate::approval_delivery_coordinator::plain_responder(
+                            carriers,
+                            index,
+                            current.clone(),
+                        )
+                        .as_ref(),
+                    )
+                })
         }
     })
 }
