@@ -60,6 +60,9 @@ pub mod turn_step_result;
 pub mod turn_step_types;
 pub(crate) mod workflow_authorizations;
 
+#[cfg(feature = "test-seams")]
+pub use turn_step_codec::read_saved_result_for_test;
+
 use adam_context::keys::RuntimeModelReference;
 use adam_harness::messages::validate_harness_model_messages;
 use adam_harness::types::{CompactionConfig, HarnessSession, SessionAgent, SessionToolDefinition};

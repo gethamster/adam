@@ -28,6 +28,8 @@ use adam_protocol::{
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
 use adam_session::node_step::install_default_model_resolver;
+use adam_session::session::read_saved_result_for_test;
+use adam_session::session::turn_step_types::DurableStepResult;
 use adam_session::workflow_registry::register_session_workflows;
 use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
 use adam_workflow::{
@@ -365,9 +367,8 @@ impl Fixture {
         }
         events
     }
-    pub(super) async fn current_pending(&self, session: &str) -> Vec<Value> {
-        // Read the actual latest committed turnStep result in dense workflow-event order.
-        // Historical input.requested events alone cannot prove current answerability.
+    /// The latest committed turnStep result in dense workflow-event order.
+    async fn latest_turn_step(&self, session: &str) -> DurableStepResult {
         let mut slot = 0;
         let mut latest = None;
         loop {
@@ -388,16 +389,18 @@ impl Fixture {
                 } = event.data
                     && name == "turnStep"
                 {
-                    latest = Some(
-                        serde_json::from_value::<
-                            adam_session::session::turn_step_types::DurableStepResult,
-                        >(result)
-                        .expect("typed committed native turnStep result"),
-                    );
+                    latest = Some(result);
                 }
             }
         }
-        let committed = latest.expect("at least one committed actual turnStep");
+        let saved = latest.expect("at least one committed actual turnStep");
+        read_saved_result_for_test(&*self.store, session, saved)
+            .await
+            .expect("typed committed native turnStep result")
+    }
+    pub(super) async fn current_pending(&self, session: &str) -> Vec<Value> {
+        // Historical input.requested events alone cannot prove current answerability.
+        let committed = self.latest_turn_step(session).await;
         let state = &committed.fields.session_state;
         assert_eq!(state.session_id, session);
         adam_harness::pending_input_batches::get_pending_input_batches(state.session_state())
@@ -456,36 +459,7 @@ impl Fixture {
     }
 
     pub(super) async fn whole_snapshot(&self, session: &str) -> Value {
-        let mut slot = 0;
-        let mut latest = None;
-        loop {
-            let events = self
-                .store
-                .list_events(session, slot, 256)
-                .await
-                .expect("actual owning journal");
-            if events.is_empty() {
-                break;
-            }
-            for event in events {
-                slot = event.slot;
-                assert!(slot < 4096, "bounded private journal");
-                if let adam_workflow::model::EventData::StepCompleted {
-                    step_name: Some(name),
-                    result,
-                } = event.data
-                    && name == "turnStep"
-                {
-                    latest = Some(
-                        serde_json::from_value::<
-                            adam_session::session::turn_step_types::DurableStepResult,
-                        >(result)
-                        .expect("actual typed committed turnStep"),
-                    );
-                }
-            }
-        }
-        let committed = latest.expect("committed native turnStep");
+        let committed = self.latest_turn_step(session).await;
         let fields = committed.fields;
         let state = fields.session_state.session_state();
         let pending = adam_harness::authorization::get_pending_authorization(state);
