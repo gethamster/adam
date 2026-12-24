@@ -104,6 +104,27 @@ async fn get_query(
         .unwrap()
 }
 
+async fn message(
+    state: Arc<AppState>,
+    id: &str,
+    owner: &str,
+    body: JsonValue,
+) -> (StatusCode, String) {
+    let response = adam_host::dispatch::mount(state)
+        .oneshot(
+            Request::post(format!("/eve/v1/session/{id}"))
+                .header("x-test-owner", owner)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
 async fn stores() -> Vec<(SharedStore, Option<tempfile::TempDir>)> {
     let directory = tempfile::tempdir().unwrap();
     let sqlite = SqliteStore::open(directory.path().join("retention.db"))
@@ -312,6 +333,31 @@ async fn private_session_creation_selects_zero_and_expires_through_actual_http_h
                 .unwrap()["code"],
                 "session_expired"
             );
+        }
+        // A message or an answer to the ended session: its owner hears that it ended and can go
+        // on in a new one. Nobody else learns that it existed, and none of its content returns.
+        for body in [
+            json!({"message":"more"}),
+            json!({"inputResponses":[{"requestId":"question-1","optionId":"yes"}]}),
+        ] {
+            let (status, text) = message(app.clone(), &id, "owner", body.clone()).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{text}");
+            assert_eq!(
+                serde_json::from_str::<JsonValue>(&text).unwrap(),
+                json!({"code":"session_not_active","error":"The session is no longer active.","ok":false})
+            );
+            for (id, caller) in [
+                (id.as_str(), "other"),
+                (id.as_str(), "anonymous"),
+                ("missing-run", "owner"),
+            ] {
+                let (status, text) = message(app.clone(), id, caller, body.clone()).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{caller} {id}: {text}");
+                assert_eq!(
+                    serde_json::from_str::<JsonValue>(&text).unwrap()["error"],
+                    "Session access denied."
+                );
+            }
         }
     }
 }

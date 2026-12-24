@@ -2105,17 +2105,7 @@ impl adam_harness::usage_handoff::SessionDeliveryDecisionSink
             adam_workflow::EventData::HookReceived { payload, .. } => payload.get("auth"),
             _ => None,
         };
-        let actual_auth = match &decision.carrier {
-            adam_harness::usage_handoff::SessionDeliveryCarrierSelection::AttributedResponse {
-                index,
-            } => input
-                .attributed_input_responses
-                .as_ref()
-                .and_then(|responses| responses.get(*index))
-                .map(|entry| &entry.auth),
-            _ => input.message_auth.as_ref(),
-        };
-        if let Some(actual) = actual_auth
+        if let Some(actual) = carried_auth(input, selector)
             && serde_json::to_value(actual)
                 .ok()
                 .as_ref()
@@ -2128,6 +2118,96 @@ impl adam_harness::usage_handoff::SessionDeliveryDecisionSink
         }
         self.0.decisions.lock().push(decision);
         Ok(())
+    }
+}
+
+/// The sign-in recorded with the carrier `selector` names. An answer never takes the sign-in of
+/// text that joined the same step: one person's details may change between the two deliveries.
+fn carried_auth<'a>(
+    input: &'a adam_protocol::StepInput,
+    selector: &adam_protocol::SessionDeliveryCarrier,
+) -> Option<&'a Option<adam_protocol::SessionAuthContext>> {
+    input
+        .session_delivery_carriers
+        .iter()
+        .flat_map(|carriers| &carriers.attributed_responses)
+        .zip(input.attributed_input_responses.iter().flatten())
+        .find(|(carrier, _)| carrier.as_ref() == Some(selector))
+        .map(|(_, entry)| &entry.auth)
+        .or_else(|| {
+            (selector.kind == adam_protocol::SessionDeliveryCarrierKind::Message)
+                .then_some(input.message_auth.as_ref())
+                .flatten()
+        })
+}
+
+#[cfg(test)]
+mod carried_auth_tests {
+    use super::*;
+    use adam_protocol::{
+        AttributedInputResponse, InputResponse, SessionAuthContext, SessionDeliveryCarrier,
+        SessionDeliveryCarrierKind, SessionDeliveryCarriers, StepInput,
+    };
+
+    fn signed(revision: &str) -> Option<SessionAuthContext> {
+        serde_json::from_value(serde_json::json!({
+            "attributes": {"revision": revision}, "authenticator": "test",
+            "principalId": "alice", "principalType": "user"
+        }))
+        .unwrap()
+    }
+
+    fn carrier(
+        event: &str,
+        kind: SessionDeliveryCarrierKind,
+        response_index: Option<usize>,
+    ) -> SessionDeliveryCarrier {
+        SessionDeliveryCarrier {
+            source_event_id: event.into(),
+            payload_index: 0,
+            response_index,
+            kind,
+        }
+    }
+
+    #[test]
+    fn an_answer_keeps_its_own_sign_in_beside_text_signed_later() {
+        let text = carrier("text", SessionDeliveryCarrierKind::Message, None);
+        let answer = carrier("answer", SessionDeliveryCarrierKind::InputResponse, Some(0));
+        let response = InputResponse {
+            request_id: "question".into(),
+            option_id: Some("yes".into()),
+            text: None,
+        };
+        let input = StepInput {
+            message: Some("also check the tests".into()),
+            message_auth: Some(signed("new")),
+            input_responses: Some(vec![response.clone()]),
+            attributed_input_responses: Some(vec![AttributedInputResponse {
+                auth: signed("old"),
+                source_delivery_id: None,
+                response,
+            }]),
+            session_delivery_carriers: Some(Box::new(SessionDeliveryCarriers {
+                plain_responses: vec![Some(answer.clone())],
+                attributed_responses: vec![Some(answer.clone())],
+                message: Some(text.clone()),
+            })),
+            ..Default::default()
+        };
+        assert_eq!(carried_auth(&input, &answer), Some(&signed("old")));
+        assert_eq!(carried_auth(&input, &text), Some(&signed("new")));
+        // An approval's answer has left the step input before the approval is decided.
+        let decided = StepInput {
+            input_responses: None,
+            attributed_input_responses: None,
+            session_delivery_carriers: Some(Box::new(SessionDeliveryCarriers {
+                message: Some(text),
+                ..Default::default()
+            })),
+            ..input
+        };
+        assert_eq!(carried_auth(&decided, &answer), None);
     }
 }
 

@@ -288,6 +288,20 @@ pub(crate) fn current_responder() -> Option<SessionAuthContext> {
     })
 }
 
+/// The person who gave the plain answer at `index`. `ambient`, the person this step runs for,
+/// stands in only for an answer without a recorded delivery. An answer that names its delivery
+/// but lost that delivery's sign-in may come from somebody else, so it belongs to nobody.
+pub(crate) fn plain_responder(
+    carriers: Option<&adam_protocol::SessionDeliveryCarriers>,
+    index: usize,
+    ambient: Option<SessionAuthContext>,
+) -> Option<SessionAuthContext> {
+    let delivered = carriers
+        .and_then(|carriers| carriers.plain_responses.get(index))
+        .is_some_and(Option::is_some);
+    ambient.filter(|_| !delivered)
+}
+
 fn callback_responder() -> Option<SessionAuthContext> {
     build_callback_context()
         .ok()
@@ -818,6 +832,14 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         let gate_input = step_input
             .as_ref()
             .expect("delivered responses have an input");
+        let plain = |ambient| match &carrier {
+            SessionDeliveryCarrierSelection::PlainResponse { index } => plain_responder(
+                gate_input.session_delivery_carriers.as_deref(),
+                *index,
+                ambient,
+            ),
+            _ => None,
+        };
         let record = |outcome| {
             record_delivery_decision(
                 gate_input,
@@ -842,7 +864,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                 let responder = if attributed {
                     attributed_responder.clone()
                 } else {
-                    current_responder()
+                    plain(current_responder())
                 };
                 if !session_limit_answer_matches_requester(
                     &session,
@@ -878,7 +900,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             let responder = if attributed {
                 attributed_responder.clone()
             } else {
-                current_responder()
+                plain(current_responder())
             };
             let requester = pending_input_requester(session.state.as_ref(), &response.request_id);
             if requester.is_some() && responder.is_none() {
@@ -982,7 +1004,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         let responder = if attributed {
             attributed_responder.clone()
         } else {
-            callback_responder()
+            plain(callback_responder())
         };
         let Some(responder) = responder.filter(|auth| auth.principal_type != "anonymous") else {
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
@@ -1086,7 +1108,11 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             observe(
                 SessionDeliveryCarrierSelection::PlainResponse { index },
                 response,
-                current_responder(),
+                plain_responder(
+                    input.session_delivery_carriers.as_deref(),
+                    index,
+                    current_responder(),
+                ),
             )?;
         }
         for (index, entry) in input
@@ -1717,7 +1743,7 @@ fn project_nonapproval_responses(
                     && session_limit_answer_matches_requester(
                         session,
                         &response.request_id,
-                        current.as_ref(),
+                        plain_responder(carriers.as_deref(), index, current.clone()).as_ref(),
                     ));
             if keep {
                 kept_positions.push(index);
@@ -2635,6 +2661,84 @@ mod session_limit_authority_tests {
         )
         .unwrap();
         assert_eq!(projected.input_responses, Some(vec![response("budget")]));
+    }
+
+    /// A plain answer that names the delivery it came with, but lost that delivery's sign-in.
+    fn unsigned_delivery(option: &str) -> StepInput {
+        StepInput {
+            input_responses: Some(vec![InputResponse {
+                option_id: Some(option.into()),
+                ..response("budget")
+            }]),
+            session_delivery_carriers: Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+                plain_responses: vec![Some(adam_protocol::SessionDeliveryCarrier {
+                    source_event_id: "event-signed-by-bob".into(),
+                    payload_index: 0,
+                    kind: adam_protocol::SessionDeliveryCarrierKind::InputResponse,
+                    response_index: Some(0),
+                })],
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_budget_answer_without_its_own_sign_in_is_not_credited_to_the_steps_person() {
+        let request = request("session-limit");
+        adam_context::scoped(context(Some(actor("alice"))), async {
+            let session = pending(request.clone());
+            let input = unsigned_delivery("continue");
+            let projected = project_nonapproval_responses(
+                &session,
+                Some(input.clone()),
+                std::slice::from_ref(&request),
+            )
+            .unwrap();
+            assert_eq!(projected.input_responses, Some(vec![]));
+            let carriers = projected.session_delivery_carriers.unwrap();
+            assert!(carriers.plain_responses.is_empty());
+
+            // Kept for later, it neither wakes the talk nor hides the prompt from Alice.
+            let queued = crate::pending_input_batches::queue_deferred_step_input(&session, &input);
+            assert!(!crate::input_requests::has_runnable_deferred_step_input(&queued).unwrap());
+            assert_eq!(
+                crate::prompt_selection::next_request(&queued).unwrap(),
+                Some(request.clone())
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_approval_without_its_own_sign_in_is_not_credited_to_the_steps_person() {
+        let request = request("tool-approval");
+        adam_context::scoped(context(Some(actor("alice"))), async {
+            let session = pending(request);
+            let tools = HarnessToolMap::new();
+            let unsigned = unsigned_delivery("approve");
+            let refused = coordinate_approval_delivery(1, &session, Some(&unsigned), &tools)
+                .await
+                .unwrap();
+            assert_eq!(refused.feedback, [UNAUTHENTICATED_APPROVAL_FEEDBACK]);
+            let settled = |session: &HarnessSession| {
+                get_approval_audit_state(session.state.as_ref())
+                    .settlements
+                    .len()
+            };
+            assert_eq!(settled(&refused.session), 0);
+
+            // Alice's own answer, sent without a recorded delivery, still decides it.
+            let own = StepInput {
+                session_delivery_carriers: None,
+                ..unsigned
+            };
+            let accepted = coordinate_approval_delivery(1, &session, Some(&own), &tools)
+                .await
+                .unwrap();
+            assert_eq!(settled(&accepted.session), 1);
+        })
+        .await;
     }
 
     #[test]
