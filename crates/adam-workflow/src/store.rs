@@ -587,6 +587,14 @@ pub struct SessionDeliveryView {
     pub events: Vec<Event>,
 }
 
+/// The deliveries that selected native events registered, settled ones included, with those
+/// events.
+#[derive(Clone, Debug, Default)]
+pub struct SessionRegisteredSources {
+    pub deliveries: Vec<SessionTerminalDelivery>,
+    pub events: Vec<Event>,
+}
+
 /// Native records derive their identity from the event committed by this same transaction.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2864,6 +2872,17 @@ pub trait WorldStore: Send + Sync + 'static {
         _include_completed: bool,
     ) -> BoxFuture<'a, StoreResult<Option<SessionDeliveryView>>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Reads the deliveries that at most 500 named native events registered. The current view
+    /// leaves out a settled delivery; a caller that still holds its answer names it here.
+    /// Stores without a current view keep every delivery in the verified audit instead.
+    fn session_registered_sources<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _event_ids: &'a [String],
+    ) -> BoxFuture<'a, StoreResult<SessionRegisteredSources>> {
+        Box::pin(async { Ok(SessionRegisteredSources::default()) })
     }
 
     /// Resolve only explicitly referenced native sources, without decoding unrelated steps.

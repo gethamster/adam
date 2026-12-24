@@ -840,6 +840,54 @@ impl DeliveryState {
         }
     }
 
+    /// Adds the deliveries of answers that the session still holds. A delivery settles as soon
+    /// as its turn waits, and the current view then leaves it out, but its answer may be decided
+    /// later: after a sign-in, or together with the other answers of its batch.
+    pub(crate) async fn include_held_answers(
+        &mut self,
+        store: &SharedStore,
+        held: &[adam_protocol::SessionDeliveryCarrier],
+    ) -> SessionResult<()> {
+        let missing = held
+            .iter()
+            .filter(|carrier| {
+                self.origin_ids(&[DeliveryOrigin {
+                    event_id: carrier.source_event_id.clone(),
+                    payload_index: carrier.payload_index,
+                    selected_index: 0,
+                    response_indices: Vec::new(),
+                }])
+                .is_err()
+            })
+            .map(|carrier| carrier.source_event_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        for ids in missing.chunks(500) {
+            let found = store
+                .session_registered_sources(&self.terminal.session_run_id, ids)
+                .await?;
+            for delivery in found.deliveries {
+                if !self
+                    .terminal
+                    .deliveries
+                    .iter()
+                    .any(|known| known.delivery_id == delivery.delivery_id)
+                {
+                    self.terminal.deliveries.push(delivery);
+                }
+            }
+            let events = std::sync::Arc::make_mut(&mut self.events);
+            for event in found.events {
+                if !events.iter().any(|known| known.slot == event.slot) {
+                    events.push(event);
+                }
+            }
+            events.sort_by_key(|event| event.slot);
+        }
+        Ok(())
+    }
+
     pub(crate) fn origin_ids(&self, origins: &[DeliveryOrigin]) -> SessionResult<Vec<String>> {
         let mut ids = Vec::new();
         for origin in origins {

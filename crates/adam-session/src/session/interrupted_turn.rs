@@ -103,11 +103,16 @@ pub(crate) async fn recover(
                 crate::inline_completion::authorization::validate_session(&log, Some(&step.run_id))
                     .await
                     .map_err(fatal)?;
+                let held_answers =
+                    adam_harness::approval_delivery_coordinator::held_answer_carriers(
+                        retained.fields.session_state.session_state(),
+                    );
                 let publication = super::delivery_publication::DeliveryCapture::prepare(
                     &step,
                     &payload,
                     &[],
                     false,
+                    &held_answers,
                 )
                 .await
                 .map_err(fatal)?;

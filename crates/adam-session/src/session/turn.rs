@@ -878,6 +878,10 @@ impl SessionExecution {
                     })?;
                     checkpoint.begin_evaluation().await
                         .map_err(|error| retained_result_failure(&error))?;
+                    let held_answers =
+                        adam_harness::approval_delivery_coordinator::held_answer_carriers(
+                            journal.session_state.session_state(),
+                        );
                     let publication = super::delivery_publication::DeliveryCapture::prepare(
                         &step,
                         &payload,
@@ -892,6 +896,7 @@ impl SessionExecution {
                             .input
                             .as_ref()
                             .is_some_and(|input| input.control.is_some()),
+                        &held_answers,
                     )
                     .await
                     .map_err(super::delivery_publication::step_error)?;

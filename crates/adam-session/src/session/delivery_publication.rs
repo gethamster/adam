@@ -647,14 +647,19 @@ impl DeliveryCapture {
         input: &'a JsonValue,
         origins: &'a [super::delivery_state::DeliveryOrigin],
         consume: bool,
+        held: &'a [adam_protocol::SessionDeliveryCarrier],
     ) -> futures::future::BoxFuture<'a, SessionResult<Option<Self>>> {
         Box::pin(async move {
             begin_step(step, input, origins, consume, &[], u64::MAX).await?;
-            Self::open(step, input).await
+            Self::open(step, input, held).await
         })
     }
 
-    pub(crate) async fn open(step: &StepCtx, input: &JsonValue) -> SessionResult<Option<Self>> {
+    async fn open(
+        step: &StepCtx,
+        input: &JsonValue,
+        held: &[adam_protocol::SessionDeliveryCarrier],
+    ) -> SessionResult<Option<Self>> {
         let Some(mut state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
             return Ok(None);
         };
@@ -720,6 +725,9 @@ impl DeliveryCapture {
                 .await?
                 .ok_or_else(|| invalid())?;
         }
+        state
+            .include_held_answers(step.engine.store(), held)
+            .await?;
         let provider_available = NativeCallProjection::fold(&state)?.covered()
             && state
                 .provider_call_prefix_complete(step.engine.store())

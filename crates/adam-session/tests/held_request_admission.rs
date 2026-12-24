@@ -1,7 +1,7 @@
 //! Actual Queue admission before and after native prompt publication, through SQLite reopen.
 //!
-//! `held_request_changed_sign_in` and `held_request_earlier_speakers` run more cases on the same
-//! fixture, each in a program of its own so that they run side by side.
+//! `held_request_answers_apart`, `held_request_changed_sign_in` and `held_request_earlier_speakers`
+//! run more cases on the same fixture, each in a program of its own so that they run side by side.
 #[path = "held_request_admission/current_calls.rs"]
 mod current_calls;
 #[path = "held_request_admission/fixture.rs"]

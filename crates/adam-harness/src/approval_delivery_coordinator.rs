@@ -46,13 +46,17 @@ use crate::authorization::{
 use crate::dynamic_tools::build_response_authorization_tools;
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_request_class::is_approval_request;
-use crate::pending_input_batches::{get_pending_input_batches, pending_input_requester};
+use crate::pending_input_batches::{
+    DEFERRED_STEP_INPUT_KEY, get_pending_input_batches, get_pending_input_request_ids,
+    pending_input_requester,
+};
 use crate::tool_auth::{
     build_approval_response_authorization, handle_approval_response_policy_error,
 };
 use crate::types::{
     HarnessSession, HarnessToolMap, InputTextPolicy, PrepareApprovalTurnFn,
-    ResolveStepDynamicToolsFn, ResolveStepDynamicToolsInput, StepInput,
+    ResolveStepDynamicToolsFn, ResolveStepDynamicToolsInput, SessionStateMap, StepInput,
+    state_entry,
 };
 
 use crate::usage_handoff::{
@@ -82,6 +86,42 @@ fn approval_carriers(
         })
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+/// Where the answers came from that the session holds for a later step: answers to approvals
+/// that are not decided yet, for example because of a sign-in, and answers that wait for the
+/// rest of their batch. Malformed state is reported by the step that uses it.
+pub fn held_answer_carriers(
+    state: Option<&SessionStateMap>,
+) -> Vec<adam_protocol::SessionDeliveryCarrier> {
+    let open_requests = get_pending_input_request_ids(state);
+    let open_candidates: HashSet<String> = get_approval_audit_state(state)
+        .active_candidates
+        .into_iter()
+        .map(|candidate| candidate.candidate_id)
+        .collect();
+    let approvals = state_entry(state, DELIVERY_APPROVAL_CARRIERS)
+        .and_then(|value| {
+            serde_json::from_value::<std::collections::BTreeMap<String, ApprovalDeliveryCarrier>>(
+                value.clone(),
+            )
+            .ok()
+        })
+        .unwrap_or_default();
+    let deferred = state_entry(state, DEFERRED_STEP_INPUT_KEY)
+        .and_then(|value| serde_json::from_value::<StepInput>(value.clone()).ok())
+        .and_then(|input| input.session_delivery_carriers)
+        .unwrap_or_default();
+    approvals
+        .into_iter()
+        .filter(|(key, saved)| {
+            open_candidates.contains(key) || open_requests.contains(&saved.response.request_id)
+        })
+        .map(|(_, saved)| saved.selector)
+        .chain(deferred.plain_responses.into_iter().flatten())
+        .chain(deferred.attributed_responses.into_iter().flatten())
+        .chain(deferred.message)
+        .collect()
 }
 
 fn retain_approval_carrier(
@@ -2681,6 +2721,42 @@ mod session_limit_authority_tests {
             })),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_held_answer_names_its_delivery_until_its_request_closes() {
+        let request = request("tool-approval");
+        adam_context::scoped(context(Some(actor("alice"))), async {
+            let session = pending(request);
+            let input = unsigned_delivery("approve");
+            let held = |session: &HarnessSession| {
+                held_answer_carriers(session.state.as_ref())
+                    .into_iter()
+                    .map(|carrier| carrier.source_event_id)
+                    .collect::<Vec<_>>()
+            };
+            assert!(held(&session).is_empty());
+
+            let approved = retain_approval_carrier(
+                session,
+                "settled:budget".into(),
+                &input,
+                &SessionDeliveryCarrierSelection::PlainResponse { index: 0 },
+                &input.input_responses.as_ref().unwrap()[0],
+                None,
+            )
+            .unwrap();
+            assert_eq!(held(&approved), ["event-signed-by-bob"]);
+
+            let batches = get_pending_input_batches(approved.state.as_ref());
+            let closed =
+                crate::pending_input_batches::remove_pending_input_batches(&approved, &batches);
+            assert!(held(&closed).is_empty());
+
+            let queued = crate::pending_input_batches::queue_deferred_step_input(&closed, &input);
+            assert_eq!(held(&queued), ["event-signed-by-bob"]);
+        })
+        .await;
     }
 
     #[tokio::test]
