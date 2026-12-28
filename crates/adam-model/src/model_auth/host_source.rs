@@ -25,3 +25,19 @@ pub(crate) fn source(provider: &str) -> crate::ModelResult<Option<Arc<dyn ModelC
         }),
     }
 }
+
+/// The current value of a key variable, or `None` when the host has none.
+pub type HostKeyLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+static KEY_LOOKUP: RwLock<Option<HostKeyLookup>> = RwLock::new(None);
+
+/// Install a lookup for keys the host receives while the process runs. Only a model instance
+/// that names its key variable (`api_key_env`) uses it, and only when the environment the
+/// resolver was built with lacks that variable. Without a lookup, or without an answer, such an
+/// instance is refused as before.
+pub fn install_host_key_lookup(lookup: Option<HostKeyLookup>) {
+    *KEY_LOOKUP.write() = lookup;
+}
+pub(crate) fn key(env: &str) -> Option<String> {
+    let lookup = KEY_LOOKUP.read().clone()?;
+    lookup(env).filter(|key| !key.trim().is_empty())
+}

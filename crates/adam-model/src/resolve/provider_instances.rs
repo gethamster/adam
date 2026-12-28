@@ -54,7 +54,7 @@ impl DefaultModelResolver {
             .and_then(|instance| instance.api_key_env.as_deref())
             .unwrap_or(env);
         let auth = match instance.and_then(|instance| instance.api_key_env.as_deref()) {
-            Some(env) => self.credentials.var(env).map(ModelAuth::ApiKey),
+            Some(env) => self.named_key(env),
             None => self.direct_auth(env),
         }
         .ok_or_else(|| self.missing_key(provider, selected_env))?;
@@ -133,6 +133,7 @@ impl DefaultModelResolver {
             let env = instance.api_key_env.as_deref().unwrap_or(AZURE_API_KEY_ENV);
             AzureAuthentication::ApiKey(
                 self.direct_auth(env)
+                    .or_else(|| self.named_key(instance.api_key_env.as_deref()?))
                     .ok_or_else(|| self.missing_key("Azure", env))?,
             )
         };
