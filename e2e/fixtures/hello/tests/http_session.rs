@@ -481,6 +481,32 @@ fn phase_3_http_session_gate() {
     restarted.kill();
 }
 
+/// An agent built with plain `adam build` answers on the stack its own runtime gives it. The
+/// managed test run sets `RUST_MIN_STACK` to 16 MiB, which an ordinary shell does not, so a turn
+/// that overflows the default stack would pass there. 1 MiB is less than an unoptimised turn
+/// needs on any platform: the turn completes only when the program sets its own size.
+#[cfg(debug_assertions)]
+#[test]
+fn an_unoptimised_agent_brings_its_own_stack() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("adam.db");
+    let small = [("RUST_MIN_STACK", (1024 * 1024).to_string())];
+    let mut server = start_server(free_port(), &db, "stack", &small);
+    let created = post_json(&server, "/eve/v1/session", r#"{"message":"echo pong"}"#);
+    assert_eq!(created.status(), 202, "{}", created.body);
+    let stream = await_waiting(&server, &session_id(&created), 1, 30);
+    assert!(
+        stream.event_types().contains(&"turn.completed".to_string()),
+        "{:?}",
+        stream.event_types()
+    );
+    assert!(
+        server.child.try_wait().expect("server status").is_none(),
+        "the server stopped\n--- server log ---\n{}",
+        server.logs()
+    );
+}
+
 /// A short `limits.sessionTimeoutMs` drives the session down its timeout path.
 #[test]
 fn session_timeout_ends_the_session() {
