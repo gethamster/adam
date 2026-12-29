@@ -545,6 +545,14 @@ async fn context_limit_names_what_filled_the_context_when_the_server_refuses_the
             "A long message. ".repeat(1_000),
             "conversation_too_long",
         ),
+        (
+            "a large first message is smaller than the instructions, and a short one can fit",
+            None,
+            long.as_str(),
+            vec![],
+            "A long message. ".repeat(400),
+            "conversation_too_long",
+        ),
     ] {
         let model = ScriptedModel::new(|_, _| {
             Err(adam_model::http::api_error(

@@ -195,6 +195,31 @@ async fn require_session_owner_with_expired_metadata(
     Ok(())
 }
 
+/// Whether the refused session is `caller`'s own, which ended and kept no content. The caller may
+/// know that it ended, so that they can go on in a new one.
+async fn owns_expired_session(
+    input: &EveChannelInput,
+    args: &RouteHandlerArgs,
+    session_id: &str,
+    caller: &SessionAuthContext,
+) -> bool {
+    require_session_owner_with_expired_metadata(input, args, session_id, caller, true)
+        .await
+        .is_ok()
+}
+
+/// The refusal of a message that the session did not take.
+fn session_not_active(retryable: bool) -> ChannelResponse {
+    no_store(ChannelResponse::json(
+        StatusCode::CONFLICT,
+        &serde_json::json!({
+            "code": if retryable { "session_not_ready" } else { "session_not_active" },
+            "error": if retryable { "The session is not ready to accept messages yet." } else { "The session is no longer active." },
+            "ok": false,
+        }),
+    ))
+}
+
 async fn session_request_auth(
     request: &ChannelRequest,
     auth: &[AuthFn],
@@ -848,15 +873,17 @@ async fn session_message_route(
     let modern = try_response!(delivery_profile(&request));
     let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
-    try_response!(
-        require_session_owner(&input, &args, &session_id, &auth_result)
-            .await
-            .map_err(|response| if modern {
-                delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
-            } else {
-                response
-            })
-    );
+    if let Err(response) = require_session_owner(&input, &args, &session_id, &auth_result).await {
+        return Ok(if modern {
+            delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
+        } else if response.status == StatusCode::FORBIDDEN
+            && owns_expired_session(&input, &args, &session_id, &auth_result).await
+        {
+            session_not_active(false)
+        } else {
+            response
+        });
+    }
     let payload = try_response!(parse_json_request(&request).map_err(|response| if modern {
         delivery_rejection(response, "DELIVERY_INVALID_INPUT")
     } else {
@@ -1006,15 +1033,7 @@ async fn session_message_route(
             receipt.as_ref(),
         )),
         SessionSendCommandResult::SessionNotActive { retryable } => {
-            let retryable = retryable == Some(true);
-            Ok(no_store(ChannelResponse::json(
-                StatusCode::CONFLICT,
-                &serde_json::json!({
-                    "code": if retryable { "session_not_ready" } else { "session_not_active" },
-                    "error": if retryable { "The session is not ready to accept messages yet." } else { "The session is no longer active." },
-                    "ok": false,
-                }),
-            )))
+            Ok(session_not_active(retryable == Some(true)))
         }
     }
 }

@@ -278,6 +278,15 @@ impl DefaultModelResolver {
             .then(|| ModelAuth::Source(Arc::new(DirectKeySource::new(provider))))
     }
 
+    /// The key an instance names: from this resolver's environment, else from the host, which
+    /// can receive one after the process started.
+    fn named_key(&self, env: &str) -> Option<ModelAuth> {
+        self.credentials
+            .var(env)
+            .or_else(|| crate::model_auth::host_source::key(env))
+            .map(ModelAuth::ApiKey)
+    }
+
     /// Resolves a bare `provider/model` id.
     pub fn resolve_gateway_id(&self, id: &str) -> ModelResult<SharedModel> {
         crate::host_model::deny_bare_id()?;
@@ -404,9 +413,7 @@ impl DefaultModelResolver {
         let key = |default_env: &str| -> ModelResult<ModelAuth> {
             match instance.api_key_env.as_deref() {
                 Some(env) => self
-                    .credentials
-                    .var(env)
-                    .map(ModelAuth::ApiKey)
+                    .named_key(env)
                     .ok_or_else(|| self.missing_key(&instance.provider, env)),
                 None => self
                     .direct_auth(default_env)
@@ -572,8 +579,8 @@ impl DefaultModelResolver {
                 let api_key = instance
                     .api_key_env
                     .as_deref()
-                    .and_then(|env| self.credentials.var(env))
-                    .unwrap_or_default();
+                    .and_then(|env| self.named_key(env))
+                    .unwrap_or_else(|| ModelAuth::ApiKey(String::new()));
                 Arc::new(
                     OpenAiChatModel::new(&instance.model_id, api_key)
                         .with_base_url(base_url)
