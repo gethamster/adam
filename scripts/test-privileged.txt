@@ -1,0 +1,6 @@
+# Test binaries whose shell sandbox confines its worker in a new user namespace, which the
+# default container refuses ("creating shell worker user namespace: Operation not permitted").
+# They run once, in their own step with root capabilities. One `package target` per line.
+adam-sandbox-shell *
+adam-runtime bounded_grep
+adam-runtime sandbox_workspace_folders_scenario

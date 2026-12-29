@@ -1,12 +1,21 @@
-# Test binaries that pass but run longer than the runner's default per-binary cap. Each gets
-# its own cap, about 1.5 times its measured run, and still runs in the parallel lanes.
-# One `package target seconds` per line. Measured uncapped in debug, two binaries at a time.
+# Test binaries that run longer than the runner's default per-binary cap. Each gets its own cap,
+# about three times its measured run on 8 programs at a time, and runs in the parallel lanes.
+# One `package target seconds` per line. With `split` each test is its own process with that
+# cap: such tests wait for each other inside one process.
 
-adam native_client_approval_retry_reload_3762 400  # 188 to 199 s (was 442 to 524 s)
-adam native_schedule_collections 340                # 157 to 159 s with a 1 s lease renewal (was 219 to 263 s)
-adam-session authored_dynamic_cold_replay 210       # 139 s
-adam-subagents child_session_steps 195              # 45 to 57 s, three test processes at a time (was 130 s)
+adam-session sqlite_cache_cliff_repro 1500 split    # three tests of 526 to 530 s, 1936 s in one process
+adam native_client_approval_retry_reload_3762 1500  # 579 s
+adam native_schedule_collections 1300               # 462 s
+adam-test-runtime workflow_tool_run 1000            # 353 s
+adam-test-runtime stop_keeps_session 850            # 281 s
+adam dev_server_workflow_tool_scenario 800          # 272 s
+adam nested_delegation_parent 400                   # 131 s
+adam-session authored_dynamic_cold_replay 400       # 127 s
+adam-test-runtime message_during_state_read 330     # 108 s
+adam-session manual_compaction_usage 300            # 96 s
+adam-subagents child_session_steps 300              # 95 s
+adam-session provider_call_ids 250                  # 81 s
 adam-session approval_resource_process_cold 175     # 115 s
 adam cancellable_relay_hooks 175                    # 114 s
-adam dynamic_remote_restart 160                     # 107 s
-adam native_remote_protocol_outbound 190            # 48 to 52 s, two cases at a time (was 91 to 124 s)
+adam dynamic_remote_restart 190                     # 61 to 107 s
+adam native_remote_protocol_outbound 190            # 48 to 60 s, two cases at a time
