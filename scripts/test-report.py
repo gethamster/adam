@@ -7,7 +7,7 @@ JSON and prints a summary of at most a few KB. The build's own log is capped
 by the Releases worker (4 MiB for the whole call), so the test output must
 never reach stdout. Test failures, compile errors and timeouts are recorded in
 the report and this script still exits 0, so the caller goes on to its next run;
-scripts/test-report-merge.py then fails the build unless the merged report is green.
+scripts/test-gate.py then decides whether the build may publish.
 Only a failure to write the report is an error here.
 """
 import argparse
