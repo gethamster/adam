@@ -73,8 +73,14 @@ async fn same_as_fresh(host: &Host, step: &StepForTest, id: &str) -> (LoadForTes
     assert_eq!(first.state, fresh.state);
     assert_eq!(again.state, fresh.state);
     assert_eq!(first.records, fresh.records);
+    // A new step holds nothing before it reads: it cannot keep more than it read itself.
+    let (kept, read) = (fresh.kept.0, fresh.read);
+    assert!(
+        kept <= read,
+        "a new step read {read} records and keeps {kept}"
+    );
     // Only a record that accounts for other steps is not kept and is read each time.
-    assert_eq!(again.read, fresh.read - fresh.kept.0);
+    assert_eq!(again.read + kept, read, "a kept record is not read again");
     assert_eq!(again.kept, first.kept, "a record is kept once");
     (first, fresh)
 }
@@ -94,7 +100,7 @@ async fn a_step_reads_each_record_once_and_sees_what_a_new_step_sees() {
     for _ in 0..TOOL_CALLS {
         host = one_step_further(host, &path, &id).await;
         let (loaded, fresh) = same_as_fresh(&host, &step, &id).await;
-        assert!(fresh.kept.0 > 1, "a running turn has records: {fresh:?}");
+        assert!(fresh.kept.0 > 1, "a running turn has records");
         if let Some(before) = &before {
             assert_ne!(loaded.state, before.state, "the session went on");
             assert!(loaded.read < fresh.read, "only new records are read");
@@ -104,7 +110,7 @@ async fn a_step_reads_each_record_once_and_sees_what_a_new_step_sees() {
         host.deliver(&id, "Sent meanwhile.").await;
         let (with_message, fresh) = same_as_fresh(&host, &step, &id).await;
         assert_ne!(with_message.state, loaded.state, "the message is seen");
-        assert_eq!(with_message.read, fresh.read - fresh.kept.0);
+        assert_eq!(with_message.read + fresh.kept.0, fresh.read);
         before = Some(with_message);
     }
     host.finish(&id).await;
@@ -177,11 +183,14 @@ impl Published {
 }
 
 /// The owner is lost between two steps of a turn, and the next one runs in the same process. The
-/// first owner checked the records of the finished step; the next one does not rely on that.
+/// first owner checked and kept the records of the finished step; the next one does not rely on
+/// that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_owner_checks_every_record_itself() {
     let _serial = SERIAL.lock().await;
-    for damaged in [false, true] {
+    // Damaged first: should records ever outlive their step, those of the other session, at the
+    // same positions, must not be the ones that are kept.
+    for damaged in [true, false] {
         let seen = install().await;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("owner.sqlite");
@@ -190,7 +199,8 @@ async fn a_new_owner_checks_every_record_itself() {
         host.deliver(&id, "Please go on.").await;
         let host = one_step_further(host, &path, &id).await;
         let shared: SharedStore = host.database.clone();
-        StepForTest::new().load(&shared, &id).await.unwrap();
+        let first = StepForTest::new();
+        first.load(&shared, &id).await.unwrap();
         if !damaged {
             host.finish(&id).await;
             seen.turns_ran_once(2);
@@ -200,8 +210,10 @@ async fn a_new_owner_checks_every_record_itself() {
 
         let published = Published::newest(&host.database, &id).await;
         published.write(&host.database, &id, b"{}").await;
+        let unnoticed = first.load(&shared, &id).await;
+        assert!(unnoticed.is_ok(), "the first step kept the damaged record");
         let refused = StepForTest::new().load(&shared, &id).await;
-        assert!(refused.is_err(), "a new step reads the record: {refused:?}");
+        assert!(refused.is_err(), "a new step reads the damaged record");
         published.write(&host.database, &id, &published.bytes).await;
         StepForTest::new().load(&shared, &id).await.unwrap();
 
