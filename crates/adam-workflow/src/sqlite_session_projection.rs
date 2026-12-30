@@ -505,15 +505,18 @@ impl SqliteStore {
             events.extend(events_from_rows(&mut tx, run, &rows).await?);
         }
         let mut accounted_sources = BTreeSet::new();
+        // The state needs each step's events, their order and their attempts, not the turn
+        // snapshots inside them: `sources` above already carries those as digests only.
+        let columns = session_event_columns();
         for id in selected {
             let accounted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM session_execution_projection WHERE run_id=? AND kind='source-accounted' AND entry_key=?)")
                 .bind(run).bind(&id).fetch_one(&mut *tx).await.map_err(storage)?;
             if accounted {
                 accounted_sources.insert(id.clone());
             }
-            let rows = sqlx::query(
-                "SELECT * FROM events WHERE run_id=? AND correlation_id=? ORDER BY slot",
-            )
+            let rows = sqlx::query(&format!(
+                "SELECT {columns} FROM events WHERE run_id=? AND correlation_id=? ORDER BY slot"
+            ))
             .bind(run)
             .bind(id)
             .fetch_all(&mut *tx)

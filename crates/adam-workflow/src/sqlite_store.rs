@@ -342,6 +342,14 @@ fn row_to_event(row: &SqliteRow, data: serde_json::Value) -> Result<Event, World
 /// Columns of an `events` row, in the order every event read selects them.
 const EVENT_COLUMNS: &str = "run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version, encoding";
 
+/// The same columns for Session evidence, without the content of old turn snapshots: every step
+/// input, and the results named by [`compact_session_step`]. The reference to a shared value goes
+/// before it is expanded, so the content is neither fetched nor parsed. Its digests stay in
+/// [`SessionStepSource`]; `get_step` and `list_events` read, and verify, the content itself.
+fn session_event_columns() -> String {
+    EVENT_COLUMNS.replace(", data,", ", CASE event_type WHEN 'step_created' THEN json_set(data, '$.input', NULL) WHEN 'step_completed' THEN CASE WHEN json_extract(data, '$.stepName') IN ('turnStep', 'settleSessionDeliveries', 'stageSessionTerminalReady') THEN json_set(data, '$.result', NULL) ELSE data END ELSE data END AS data,")
+}
+
 fn encoded_data(row: &SqliteRow) -> Result<(String, i64), WorldError> {
     Ok((
         row.try_get("data").map_err(storage)?,
@@ -2890,9 +2898,7 @@ impl WorldStore for SqliteStore {
                 return Err(WorldError::RunExpired(run_id.to_string()));
             }
             let mut tx = self.pool.begin().await.map_err(storage)?;
-            // Remove the shared-value reference before expansion, so replay never loads all
-            // historical snapshots merely to retain their event identities.
-            let columns = EVENT_COLUMNS.replace(", data,", ", CASE event_type WHEN 'step_created' THEN json_set(data, '$.input', NULL) WHEN 'step_completed' THEN CASE WHEN json_extract(data, '$.stepName') IN ('turnStep', 'settleSessionDeliveries', 'stageSessionTerminalReady') THEN json_set(data, '$.result', NULL) ELSE data END ELSE data END AS data,");
+            let columns = session_event_columns();
             let rows = sqlx::query(&format!(
                 "SELECT {columns} FROM events WHERE run_id = ? AND slot > ? ORDER BY slot LIMIT ?"
             ))
