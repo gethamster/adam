@@ -97,11 +97,32 @@ impl Session {
         self.host.deliver(&self.id, "Please go on.").await;
     }
 
-    /// Every file read of `turns` such turns ran exactly once.
-    fn each_tool_ran_once(&self, turns: usize) {
+    /// Every file read of `turns` such turns ran exactly once, and none is missing. The model
+    /// asks again for a read that did not run, so the number alone would hide a lost one: only a
+    /// message may replace an answer, and then the conversation does not have its read either.
+    /// Returns how many answers one of these `messages` replaced.
+    fn each_tool_ran_once(&self, turns: usize, messages: &[String]) -> usize {
         let tools = self.seen.tools.lock().unwrap();
         assert_eq!(tools.len(), turns * TOOL_CALLS);
-        assert_eq!(tools.iter().collect::<BTreeSet<_>>().len(), tools.len());
+        let ran = tools.iter().collect::<BTreeSet<_>>();
+        assert_eq!(ran.len(), tools.len());
+
+        let requests = self.seen.requests.lock().unwrap();
+        let requests: Vec<String> = requests.iter().map(Value::to_string).collect();
+        let conversation = requests.last().unwrap();
+        let mut replaced = 0;
+        for (call, path) in self.seen.asked.lock().unwrap().iter() {
+            let ran = ran.contains(path);
+            assert_eq!(conversation.contains(path), ran, "{path} ran: {ran}");
+            if !ran {
+                let next = &requests[call + 1];
+                let is_new =
+                    |message: &String| next.contains(message) && !requests[*call].contains(message);
+                assert!(messages.iter().any(is_new), "{path} was lost");
+                replaced += 1;
+            }
+        }
+        replaced
     }
 }
 
@@ -162,7 +183,8 @@ async fn a_message_between_a_load_and_its_save_makes_the_step_load_again() {
 /// Returns how many messages arrived, and whether a save with its state was refused.
 async fn messages_arrive(lane: Lane) -> (usize, bool) {
     let session = Session::start(&lane.name).await;
-    let mut arrivals = 0;
+    let mut messages = Vec::new();
+    let mut replaced = 0;
     loop {
         let at = lane.next();
         let meanwhile = format!("Sent meanwhile, number {at}.");
@@ -182,15 +204,21 @@ async fn messages_arrive(lane: Lane) -> (usize, bool) {
         if !arrived.load(Ordering::SeqCst) {
             break;
         }
-        arrivals += 1;
-        session.each_tool_ran_once(arrivals);
+        messages.push(meanwhile.clone());
+        let so_far = session.each_tool_ran_once(messages.len(), &messages);
+        assert!(so_far <= replaced + 1, "one message replaces one answer");
+        println!(
+            "moment {at}: both reads ran, answers replaced by the message: {}",
+            so_far - replaced
+        );
+        replaced = so_far;
         let requests = session.seen.requests.lock().unwrap();
         let last = requests.last().unwrap().to_string();
         assert!(last.contains(&meanwhile), "check {at}: it is answered");
     }
     let refused = session.store.refused_publications();
     (
-        arrivals,
+        messages.len(),
         refused.iter().any(|binding| had_its_state(binding)),
     )
 }
@@ -281,7 +309,7 @@ async fn another_step_saves_in(lane: Lane, arm: Arm) -> (usize, bool) {
         session.go_on().await;
         host.finish(id).await;
         // Every model call and every tool call ran once: no turn ended and none began again.
-        session.each_tool_ran_once(turns + 1);
+        session.each_tool_ran_once(turns + 1, &[]);
         let requests = session.seen.requests.lock().unwrap().len();
         assert_eq!(requests, 1 + (turns + 1) * (TOOL_CALLS + 1), "moment {at}");
         let position = position.load(Ordering::SeqCst);

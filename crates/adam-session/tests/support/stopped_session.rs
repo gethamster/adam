@@ -46,6 +46,9 @@ pub const STEP: &str = "COALESCE(json_extract(NEW.data,'$.stepName'),(SELECT jso
 pub struct Seen {
     pub requests: Mutex<Vec<Value>>,
     pub tools: Mutex<Vec<String>>,
+    /// The file reads the model asked for, each with the number of its call. An answer that a new
+    /// message replaces is dropped before its read runs, and the model is asked again.
+    pub asked: Mutex<Vec<(usize, String)>>,
     /// The session's current state, read during each model call.
     pub views: Mutex<Vec<SessionDeliveryView>>,
     /// The tool call that starts and never returns.
@@ -53,7 +56,7 @@ pub struct Seen {
     watched: OnceLock<Arc<SqliteStore>>,
     /// What belongs to the named sessions.
     named: Mutex<BTreeMap<String, Arc<Seen>>>,
-    /// Set for a named session: how many file reads its model still asks for.
+    /// Set for a named session: how many file reads still have to run.
     reads: Option<Mutex<usize>>,
 }
 
@@ -80,7 +83,8 @@ impl Seen {
         format!("Please look through {} soon.", folder(name))
     }
 
-    /// The next `count` model calls of this named session each ask for one file.
+    /// From now on the model of this named session asks for one file at a time, until `count`
+    /// reads really ran.
     pub fn ask_for_reads(&self, count: usize) {
         *self.reads.as_ref().unwrap().lock().unwrap() = count;
     }
@@ -100,10 +104,16 @@ impl Seen {
         let Some(reads) = &self.reads else {
             return call % (TOOL_CALLS + 1) < TOOL_CALLS;
         };
-        let mut reads = reads.lock().unwrap();
-        let asks = *reads > 0;
-        *reads = reads.saturating_sub(1);
-        asks
+        *reads.lock().unwrap() > 0
+    }
+
+    /// Notes that the tool runs.
+    fn runs(&self, path: &str) {
+        self.tools.lock().unwrap().push(path.into());
+        if let Some(reads) = &self.reads {
+            let mut reads = reads.lock().unwrap();
+            *reads = reads.saturating_sub(1);
+        }
     }
 
     /// Every model call and every tool call of `turns` turns ran exactly once.
@@ -160,11 +170,13 @@ impl LanguageModel for Model {
             "Looking at the code. ".repeat(40)
         )));
         if tool {
+            let path = format!("{folder}file_{call}.rs");
+            seen.asked.lock().unwrap().push((call, path.clone()));
             output.push(ModelStreamPart::ToolCall {
                 tool_call_id: format!("call-{call}"),
                 tool_name: "read_file".into(),
-                input: json!({"path": format!("{folder}file_{call}.rs")}),
-                raw_input: format!("{{\"path\":\"{folder}file_{call}.rs\"}}"),
+                input: json!({"path": path}),
+                raw_input: json!({"path": path}).to_string(),
                 provider_executed: false,
                 invalid: None,
                 provider_metadata: None,
@@ -253,7 +265,7 @@ pub async fn install() -> Arc<Seen> {
                 let path = input["path"].as_str().unwrap_or_default().to_owned();
                 let (executed, _) = executed.of(&path);
                 let hangs = executed.hanging_tool.lock().unwrap().as_ref() == Some(&path);
-                executed.tools.lock().unwrap().push(path.clone());
+                executed.runs(&path);
                 if hangs {
                     futures::future::pending::<()>().await;
                 }
