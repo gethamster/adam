@@ -376,10 +376,14 @@ struct Fixture {
 impl Fixture {
     async fn open(path: &Path) -> Self {
         let store = Arc::new(SqliteStore::open(path).await.unwrap());
+        Self::over(store.clone(), store)
+    }
+    /// Runs on `world`, which wraps `store`.
+    fn over(store: Arc<SqliteStore>, world: Arc<dyn WorldStore>) -> Self {
         let registry = WorkflowRegistry::new();
         register_session_workflows(&registry);
         let engine = Engine::new(
-            store.clone() as Arc<dyn WorldStore>,
+            world,
             registry,
             EngineConfig {
                 park_after: Duration::from_millis(20),

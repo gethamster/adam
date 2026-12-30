@@ -54,6 +54,16 @@ pub struct ChaosStore {
     before_event: Mutex<Option<BeforeEvent>>,
     after_delivery_view: Mutex<Option<Skipped>>,
     before_publication: Mutex<Option<Skipped>>,
+    step_order: Mutex<Option<StepOrder>>,
+}
+
+/// The order of two step completions, armed by [`ChaosStore::arm_step_order`].
+struct StepOrder {
+    run_id: String,
+    first: String,
+    /// The step that waits, and how many of its completions pass before. Taken by the one held.
+    second: Option<(String, usize)>,
+    first_completed: Arc<tokio::sync::Notify>,
 }
 
 /// Work another writer does just before one owned append, armed by [`ChaosStore::arm_before_event`].
@@ -97,6 +107,7 @@ impl ChaosStore {
             before_event: Mutex::new(None),
             after_delivery_view: Mutex::new(None),
             before_publication: Mutex::new(None),
+            step_order: Mutex::new(None),
         }
     }
 
@@ -182,6 +193,53 @@ impl ChaosStore {
         action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
     ) {
         *self.before_publication.lock() = Some((skip, Box::new(action)));
+    }
+
+    /// Two steps of one run that are in flight together complete in this order: one completion of
+    /// `second` is written only after a completion of `first`, as on a machine that is slow at
+    /// just that step. The first `skip` completions of `second` pass untouched.
+    pub fn arm_step_order(&self, run_id: &str, first: &str, second: &str, skip: usize) {
+        *self.step_order.lock() = Some(StepOrder {
+            run_id: run_id.to_string(),
+            first: first.to_string(),
+            second: Some((second.to_string(), skip)),
+            first_completed: Arc::default(),
+        });
+    }
+
+    /// What this completion waits for, and what it reports once it is written.
+    fn step_order_of(
+        &self,
+        run_id: &str,
+        request: &CreateEvent,
+    ) -> (
+        Option<Arc<tokio::sync::Notify>>,
+        Option<Arc<tokio::sync::Notify>>,
+    ) {
+        let EventData::StepCompleted {
+            step_name: Some(name),
+            ..
+        } = &request.data
+        else {
+            return (None, None);
+        };
+        let mut armed = self.step_order.lock();
+        let Some(order) = armed.as_mut().filter(|order| order.run_id == run_id) else {
+            return (None, None);
+        };
+        let reports = (order.first == *name).then(|| order.first_completed.clone());
+        let waits = match &mut order.second {
+            Some((second, skip)) if second == name && *skip > 0 => {
+                *skip -= 1;
+                None
+            }
+            Some((second, _)) if second == name => {
+                order.second = None;
+                Some(order.first_completed.clone())
+            }
+            _ => None,
+        };
+        (waits, reports)
     }
 
     fn take_skipped(
@@ -719,6 +777,10 @@ impl WorldStore for ChaosStore {
             if let Some(action) = self.take_before_event(run_id, &request) {
                 action().await;
             }
+            let (waits, reports) = self.step_order_of(run_id, &request);
+            if let Some(first_completed) = waits {
+                first_completed.notified().await;
+            }
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             let targeted = self.event_should_fail(Some(run_id), &request, &params);
             let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
@@ -730,6 +792,11 @@ impl WorldStore for ChaosStore {
                 .inner
                 .create_event_owned(run_id, request, params, owner)
                 .await;
+            if let Some(first_completed) = reports
+                && result.is_ok()
+            {
+                first_completed.notify_one();
+            }
             if fail && result.is_ok() {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage("chaos: failed after commit".into()));
