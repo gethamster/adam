@@ -18,7 +18,7 @@ use adam_workflow::{
     reason = "bounds the native workflow fixture outside its durable body"
 )]
 async fn bounded_step(step: Step) -> SessionResult<DurableStepResult> {
-    tokio::time::timeout(std::time::Duration::from_secs(20), turn_step(step))
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, turn_step(step))
         .await
         .expect("native sign-in step must settle")
 }

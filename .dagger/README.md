@@ -20,38 +20,43 @@ previous commit's binary would ship. The build also fails unless `adam` was
 written by this run. Targets are named by platform, toolchain and profile.
 `scripts/cache-guard-test.sh` shows the failure and the guard in a Rust container.
 
-The Linux AMD64 build also runs the `cargo xtask ci test` group (extension
-fixtures, then `cargo test --workspace` in the dev profile), and the build fails
-unless they are green: `scripts/test-report-merge.py` names every failed test and
-every failed, timed-out or unrun test target and exits non-zero.
-Its Releases project requires no checks, so the recipe's `test` check does not
-run there. After the binary is built, `scripts/test-report.py` runs the workspace
-tests for up to 40 minutes (less when a slow binary build leaves less of the
-worker's time limit, skipped under a minute) and publishes `adam-test-report.json` (pass, fail and
-ignored test names with counts) and `adam-test-report.log` beside the archive.
-The test binaries build once (`cargo test --no-run`) and `scripts/test-runner.py`
-runs six at a time, each stopped after 120 s; the report lists every stopped
-binary under `timed_out_targets`, and any the deadline left out under `not_run`.
-Binaries listed in `scripts/test-serial.txt` share a port or cargo's lock with
-each other, so they run one at a time in their own lane, each stopped after 300 s.
-Doc tests are not part of this run.
-The test output goes only to that log (cut at 64 MiB); the build log gets a
-summary of a few KB. The Releases worker stops a build call whose log passes
-4 MiB or that runs past 3540 s, so the tests end 2700 s after the build function
-starts, which leaves room for module load, the export and a margin.
-The report lists failed test targets as well as failed tests, since a target
-can fail without naming a test. Tests run with a 16 MiB minimum thread stack:
-unoptimised futures otherwise overflow tokio's default and abort whole binaries.
-The shell sandbox's own tests and the two runtime tests that use it (`bounded_grep`,
-`sandbox_workspace_folders_scenario`) need an unprivileged user namespace, which the
-default container refuses. They re-run after the workspace run in a separate step with
-root capabilities, the only privileged step, and `scripts/test-report-merge.py` puts
-their results in place of the unprivileged ones (`adam-test-report-main` and
-`adam-test-report-shell` are published too).
-The test binaries build without debug info in their own persistent cache, under
-the same guard; the run is skipped when the disk's free space plus what that
-cache holds is under 60 GiB, or when another build holds the cache lock for 10 minutes. Failures, compile errors, a timeout and a skip are recorded
-in the report; the build still publishes. Making `test` a required check is a Releases configuration change.
+The Linux AMD64 build then checks what it is about to publish.
+
+**Its tests pass.** It runs the `cargo xtask ci test` group: extension fixtures, then the workspace tests in the dev profile, without doc tests. The Releases
+project requires no checks, so the recipe's `test` check does not run there.
+`scripts/test-gate.py` decides, and names its reason when it stops the build:
+
+- A run that was skipped, stopped or did not compile is no pass, and neither is a test
+  program that did not run or did not finish.
+- A failed test that is not on the list of known failures runs once more, alone, after
+  everything else, and counts as failed only when it fails again. A program that was
+  stopped or broke off runs once more as a whole. The report names all that needed the
+  second run.
+- The list comes from the setting `KNOWN_TEST_FAILURES` of the Releases project, a JSON
+  object of `<package>.<target>.<kind>` to test names. This source holds no such list: it
+  is public. Without a readable list the build stops.
+- A listed test that passes stops nothing. The report names it, so that its line can go.
+
+**It starts.** After the tests, `scripts/start-check.sh` lets the packaged `adam` create and build an agent
+with a scripted model, then starts both on an Ubuntu without a compiler, Python or curl.
+The agent must answer one message there. The agent is built with the release profile.
+
+`adam-test-report.json`, its log and one report for each run are kept beside the archive.
+
+`scripts/test-runner.py` compiles the test programs once and runs ten at a time, each for at
+most 120 s. `scripts/test-caps.txt` gives long ones their own limit and can split one into a
+process for each test. `scripts/test-serial.txt` names those that share a port or cargo's
+lock; they run one at a time. The programs in `scripts/test-privileged.txt` need an
+unprivileged user namespace, which the default container refuses. They run last, in the
+only step with root capabilities, from what the first run compiled.
+
+The Releases worker stops a build call whose log passes 4 MiB or that runs past 3540 s. So
+the test output goes only to the report's log (cut at 64 MiB), and the tests end 2700 s after
+the build function starts. Tests run with a 16 MiB minimum thread stack: unoptimised futures
+otherwise overflow tokio's default and abort whole programs. The test programs build without
+debug info in their own persistent cache, under the same guard. The run needs 60 GiB, free
+or already in that cache; with less, or when another build holds the cache lock for 10
+minutes, the build stops with that reason.
 
 `release.json` lists every managed build input in `source_paths`: the workspace
 manifests, `crates/`, `vendor/`, the packaging script and its packaged files, and

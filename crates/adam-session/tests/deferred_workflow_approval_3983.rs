@@ -1,6 +1,8 @@
 //! Native #3983 workflow approval and streaming regression contracts.
 //! The model is mocked; admission, reports, SQLite and cancellation use native APIs.
 
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "support/mod.rs"]
 mod support;
 

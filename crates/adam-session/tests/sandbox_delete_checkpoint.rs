@@ -43,6 +43,8 @@ use serde_json::{Value, json};
 
 #[path = "sandbox_delete_checkpoint/backend.rs"]
 mod backend;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 use backend::{Backend, Calls};
 
 struct Model(MockModel);
@@ -252,7 +254,7 @@ impl Host {
             .session_id
     }
     async fn checkpoint(&self, id: &str, tool: &str) -> (String, DurableSessionState, String) {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
             loop {
                 for step in self.store.list_steps(id).await.unwrap().into_iter().rev() {
                     if step.step_name != "turnStep" || step.status != StepStatus::Completed {
@@ -302,7 +304,7 @@ impl Host {
             .unwrap();
     }
     async fn terminal(&self, id: &str) -> RunStatus {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
             loop {
                 let run = self.store.get_run(id).await.unwrap();
                 if run.status.is_terminal() {

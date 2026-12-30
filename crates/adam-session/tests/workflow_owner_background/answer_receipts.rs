@@ -5,7 +5,6 @@ use adam_protocol::{AcceptedDeliveryReceipt, InputResponse, TaskAuthorizationEve
 use adam_session::tasks::child::{DeliverTaskInputOutcome, RemoteTaskInputDelivery};
 use adam_workflow::EventData;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 fn approval_request() -> Value {
     json!({
@@ -232,7 +231,7 @@ async fn answer_receipts_task_waits_for_downstream_ack_when_settlement_arrives_f
         .unwrap();
     let engine = h.world.engine.clone();
     let pumping = tokio::spawn(async move { support::pump(&engine, OWNER_RUN).await });
-    tokio::time::timeout(Duration::from_secs(5), remote.received.acquire())
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, remote.received.acquire())
         .await
         .expect("downstream committed before its acknowledgement")
         .expect("receipt semaphore remains open")
@@ -252,7 +251,7 @@ async fn answer_receipts_task_waits_for_downstream_ack_when_settlement_arrives_f
     );
     assert_eq!(remote.calls.load(Ordering::SeqCst), 1);
     remote.release.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(5), pumping)
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, pumping)
         .await
         .expect("owner resumes after exact delivery ACK")
         .expect("owner task did not panic");

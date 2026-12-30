@@ -40,6 +40,8 @@ use tokio::sync::Notify;
 mod changed_sign_in;
 #[path = "held_request_admission/current_calls.rs"]
 mod current_calls;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "held_request_admission/speakers.rs"]
 mod speakers;
 
@@ -530,7 +532,7 @@ impl Fixture {
     reason = "bounded host-side drive wait outside durable workflow bodies"
 )]
 async fn drive(engine: Arc<Engine>, id: String) {
-    let outcome = tokio::time::timeout(Duration::from_secs(10), engine.drive(&id))
+    let outcome = tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, engine.drive(&id))
         .await
         .expect("bounded owning drive")
         .unwrap();
@@ -544,7 +546,7 @@ async fn drive(engine: Arc<Engine>, id: String) {
     reason = "bounded host-side gate wait outside durable workflow bodies"
 )]
 async fn reached(gate: &Notify) {
-    tokio::time::timeout(Duration::from_secs(5), gate.notified())
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, gate.notified())
         .await
         .expect("native gate reached");
 }
@@ -553,7 +555,7 @@ async fn reached(gate: &Notify) {
     reason = "bounded host-side task join outside durable workflow bodies"
 )]
 async fn joined(owner: tokio::task::JoinHandle<()>) {
-    tokio::time::timeout(Duration::from_secs(10), owner)
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, owner)
         .await
         .expect("owning drive released")
         .unwrap();

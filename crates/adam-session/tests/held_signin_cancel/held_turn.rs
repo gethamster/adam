@@ -203,7 +203,7 @@ pub(super) async fn steering_and_reset_retire_the_signin_and_captured_call() {
                         .await
                 }
             });
-            tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
                 while !stop.is_finished() {
                     match Box::pin(fixture.engine.drive(&id)).await {
                         Ok(_) => {}

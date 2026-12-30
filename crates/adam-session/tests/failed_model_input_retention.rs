@@ -4,6 +4,8 @@
 
 #[path = "failed_model_input_retention/discarded_usage.rs"]
 mod discarded_usage;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 
 #[path = "failed_model_input_retention/summary_usage.rs"]
 mod summary_usage;
