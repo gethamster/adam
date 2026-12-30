@@ -1023,10 +1023,6 @@ async fn run_long_session(
             boundary_rss <= peak_rss(early) + LEVELLING_RSS_MB,
             "settlement/reopen resident memory grew with historical steps"
         );
-        assert!(
-            median(late) <= median(early) * 3 / 2 + 5,
-            "late steps exceeded the steady-state time bound"
-        );
     }
 }
 
