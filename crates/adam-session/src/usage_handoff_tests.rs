@@ -54,13 +54,10 @@ async fn execute(store: Arc<dyn WorldStore>, case: Case) -> JsonValue {
         )
         .await
         .unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        engine.drive(run.run_id()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, engine.drive(run.run_id()))
+        .await
+        .unwrap()
+        .unwrap();
     run.return_value().await.unwrap()
 }
 
@@ -392,13 +389,10 @@ async fn paid_handoff_new_step_with_same_input_does_not_read_an_old_steps_receip
         )
         .await
         .unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        engine.drive(run.run_id()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, engine.drive(run.run_id()))
+        .await
+        .unwrap()
+        .unwrap();
     let steps = steps.lock();
     assert_eq!(steps.len(), 3);
     assert_eq!(steps[0].0, steps[1].0);
@@ -490,13 +484,10 @@ async fn execute_control(compact: bool, case: Case) -> JsonValue {
         )
         .await
         .unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        engine.drive(run.run_id()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, engine.drive(run.run_id()))
+        .await
+        .unwrap()
+        .unwrap();
     run.return_value().await.unwrap()
 }
 

@@ -225,7 +225,7 @@ impl Fixture {
         reason = "test host bounds owned native engine drive outside workflow bodies"
     )]
     async fn drive(&self, id: &str) {
-        let outcome = tokio::time::timeout(Duration::from_secs(15), self.engine.drive(id))
+        let outcome = tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, self.engine.drive(id))
             .await
             .unwrap()
             .unwrap();

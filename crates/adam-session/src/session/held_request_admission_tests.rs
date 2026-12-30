@@ -141,7 +141,7 @@ async fn committed_unpumped_ack_is_before_the_cut_and_sealed_publication_survive
     reason = "bounded host-side Engine/step completion outside the workflow body"
 )]
 async fn bounded_completion(engine: Arc<Engine>, id: String) -> adam_protocol::JsonValue {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async move {
         engine.drive(&id).await.unwrap();
         engine.get_run(&id).return_value().await.unwrap()
     })

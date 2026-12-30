@@ -39,6 +39,8 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 type Observations = Arc<Mutex<Vec<Value>>>;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "approval_caller_ingress/typed_channel_answers.rs"]
 mod typed_channel_answers;
 const TOKEN: &str = "http:approval-caller-ingress";
@@ -363,10 +365,13 @@ impl Fixture {
             .execute(self.store.pool())
             .await
             .unwrap();
-        let outcome = tokio::time::timeout(Duration::from_secs(10), self.engine.drive(session_id))
-            .await
-            .expect("bounded session drive")
-            .expect("owning workflow drive");
+        let outcome = tokio::time::timeout(
+            crate::drive_limit::DRIVE_LIMIT,
+            self.engine.drive(session_id),
+        )
+        .await
+        .expect("bounded session drive")
+        .expect("owning workflow drive");
         let diagnostic = if matches!(outcome, ExecutionOutcome::Parked { .. }) {
             None
         } else {

@@ -1,6 +1,8 @@
 //! Actual compiled Session/SQLite collision, approval, retained-tail and paid-retry contracts.
 #[path = "provider_call_ids/bundle.rs"]
 mod bundle;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "provider_call_ids/host.rs"]
 mod host;
 

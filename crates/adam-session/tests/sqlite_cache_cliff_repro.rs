@@ -3,6 +3,9 @@
 //! resume.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1122,7 +1125,7 @@ async fn resume_verified_boundary_after_kill(point: &str) {
         .unwrap();
     let mut child = CrashChild(child);
     let marker_path = directory.path().join("committed.json");
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
         loop {
             if marker_path.exists() {
                 break;
@@ -1295,7 +1298,7 @@ async fn unproven_effect_after_kill(point: &str) {
         .unwrap();
     let mut child = CrashChild(child);
     let marker_path = directory.path().join("committed.json");
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
         loop {
             if marker_path.exists() {
                 break;

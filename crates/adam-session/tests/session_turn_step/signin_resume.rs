@@ -295,12 +295,10 @@ fn native_runner(audit: Arc<SignInAudit>, shared: bool, refused: bool) -> Harnes
     reason = "bounds the actual Session host fixture outside its durable workflow body"
 )]
 async fn run(step: Step) -> (DurableStepResult, Vec<JsonValue>) {
-    let (result, events) = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        turn_step_with_events(step),
-    )
-    .await
-    .expect("native sign-in journey must settle");
+    let (result, events) =
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, turn_step_with_events(step))
+            .await
+            .expect("native sign-in journey must settle");
     (result.expect("actual Session step succeeds"), events)
 }
 

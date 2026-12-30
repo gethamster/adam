@@ -2,6 +2,9 @@
 //! Reopen uses a fresh pool/Engine in this process; no restored history is manufactured.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -396,7 +399,7 @@ impl Host {
         }
     }
     async fn drive(&self, id: &str) {
-        tokio::time::timeout(Duration::from_secs(30), self.engine.drive(id))
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, self.engine.drive(id))
             .await
             .expect("bounded native drive")
             .unwrap();

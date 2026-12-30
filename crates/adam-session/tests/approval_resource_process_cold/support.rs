@@ -242,10 +242,11 @@ impl Fixture {
     )]
     async fn drive(&self, session: &str) {
         // A hang bound, not a speed check: one debug-build approved turn can take over 12s under load.
-        let outcome = tokio::time::timeout(Duration::from_secs(30), self.engine.drive(session))
-            .await
-            .expect("bounded native engine drive")
-            .expect("native workflow outcome");
+        let outcome =
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, self.engine.drive(session))
+                .await
+                .expect("bounded native engine drive")
+                .expect("native workflow outcome");
         assert!(
             matches!(outcome, ExecutionOutcome::Parked { .. }),
             "a setup failure, cancellation or terminal run cannot certify refusal: {outcome:?}"

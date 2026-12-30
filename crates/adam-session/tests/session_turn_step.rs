@@ -12,6 +12,8 @@
 
 #[path = "session_turn_step/connection_recovery.rs"]
 mod connection_recovery;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "session_turn_step/interrupted_retry.rs"]
 mod interrupted_retry;
 #[path = "session_turn_step/output_schema.rs"]
@@ -3312,12 +3314,7 @@ async fn bounded_authorization_resume(
     audit: &AuthorizationResumeAudit,
     instruction_inputs: &Mutex<Vec<JsonValue>>,
 ) -> (SessionResult<DurableStepResult>, Vec<JsonValue>) {
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        turn_step_with_events(step),
-    )
-    .await
-    {
+    match tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, turn_step_with_events(step)).await {
         Ok(result) => result,
         Err(_) => panic!(
             "authorization resume fixture timed out: milestones={:?}, harnessCalls={}, instructionCalls={}, memoryRecalls={}, projections={}",

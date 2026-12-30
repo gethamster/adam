@@ -20,6 +20,8 @@
 //! outcome", "returns the extra value when it settles before any channel",
 //! "rethrows a failed read from the race that would have claimed it".
 
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "support/mod.rs"]
 mod support;
 

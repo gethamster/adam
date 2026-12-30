@@ -268,19 +268,16 @@ async fn paid_case(failures: usize, summary: bool, restart: Restart) {
         .unwrap();
     match restart {
         Restart::None => {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                engine.drive(run.run_id()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, engine.drive(run.run_id()))
+                .await
+                .unwrap()
+                .unwrap();
         }
         Restart::BeforeRetryRecord => {
             let running = engine.clone();
             let id = run.run_id().to_string();
             let task = tokio::spawn(async move { running.drive(&id).await });
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
                 while !observed
                     .log()
                     .iter()
@@ -344,7 +341,7 @@ async fn paid_case(failures: usize, summary: bool, restart: Restart) {
             EngineConfig::for_deployment("paid-handoff"),
             clock.clone(),
         );
-        tokio::time::timeout(std::time::Duration::from_secs(15), recovery.drive(&id))
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, recovery.drive(&id))
             .await
             .unwrap()
             .unwrap();

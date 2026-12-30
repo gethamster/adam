@@ -50,6 +50,8 @@ use std::{
     },
     time::Duration,
 };
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "held_signin_cancel/held_turn.rs"]
 mod held_turn;
 const TOKEN: &str = "http:held-signin-cancel";
@@ -464,10 +466,13 @@ impl Fixture {
 )]
 async fn drive(fixture: &Fixture, id: &str) {
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(15), Box::pin(fixture.engine.drive(id)))
-            .await
-            .expect("bounded native owner")
-            .unwrap(),
+        tokio::time::timeout(
+            crate::drive_limit::DRIVE_LIMIT,
+            Box::pin(fixture.engine.drive(id))
+        )
+        .await
+        .expect("bounded native owner")
+        .unwrap(),
         ExecutionOutcome::Parked { .. }
     ));
 }

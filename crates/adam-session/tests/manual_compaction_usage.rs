@@ -12,6 +12,8 @@ use serde_json::Value;
 
 #[path = "manual_compaction_usage/bundle.rs"]
 mod bundle;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "manual_compaction_usage/host.rs"]
 mod host;
 #[path = "manual_compaction_usage/model.rs"]
