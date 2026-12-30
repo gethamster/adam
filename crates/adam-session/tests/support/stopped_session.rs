@@ -2,7 +2,7 @@
 //! continue in a freshly opened host, as after a crash.
 //!
 //! Each turn asks for `TOOL_CALLS` file reads, one model step each, and then answers.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -34,7 +34,8 @@ use serde_json::{Value, json};
 use crate::drive_limit::DRIVE_LIMIT;
 
 pub const TOOL_CALLS: usize = 2;
-/// The model and the compiled agent are process-wide, so tests of one binary take turns.
+/// The model and the compiled agent are process-wide, so tests of one binary take turns, unless
+/// they install the agent once and give every session a name: see [`Seen::session`].
 pub static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Which step an event about to be written belongs to, for [`Host::stop_when`].
@@ -50,9 +51,61 @@ pub struct Seen {
     /// The tool call that starts and never returns.
     pub hanging_tool: Mutex<Option<String>>,
     watched: OnceLock<Arc<SqliteStore>>,
+    /// What belongs to the named sessions.
+    named: Mutex<BTreeMap<String, Arc<Seen>>>,
+    /// Set for a named session: how many file reads its model still asks for.
+    reads: Option<Mutex<usize>>,
+}
+
+/// How the messages and the paths of a named session spell its name.
+fn folder(name: &str) -> String {
+    format!("{name}/")
 }
 
 impl Seen {
+    /// What the model and the tool see of the session whose first message names it: it has to
+    /// contain [`Self::first_message`]. Such sessions can run side by side. Their model asks for
+    /// file reads only after [`Self::ask_for_reads`], and answers at once otherwise.
+    pub fn session(&self, name: &str) -> Arc<Seen> {
+        let seen = Arc::new(Seen {
+            reads: Some(Mutex::new(0)),
+            ..Seen::default()
+        });
+        let before = self.named.lock().unwrap().insert(name.into(), seen.clone());
+        assert!(before.is_none(), "{name} is used once");
+        seen
+    }
+
+    pub fn first_message(name: &str) -> String {
+        format!("Please look through {} soon.", folder(name))
+    }
+
+    /// The next `count` model calls of this named session each ask for one file.
+    pub fn ask_for_reads(&self, count: usize) {
+        *self.reads.as_ref().unwrap().lock().unwrap() = count;
+    }
+
+    /// The named session this text belongs to, with its folder; otherwise this one.
+    fn of(self: &Arc<Self>, text: &str) -> (Arc<Seen>, String) {
+        let named = self.named.lock().unwrap();
+        named
+            .iter()
+            .map(|(name, seen)| (seen.clone(), folder(name)))
+            .find(|(_, folder)| text.contains(folder))
+            .unwrap_or_else(|| (self.clone(), "src/".into()))
+    }
+
+    /// Whether the model asks for a file in its call number `call`.
+    fn asks_for_a_read(&self, call: usize) -> bool {
+        let Some(reads) = &self.reads else {
+            return call % (TOOL_CALLS + 1) < TOOL_CALLS;
+        };
+        let mut reads = reads.lock().unwrap();
+        let asks = *reads > 0;
+        *reads = reads.saturating_sub(1);
+        asks
+    }
+
     /// Every model call and every tool call of `turns` turns ran exactly once.
     pub fn turns_ran_once(&self, turns: usize) {
         let requests = self.requests.lock().unwrap().len();
@@ -93,12 +146,14 @@ impl LanguageModel for Model {
         true
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, adam_model::ModelResult<ModelStream>> {
+        let messages = serde_json::to_value(&request.messages).unwrap();
+        let (seen, folder) = self.0.of(&messages.to_string());
         let call = {
-            let mut requests = self.0.requests.lock().unwrap();
-            requests.push(serde_json::to_value(&request.messages).unwrap());
+            let mut requests = seen.requests.lock().unwrap();
+            requests.push(messages);
             requests.len() - 1
         };
-        let tool = call % (TOOL_CALLS + 1) < TOOL_CALLS;
+        let tool = seen.asks_for_a_read(call);
         let mut output = vec![ModelStreamPart::StreamStart { warnings: vec![] }];
         output.extend(text(format!(
             "Step {call}. {}",
@@ -108,8 +163,8 @@ impl LanguageModel for Model {
             output.push(ModelStreamPart::ToolCall {
                 tool_call_id: format!("call-{call}"),
                 tool_name: "read_file".into(),
-                input: json!({"path": format!("src/file_{call}.rs")}),
-                raw_input: format!("{{\"path\":\"src/file_{call}.rs\"}}"),
+                input: json!({"path": format!("{folder}file_{call}.rs")}),
+                raw_input: format!("{{\"path\":\"{folder}file_{call}.rs\"}}"),
                 provider_executed: false,
                 invalid: None,
                 provider_metadata: None,
@@ -129,13 +184,13 @@ impl LanguageModel for Model {
             provider_metadata: None,
         });
         Box::pin(async move {
-            if let Some(store) = self.0.watched.get() {
+            if let Some(store) = seen.watched.get() {
                 let run: String = sqlx::query_scalar("SELECT run_id FROM runs LIMIT 1")
                     .fetch_one(store.pool())
                     .await
                     .unwrap();
                 let view = store.session_delivery_view(&run, &[], true).await.unwrap();
-                self.0.views.lock().unwrap().extend(view);
+                seen.views.lock().unwrap().extend(view);
             }
             Ok(Box::pin(futures::stream::iter(output.into_iter().map(Ok))) as ModelStream)
         })
@@ -196,6 +251,7 @@ pub async fn install() -> Arc<Seen> {
             let executed = executed.clone();
             Box::pin(async move {
                 let path = input["path"].as_str().unwrap_or_default().to_owned();
+                let (executed, _) = executed.of(&path);
                 let hangs = executed.hanging_tool.lock().unwrap().as_ref() == Some(&path);
                 executed.tools.lock().unwrap().push(path.clone());
                 if hangs {
@@ -288,13 +344,17 @@ impl Host {
 
     /// Starts the conversation and finishes its first turn.
     pub async fn start(&self) -> String {
+        self.start_with("Please look through the code.").await
+    }
+
+    pub async fn start_with(&self, message: &str) -> String {
         let handle = self
             .runtime
             .create_session(RunInput::new(
                 adam_channel::ChannelAdapter::bare("http"),
                 Some(actor()),
                 RunInputMessage {
-                    message: Some(UserContent::text("Please look through the code.")),
+                    message: Some(UserContent::text(message)),
                     ..Default::default()
                 },
                 RunMode::Conversation,
