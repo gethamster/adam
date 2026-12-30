@@ -245,6 +245,22 @@ pub(super) fn approved(row: &CallRow, id: &str) -> SessionResult<JsonValue> {
         json!({"interactionId":id,"outcome":"approved"}),
     )
 }
+/// Whether a tool reports after its call was already ended for it. The end of a stopped or failed
+/// model call ends its running calls at once and waits for no tool, so a tool that does not heed
+/// the stop may still finish while the step does. The recorded end stays and the late report adds
+/// nothing. Two different reports of a tool itself still contradict each other.
+fn ended_before_its_tool(
+    row: &CallRow,
+    ended: NativeCallOutcome,
+    reported: NativeCallOutcome,
+) -> bool {
+    row.started
+        && matches!(
+            ended,
+            NativeCallOutcome::Interrupted | NativeCallOutcome::Abandoned
+        )
+        && reported != NativeCallOutcome::Rejected
+}
 fn closure_outcome(ending: &JsonValue) -> NativeCallOutcome {
     if ending["type"] == "model.settled" && ending["data"]["outcome"] == "abandoned" {
         NativeCallOutcome::Abandoned
@@ -1017,7 +1033,7 @@ impl DeliveryCapture {
                     return Err(invalid());
                 }
                 if let Some(ended) = row.outcome {
-                    return if ended == *outcome {
+                    return if ended == *outcome || ended_before_its_tool(row, ended, *outcome) {
                         Ok(())
                     } else {
                         Err(invalid())
