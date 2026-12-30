@@ -81,7 +81,9 @@ class Gate(unittest.TestCase):
     def test_the_command_writes_the_report_and_stops_without_a_list(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            made = run({'a.x.test': [], 'a.y.test': ['new']})
+            made = run({'a.x.test': [], 'a.y.test': ['new']}, results={
+                'repeated': [{'program': 'a.y.test', 'test': 'new', 'passed': False, 'finished': True, 'seconds': 1, 'crowded': True}],
+                'machine': {'processors': 16, 'crowded_above': 0.75, 'waited_seconds': 720, 'load_median': 2.1, 'load_highest': 3}})
             (path / 'main-results.json').write_text(json.dumps(made.pop('results')))
             (path / 'main.json').write_text(json.dumps({**made, 'passed': ['x::old'], 'failed': ['y::new'], 'ignored': []}))
             (path / 'main.log').write_text('---- new stdout ----\n' + 'chatter\n' * 50 + "thread 'new' panicked at x.rs:1:\nit broke\nfailures:\n")
@@ -92,6 +94,7 @@ class Gate(unittest.TestCase):
             self.assertIn('it broke', done.stderr)
             self.assertNotIn('chatter', done.stderr)
             self.assertIn('ON THE LIST BUT PASSED a.x.test old', done.stdout)
+            self.assertIn('waited 720 s for a calm moment; 1 of 1 second runs were still crowded', done.stdout)
             self.assertEqual(json.loads((path / 'adam-test-report.json').read_text())['unknown_failures'], ['a.y.test new'])
             (path / 'main-results.json').unlink()
             self.assertIn('it broke / failures:', subprocess.run(command, capture_output=True, text=True).stderr)
@@ -116,6 +119,7 @@ for name in names:
     plan = ALL[name]
     how = plan[min(turn, len(plan) - 1)]
     if how == 'h': time.sleep(60)
+    if how == 's': time.sleep(5)
     if how == 'c': sys.stdout.flush(); os.abort()
     if how == 'e': sys.exit(0)
     if how == 'n': print('failures:\\n    inner\\n\\ntest result: FAILED. 0 passed; 1 failed;', flush=True); os.abort()
@@ -130,13 +134,14 @@ sys.exit(101 if failed else 0)
 
 
 class Runner(unittest.TestCase):
-    """Each test's plan says what it does each time it runs: o passes, f fails, h hangs, c crashes,
+    """Each test's plan says what it does each time it runs: o passes, f fails, h hangs, s passes slowly, c crashes,
     e ends the program with exit code 0, n crashes after printing another program's failures."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name)
+        self.loads(0.1)
         old = runner.toolchain_libraries
         runner.toolchain_libraries = lambda: []
         self.addCleanup(setattr, runner, 'toolchain_libraries', old)
@@ -147,14 +152,21 @@ class Runner(unittest.TestCase):
         file.chmod(0o755)
         return runner.Binary('a', 'test', name, str(file), str(self.path / 'Cargo.toml'))
 
-    def results(self, known=None, cap=20, split=False, **programs):
+    def results(self, known=None, cap=20, split=False, calm_wait=0, **programs):
         binaries = [self.binary(name, tests) for name, tests in programs.items()]
         if split:
             binaries = [piece for binary in binaries for piece in runner.pieces(binary)]
-        subject = runner.Runner(runner.time.time() + 600, cap, cap)
+        subject = runner.Runner(runner.time.time() + 600, cap, cap, calm_wait=calm_wait)
         subject.lane(runner.deque(binaries), cap)
         subject.repeat(binaries, known or {})
         return subject
+
+    def loads(self, *values):
+        """The machine shows these loads one after another, then stays at the last."""
+        values = list(values)
+        for name, value in (('load', lambda: values.pop(0) if len(values) > 1 else values[0]), ('LOAD_SECONDS', 0.05)):
+            self.addCleanup(setattr, runner, name, getattr(runner, name))
+            setattr(runner, name, value)
 
     def judge(self, subject, known=None):
         results = {'built': True, 'programs': subject.results, 'not_run': subject.not_run, 'repeated': subject.repeated}
@@ -187,7 +199,72 @@ class Runner(unittest.TestCase):
         subject.lane(runner.deque(binaries), 20)
         subject.deadline = 0
         subject.repeat(binaries, {})
-        self.assertTrue(self.judge(subject)[0])
+        problems, findings = self.judge(subject)
+        self.assertTrue(problems)
+        self.assertEqual(findings['no_time_for_a_second_run'], ['a.x.test bad'])
+
+    def test_a_second_run_waits_until_the_machine_is_calm(self):
+        self.loads(3, 3, 3, 0.2)
+        subject = self.results(calm_wait=60, x={'shaky': 'fo'})
+        self.assertFalse(subject.repeated[0]['crowded'])
+        self.assertTrue(0.1 < subject.waited < 20, subject.waited)
+
+    def test_the_wait_ends_and_the_second_runs_still_happen(self):
+        self.loads(3)
+        subject = self.results(calm_wait=0.3, x={'shaky': 'fo', 'other': 'fo'})
+        self.assertEqual([entry['crowded'] for entry in subject.repeated], [True, True])
+        self.assertTrue(0.3 <= subject.waited < 20, subject.waited)  # in all, not for each
+        self.assertEqual(self.judge(subject)[0], [])
+
+    def test_the_wait_leaves_the_second_runs_their_time(self):
+        self.loads(3)
+        binaries = [self.binary('x', {'shaky': 'fo'})]
+        subject = runner.Runner(runner.time.time() + 600, 20, 20, calm_wait=600)
+        subject.lane(runner.deque(binaries), 20)
+        subject.took[('a.x.test', None)] = 20
+        subject.deadline = runner.time.time() + runner.DEADLINE_MARGIN + 120.5
+        subject.repeat(binaries, {})
+        self.assertTrue(subject.repeated[0]['passed'])
+        self.assertTrue(subject.waited < 10, subject.waited)
+
+    def test_the_wait_keeps_twice_the_cap_for_what_was_stopped_and_only_its_own_time_for_a_split_test(self):
+        whole, split = self.binary('w', {'t': 'o'}), self.binary('s', {'t': 'o'})
+        subject = runner.Runner(0, 120, 120, {('a', 's'): 1500})
+        subject.results = {'a.w.test': {'failed': ['x', 'y', 'old'], 'open': [None], 'seconds': 120},
+                           'a.s.test': {'failed': ['short'], 'open': [], 'seconds': 1600}}
+        subject.stopped = {('a.w.test', None): 120}
+        subject.took = {('a.w.test', None): 120, ('a.s.test', 'short'): 5, ('a.s.test', 'long'): 1595}
+        self.assertEqual(subject.reserve(whole, ['old']), 240 + 2 * 120)
+        self.assertEqual(subject.reserve(split, []), 5)
+        subject.took[('a.w.test', None)] = 1400
+        self.assertEqual(subject.reserve(whole, ['old']), 240 + 2 * 300)
+        subject.took[('a.w.test', None)] = 28
+        self.assertEqual(subject.reserve(whole, ['old']), 240 + 2 * 120)
+        subject.stopped[('a.s.test', 'long')] = 1500
+        subject.results['a.s.test']['open'] = ['long']
+        self.assertEqual(subject.reserve(split, []), 1505)
+
+    def test_a_second_run_that_the_deadline_cuts_short_had_no_time(self):
+        binaries = [self.binary('x', {'slow': 'h'})]
+        subject = runner.Runner(runner.time.time() + 600, 2, 2)
+        subject.lane(runner.deque(binaries), 2)
+        subject.deadline = runner.time.time() + runner.DEADLINE_MARGIN + 3
+        subject.repeat(binaries, {})
+        self.assertEqual(self.judge(subject)[1]['no_time_for_a_second_run'], ['a.x.test (whole program)'])
+
+    def test_only_what_was_stopped_gets_twice_its_cap(self):
+        given = []
+        real = runner.execute
+        self.addCleanup(setattr, runner, 'execute', real)
+        runner.execute = lambda binary, cap, *arguments: given.append(round(cap)) or real(binary, cap, *arguments)
+        self.results(cap=5, h={'slow': 'ho'}, x={'shaky': 'fo'})
+        self.assertEqual(sorted(given), [5, 5, 5, 10])
+
+    def test_what_needed_longer_than_its_cap_is_named(self):
+        problems, findings = self.judge(self.results(cap=4, h={'slow': 'hs'}, x={'shaky': 'fo'}))
+        self.assertEqual(problems, [])
+        self.assertRegex(' / '.join(findings['needed_more_than_its_cap']), r'^a\.h\.test \(whole program\): [5-8] s, cap 4 s$')
+        self.assertEqual(self.judge(self.results(cap=4, y={'slow': 'ho'}))[1]['needed_more_than_its_cap'], [])
 
     def test_what_took_longest_is_repeated_last(self):
         binaries = [self.binary(name, {'shaky': 'fo'}) for name in ('a', 'b')]

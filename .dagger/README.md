@@ -32,13 +32,18 @@ project requires no checks, so the recipe's `test` check does not run there.
   everything else, and counts as failed only when it fails again. A program that was
   stopped or broke off runs once more as a whole. The report names all that needed the
   second run.
+- Builds of other projects share the machine. While it is crowded, the second runs wait, up
+  to 12 minutes in all, but never so long that they would lack time. What was stopped at its
+  time limit gets at least twice that limit in its second run. The report says how busy the machine
+  was, what ran again although it was still crowded, what needed longer than its limit and
+  what had no time left.
 - The list comes from the setting `KNOWN_TEST_FAILURES` of the Releases project, a JSON
   object of `<package>.<target>.<kind>` to test names. This source holds no such list: it
   is public. Without a readable list the build stops.
 - A listed test that passes stops nothing. The report names it, so that its line can go.
 
-**It starts.** After the tests, `scripts/start-check.sh` lets the packaged `adam` create and build an agent
-with a scripted model, then starts both on an Ubuntu without a compiler, Python or curl.
+**It starts.** Before the tests, `scripts/start-check.sh` lets the packaged `adam` create and build an agent
+with a scripted model. After them it starts both on an Ubuntu without a compiler, Python or curl.
 The agent must answer one message there. The agent is built with the release profile.
 
 `adam-test-report.json`, its log and one report for each run are kept beside the archive.
@@ -51,8 +56,8 @@ unprivileged user namespace, which the default container refuses. They run last,
 only step with root capabilities, from what the first run compiled.
 
 The Releases worker stops a build call whose log passes 4 MiB or that runs past 3540 s. So
-the test output goes only to the report's log (cut at 64 MiB), and the tests end 2700 s after
-the build function starts. Tests run with a 16 MiB minimum thread stack: unoptimised futures
+the test output goes only to the report's log (cut at 64 MiB), and the tests end 3120 s after
+the build function starts, with everything else that takes minutes before them. Tests run with a 16 MiB minimum thread stack: unoptimised futures
 otherwise overflow tokio's default and abort whole programs. The test programs build without
 debug info in their own persistent cache, under the same guard. The run needs 60 GiB, free
 or already in that cache; with less, or when another build holds the cache lock for 10

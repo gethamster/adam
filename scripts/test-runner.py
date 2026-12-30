@@ -30,6 +30,12 @@ that is not on that list runs once more, alone, when everything else is done, so
 by chance does not stop a build. A binary that was stopped or broke off runs once more as a
 whole first. What the deadline leaves no time for counts as failed.
 
+Other builds may share this machine and slow the tests down. So a second run waits while the
+machine is crowded, for at most --calm-wait seconds in all and never so long that the second
+runs would lack time, and what was stopped at its time cap gets at least twice that cap. The results
+say how busy the machine was, what ran again although it was still crowded and what needed
+longer than its cap.
+
 --privileged names binaries that need root capabilities. This run leaves them out and
 writes them to --plan; a second run in a privileged container takes that --from-plan,
 so nothing is compiled twice.
@@ -40,6 +46,7 @@ import json
 import os
 import re
 import signal
+import statistics
 import subprocess
 import sys
 import threading
@@ -51,6 +58,16 @@ from pathlib import Path
 OUTPUT_LIMIT = 4 * 1024 * 1024
 # Stop starting binaries this long before the deadline, so the report can still be written.
 DEADLINE_MARGIN = 30
+# The machine is crowded above this load average for each processor. The first runs keep it
+# just below that by themselves, and pass there.
+CALM_LOAD = 0.75
+LOAD_SECONDS = 5  # between two looks at the load
+# The wait keeps this much for what was stopped, up to its second cap, and its first cap when
+# that is longer: caps are about three times what a program takes on a calm machine.
+STOPPED_RESERVE = 600
+# And between these for one test of a program that ran as a whole. On a crowded machine one
+# such test took 56 s of its program's 732 s, another 114 s after 28 s for the whole program.
+TEST_RESERVE = (120, 300)
 # The list libtest prints last. Tests that run test programs themselves print such lists too,
 # so only the last one counts, and only when it is as long as the result line says.
 FAILURES = re.compile(r'^failures:\n((?:    \S.*\n)+)\ntest result: FAILED\. \d+ passed; (\d+) failed;', re.M)
@@ -219,6 +236,11 @@ def failed_tests(text, code, timed_out, harness=True):
     return names if names and len(names) == int(lists[-1][1]) else None
 
 
+def load():
+    """The load average of the last minute, of the whole machine also inside a container, for each processor."""
+    return os.getloadavg()[0] / (os.cpu_count() or 1)
+
+
 def execute(binary, cap, *arguments):
     """Run BINARY for at most CAP seconds; return (output text, exit code, timed out)."""
     process = subprocess.Popen([binary.executable, *arguments], cwd=Path(binary.manifest).parent, env=environment(binary),
@@ -259,7 +281,7 @@ def execute(binary, cap, *arguments):
 
 
 class Runner:
-    def __init__(self, deadline, cap, serial_cap, caps=None):
+    def __init__(self, deadline, cap, serial_cap, caps=None, calm_wait=0):
         self.deadline, self.cap, self.serial_cap = deadline, cap, serial_cap
         self.caps = caps or {}
         self.lock = threading.Lock()
@@ -268,6 +290,10 @@ class Runner:
         self.not_run = []
         self.repeated = []
         self.seen_failing = {}  # program that did not finish -> tests it had called failed by then
+        self.stopped = {}  # (program, its split test or None) stopped at the time cap -> that cap
+        self.took = {}  # (program, its split test or None) -> seconds of the first run
+        self.calm_wait, self.waited = calm_wait, 0
+        self.loads = []
 
     def cap_of(self, binary, cap):
         return self.caps.get((binary.package, binary.name), cap)
@@ -299,6 +325,9 @@ class Runner:
                     print(f'error: test failed, to rerun pass `{binary.rerun}`')
                 print(f'     Finished {binary.label} in {seconds} s', flush=True)
                 self.failed |= timed_out or code != 0
+                self.took[(binary.program, binary.only)] = seconds
+                if timed_out:
+                    self.stopped[(binary.program, binary.only)] = self.cap_of(binary, cap)
                 self.record(binary, failed_tests(text, code, timed_out, has_harness(binary)), seconds, text)
 
     def record(self, binary, failed, seconds, text=''):
@@ -316,10 +345,13 @@ class Runner:
         another with nothing beside them, the programs that took longest last, so that one
         long program cannot leave the others without time."""
         by_name = {binary.program: binary for binary in binaries}
-        for program in sorted(self.results, key=lambda name: (self.results[name]['seconds'], name)):
+        again = [program for program in sorted(self.results, key=lambda name: (self.results[name]['seconds'], name))
+                 if self.results[program]['open'] or set(self.results[program]['failed']) - set(known.get(program, []))]
+        for index, program in enumerate(again):
+            needed = sum(self.reserve(by_name[name], known.get(name, [])) for name in again[index:])
             binary, done = by_name[program], set(known.get(program, []))
             for test in self.results[program]['open']:
-                entry, failed = self.once_more(binary, test)
+                entry, failed = self.once_more(binary, test, needed)
                 self.note(entry)
                 if failed is None:
                     continue
@@ -334,28 +366,73 @@ class Runner:
                             self.note({'program': program, 'test': name, 'passed': True, 'finished': True})
             for test in self.results[program]['failed']:
                 if test not in done:
-                    self.note(self.once_more(binary, test)[0])
+                    self.note(self.once_more(binary, test, needed)[0])
 
     def note(self, entry):
         self.repeated.append(entry)
         print(f'     Repeated alone: {json.dumps(entry)}', flush=True)
 
-    def once_more(self, binary, test):
+    def second_cap(self, binary, test):
+        return max(self.cap_of(binary, self.serial_cap), 2 * self.stopped.get((binary.program, test), 0))
+
+    def reserve(self, binary, known):
+        """The seconds that the second runs of BINARY need. One test of a program that ran as a
+        whole counts as long as the program, within TEST_RESERVE: libtest does not say how long each takes."""
+        program, result = binary.program, self.results[binary.program]
+        first = [self.stopped.get((program, test)) for test in result['open']]
+        opened = sum(max(cap, min(STOPPED_RESERVE, self.second_cap(binary, test))) if cap else self.took.get((program, test), 0)
+                     for cap, test in zip(first, result['open']))
+        least, most = TEST_RESERVE
+        one = max(least, min(self.took.get((program, None), 0), most))
+        return opened + sum(self.took.get((program, test), one)
+                            for test in set(result['failed']) - set(known))
+
+    def calm(self, needed):
+        """Wait while the machine is crowded, but keep the NEEDED seconds; return whether it is calm."""
+        started = time.monotonic()
+        while load() > CALM_LOAD:
+            waited = time.monotonic() - started
+            left = min(self.calm_wait - self.waited - waited, self.deadline - time.time() - DEADLINE_MARGIN - needed)
+            if left <= 0:
+                self.waited += waited
+                return False
+            time.sleep(min(LOAD_SECONDS, left))
+        self.waited += time.monotonic() - started
+        return True
+
+    def watch(self, ended):
+        """Note the load of the machine until ENDED is set."""
+        while not ended.wait(LOAD_SECONDS):
+            self.loads.append(load())
+
+    def machine(self):
+        """How busy the machine was, for the report. A load of 1 keeps every processor busy."""
+        return {'processors': os.cpu_count(), 'crowded_above': CALM_LOAD, 'waited_seconds': round(self.waited),
+                'load_median': round(statistics.median(self.loads), 2) if self.loads else None,
+                'load_highest': round(max(self.loads), 2) if self.loads else None}
+
+    def once_more(self, binary, test, needed):
         """Run TEST, or the whole BINARY without one; return (the entry for the report, its failed tests)."""
         entry = {'program': binary.program, 'test': test, 'passed': False, 'finished': False}
+        crowded = not self.calm(needed)
         left = self.deadline - time.time() - DEADLINE_MARGIN
         if left < 1:
             return {**entry, 'reason': 'no time left'}, None
-        cap = min(self.cap_of(binary, self.serial_cap), left)
+        first_cap = self.stopped.get((binary.program, test))
+        cap = min(self.second_cap(binary, test), left)
+        started = time.monotonic()
         text, code, timed_out = execute(binary, cap, *(['--exact', test] if test else []))
+        seconds = round(time.monotonic() - started)
         failed = failed_tests(text, code, timed_out, has_harness(binary))
-        entry = {**entry, 'finished': failed is not None}
+        entry = {**entry, 'finished': failed is not None, 'seconds': seconds, 'crowded': crowded,
+                 **({'first_cap': first_cap} if first_cap else {})}
         if failed is not None and test is None:
             return {**entry, 'passed': True}, failed  # its failures are looked at one by one
         if failed == [] and ONE_PASSED.search(text):
             return {**entry, 'passed': True}, []
         sys.stdout.write(text[-20000:] + '\n')
-        return {**entry, 'reason': 'stopped at its time limit' if timed_out else 'failed again'}, (
+        stopped = 'stopped at its time limit' if cap < left else 'no time left'
+        return {**entry, 'reason': stopped if timed_out else 'failed again'}, (
             None if failed is None else [test])
 
 
@@ -367,6 +444,7 @@ def main():
     parser.add_argument('--serial-timeout', type=int, default=300, help='seconds one serial binary may run')
     parser.add_argument('--caps-file', help='file of `package target seconds` lines with their own cap')
     parser.add_argument('--known', help='JSON list of the known failures; anything else that fails is repeated alone')
+    parser.add_argument('--calm-wait', type=int, default=0, help='seconds the second runs may wait in all for a calm machine')
     parser.add_argument('--results', help='file for the result of every binary, for scripts/test-gate.py')
     parser.add_argument('--privileged', help='file of `package target` lines this run leaves out; the target * means all')
     parser.add_argument('--plan', help='file for the binaries --privileged leaves out')
@@ -393,7 +471,9 @@ def main():
     rest = deque(sorted((b for b in binaries if (b.package, b.name) not in serial),
                         key=lambda b: -caps.get((b.package, b.name), 0)))
     print(f'     Planned {len(binaries)} test binaries ({len(alone)} one at a time)', flush=True)
-    runner = Runner(deadline, args.binary_timeout, args.serial_timeout, caps)
+    runner = Runner(deadline, args.binary_timeout, args.serial_timeout, caps, args.calm_wait)
+    ended = threading.Event()
+    threading.Thread(target=runner.watch, args=(ended,), daemon=True).start()
     lanes = [threading.Thread(target=runner.lane, args=(alone, args.serial_timeout))] if alone else []
     lanes += [threading.Thread(target=runner.lane, args=(rest, args.binary_timeout))
               for _ in range(max(args.jobs - len(lanes), 1))]
@@ -403,9 +483,11 @@ def main():
         lane.join()
     if args.known:
         runner.repeat(binaries, json.loads(Path(args.known).read_text(encoding='utf-8')))
+    ended.set()
     if args.results:
         Path(args.results).write_text(json.dumps({'built': built == 0, 'programs': runner.results,
-                                                  'not_run': runner.not_run, 'repeated': runner.repeated}, indent=1),
+                                                  'not_run': runner.not_run, 'repeated': runner.repeated,
+                                                  'machine': runner.machine()}, indent=1),
                                       encoding='utf-8')
     sys.exit(0 if built == 0 and not runner.failed else 101)
 

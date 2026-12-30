@@ -34,6 +34,9 @@ RELEASE_TARGET_GIB = "40"
 TEST_JOBS = 10  # the engine has 14.5 CPUs, and a program uses about one
 TEST_BINARY_SECONDS = 120
 TEST_SERIAL_SECONDS = 300
+# Builds of other projects run on the same engine. What failed by chance runs once more when
+# the machine is calm again, or crowded after this wait; the runner keeps the time it needs.
+TEST_CALM_WAIT_SECONDS = 720
 KNOWN_FAILURES = "/known-failures.json"
 RUNNER = (f"python3 scripts/test-runner.py --jobs {TEST_JOBS} --binary-timeout {TEST_BINARY_SECONDS} "
           f"--serial-file scripts/test-serial.txt --serial-timeout {TEST_SERIAL_SECONDS} "
@@ -41,24 +44,24 @@ RUNNER = (f"python3 scripts/test-runner.py --jobs {TEST_JOBS} --binary-timeout {
 # Beside the report and not in the shared cache, where another build could replace it.
 TEST_PLAN = "/test-report/privileged-tests.json"
 WORKSPACE_TESTS = ["sh", "-ec", "cargo run --locked --quiet -p xtask -- prepare-extensions && "
-                   f"{RUNNER} --results /test-report/adam-test-report-main-results.json "
+                   f"{RUNNER} --calm-wait {TEST_CALM_WAIT_SECONDS} --results /test-report/adam-test-report-main-results.json "
                    f"--privileged scripts/test-privileged.txt --plan {TEST_PLAN} -- "
                    "cargo test --workspace --locked --no-fail-fast --no-run"]
 # The programs in scripts/test-privileged.txt need root capabilities. They run once, in
 # their own step after the others, from what the first run compiled.
 SHELL_TESTS = ["sh", "-ec", f"{RUNNER} --results /test-report/adam-test-report-shell-results.json "
                f"--from-plan {TEST_PLAN}"]
-SHELL_TEST_SECONDS = 600
+SHELL_TEST_SECONDS = 300  # measured 99 s on a crowded engine; it also gets what the first step leaves
 # The Releases worker stops the whole build call at 3540 s, counted from before
 # the engine connects and this module loads until the output is exported, and
-# when the call's log passes 4 MiB. The tests get what the binary build and
-# packaging left of TEST_DEADLINE_SECONDS (counted from this function's start),
-# at most WORKSPACE_TEST_SECONDS; with under a minute left they are skipped, and
-# the build stops with that reason. The 840 s left
-# over covers module load before this function, the report merge, the export
-# and a margin. scripts/test-report.py keeps the test output out of the log.
-WORKSPACE_TEST_SECONDS = 2400
-TEST_DEADLINE_SECONDS = 2700
+# when the call's log passes 4 MiB. The tests get what the binary build, packaging and
+# the agent of the start check left until TEST_DEADLINE_SECONDS after this function's
+# start; with under a minute left they are skipped, and the build stops with that reason.
+# That is a point in time, and all that takes minutes comes before it, so waiting for a calm
+# machine does not make the build end later. The 420 s after it cover module load, the
+# report merge, the start and the export, which took under 80 s together.
+# scripts/test-report.py keeps the test output out of the log.
+TEST_DEADLINE_SECONDS = 3120
 # The dev-profile test binaries are statically linked and large, so they build
 # without debug info in their own cache. That cache persists like the release
 # target, emptied by the guard once it holds more than TEST_TARGET_GIB; the run is
@@ -119,9 +122,9 @@ class AdamBuild:
         return ["sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, *CACHE_BOUNDS,
                 "--bound", "/target", RELEASE_TARGET_GIB, *checks, "--", *command]
 
-    def test_report(self, name: str, seconds: int, tests: list[str], *bound: str) -> list[str]:
+    def test_report(self, name: str, until: float, tests: list[str], *bound: str) -> list[str]:
         return ["python3", "scripts/test-report.py", "--output", "/test-report", "--name", name,
-                "--timeout", str(max(seconds, 0)), "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB), "--",
+                "--until", str(int(until)), "--target-dir", TEST_TARGET, "--min-free-gb", str(TEST_MIN_FREE_GB), "--",
                 "sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, "--wait", str(TEST_LOCK_WAIT_SECONDS),
                 *CACHE_BOUNDS, *bound, "--", *tests]
 
@@ -129,12 +132,15 @@ class AdamBuild:
     async def test(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
         return await self.container(platform, source, variables).with_exec(self.guarded(["cargo", "test", "--locked", "--release", "-p", "adam-cli", "--lib"])).stdout()
 
-    async def start_check(self, testing: dagger.Container, adam: dagger.File) -> None:
-        """The released program starts on a plain Ubuntu, and an agent it built answers a message there."""
-        agent = (testing.with_exec(["sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, *CACHE_BOUNDS,
+    def start_agent(self, testing: dagger.Container) -> dagger.Directory:
+        """An agent that the released program creates and builds, for start_check."""
+        return (testing.with_exec(["sh", "scripts/cache-guard.sh", "--lock", CACHE_LOCK, *CACHE_BOUNDS,
                                     "--bound", TEST_TARGET, TEST_TARGET_GIB, "--",
                                     "bash", "scripts/start-check.sh", "build", "/retained/adam", "/source", "/started"])
-                 .directory("/started"))
+                .directory("/started"))
+
+    async def start_check(self, testing: dagger.Container, adam: dagger.File, agent: dagger.Directory) -> None:
+        """The released program starts on a plain Ubuntu, and an agent it built answers a message there."""
         await (dag.container(platform=dagger.Platform("linux/amd64")).from_(UBUNTU)
                .with_file("/usr/local/bin/adam", adam).with_directory("/started", agent)
                .with_file("/start-check.sh", testing.file("/source/scripts/start-check.sh"))
@@ -142,7 +148,7 @@ class AdamBuild:
 
     @function
     async def build(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
-        started = time.monotonic()
+        tests_end = time.time() + TEST_DEADLINE_SECONDS
         settings = json.loads(variables)
         known = settings.pop("KNOWN_TEST_FAILURES", "")
         if platform == "linux/amd64" and not known:
@@ -163,7 +169,8 @@ class AdamBuild:
                    .with_env_variable("CARGO_TARGET_DIR", TEST_TARGET)
                    .with_env_variable("CARGO_PROFILE_DEV_DEBUG", "0")
                    .with_env_variable("CARGO_PROFILE_TEST_DEBUG", "0"))
-        budget = min(WORKSPACE_TEST_SECONDS, int(TEST_DEADLINE_SECONDS - (time.monotonic() - started)))
+        # Before the tests: it takes minutes, more on a crowded engine, and the tests end in time.
+        agent = await self.start_agent(testing).sync()
         report = (testing.with_new_file(KNOWN_FAILURES, known)
                   # A new value each time: a build that is tried again must run its tests again, and
                   # not get the engine's stored result of the earlier try.
@@ -176,16 +183,15 @@ class AdamBuild:
                   # abort whole test binaries; release builds don't, so report the
                   # tests themselves.
                   .with_env_variable("RUST_MIN_STACK", "16777216")
-                  .with_exec(self.test_report("adam-test-report-main", budget - SHELL_TEST_SECONDS, WORKSPACE_TESTS,
+                  .with_exec(self.test_report("adam-test-report-main", tests_end - SHELL_TEST_SECONDS, WORKSPACE_TESTS,
                                               "--bound", TEST_TARGET, TEST_TARGET_GIB))
                   # Without the bound: it would empty the cache with the programs this step runs.
-                  .with_exec(self.test_report("adam-test-report-shell", min(SHELL_TEST_SECONDS, budget), SHELL_TESTS),
+                  .with_exec(self.test_report("adam-test-report-shell", tests_end, SHELL_TESTS),
                              insecure_root_capabilities=True)
                   .with_exec(["python3", "scripts/test-gate.py", "--output", "/test-report",
                               "--known", KNOWN_FAILURES,
                               "/test-report/adam-test-report-main.json", "/test-report/adam-test-report-shell.json"])
                   .directory("/test-report"))
         report = await report.sync()
-        # After the tests, so too little disk space is named by their own check, and theirs is the time.
-        await self.start_check(testing, compiled.file("/retained/adam"))
+        await self.start_check(testing, compiled.file("/retained/adam"), agent)
         return output.with_directory(".", report)
