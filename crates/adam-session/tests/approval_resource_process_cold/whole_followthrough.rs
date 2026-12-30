@@ -3,7 +3,7 @@
 mod whole_bundle;
 
 use super::{
-    digest, server, subprocess,
+    process::{digest, server, subprocess},
     support::{Fixture, principal, read_json, write_json},
 };
 use adam_protocol::{DeliverPayload, InputResponse, UserContent};

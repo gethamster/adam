@@ -1,4 +1,7 @@
 //! Only fixture-owned ports: compiled definitions, local MCP and the existing session ingress.
+// Three programs share these ports, and none of them needs all.
+#![allow(dead_code)]
+
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
@@ -6,7 +9,6 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use super::Case;
 use adam_channel::adapter::ChannelAdapter;
 use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
 use adam_compiler::compile_from_memory::{CompileFromMemoryInput, compile_from_memory};
@@ -39,6 +41,24 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 type Log = Arc<Mutex<Vec<Value>>>;
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Case {
+    Same,
+    Rejected,
+    ChangedInstance,
+    MissingConnection,
+    MissingPolicy,
+}
+
+impl Case {
+    /// Every cell holds one original approval. A second message while it waits withdraws it and
+    /// continues in the owning turn, so two independent turns can no longer both hold one.
+    pub(super) fn request_count(self) -> usize {
+        1
+    }
+}
 
 pub(super) fn write_json(path: &Path, value: &impl serde::Serialize) {
     std::fs::write(path, serde_json::to_vec(value).unwrap()).expect("write private phase receipt");
