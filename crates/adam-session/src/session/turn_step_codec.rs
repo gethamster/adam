@@ -204,6 +204,17 @@ pub(crate) async fn decode_result(
     Ok(result)
 }
 
+/// Reads a saved turn step result as the session itself does, in every form it still accepts.
+/// Tests that inspect a journal use this, so the saved form can change without them.
+#[cfg(feature = "test-seams")]
+pub async fn read_saved_result_for_test(
+    store: &dyn WorldStore,
+    run_id: &str,
+    value: JsonValue,
+) -> SessionResult<DurableStepResult> {
+    decode_result(store, run_id, value).await
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NativeInput {

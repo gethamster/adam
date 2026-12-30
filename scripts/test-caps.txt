@@ -15,7 +15,6 @@ adam-test-runtime message_during_state_read 330     # 108 s
 adam-session manual_compaction_usage 300            # 96 s
 adam-subagents child_session_steps 300              # 95 s
 adam-session provider_call_ids 250                  # 81 s
-adam-session approval_resource_process_cold 175     # 115 s
 adam cancellable_relay_hooks 175                    # 114 s
 adam dynamic_remote_restart 190                     # 61 to 107 s
 adam native_remote_protocol_outbound 190            # 48 to 60 s, two cases at a time

@@ -2348,6 +2348,13 @@ impl WorldStore for SqliteStore {
     ) -> BoxFuture<'a, StoreResult<Option<SessionDeliveryView>>> {
         Box::pin(self.current_delivery_view(run_id, extra_steps, include_completed))
     }
+    fn session_registered_sources<'a>(
+        &'a self,
+        run_id: &'a str,
+        event_ids: &'a [String],
+    ) -> BoxFuture<'a, StoreResult<SessionRegisteredSources>> {
+        Box::pin(self.registered_sources(run_id, event_ids))
+    }
     fn session_step_sources_by_id<'a>(
         &'a self,
         run_id: &'a str,

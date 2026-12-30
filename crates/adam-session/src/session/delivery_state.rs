@@ -307,10 +307,20 @@ pub(crate) fn invalid() -> SessionError {
     let place = std::panic::Location::caller();
     let file = std::path::Path::new(place.file()).file_stem();
     SessionError::message(format!(
-        "The native Session delivery publication could not be verified ({}:{}).",
+        "{REFUSAL}{}:{}).",
         file.unwrap_or_default().display(),
         place.line()
     ))
+}
+
+const REFUSAL: &str = "The native Session delivery publication could not be verified (";
+
+/// The place a refusal names, for a log. Any other error may repeat private content, so it
+/// names nothing.
+pub(crate) fn refusal_place(error: &SessionError) -> Option<String> {
+    let text = error.to_string();
+    let (_, place) = text.split_once(REFUSAL)?;
+    place.split_once(')').map(|(place, _)| place.to_owned())
 }
 
 pub(crate) fn journal_position(record: &SessionJournalRecord) -> usize {
@@ -435,18 +445,34 @@ impl DeliveryState {
         let mut records = BTreeMap::new();
         let mut bindings = cache::ParsedBindings::new();
         let mut interaction_sources = BTreeSet::new();
-        for interaction in &view.terminal.interactions {
-            let Some((entry, value)) = current_working_set::entry(
-                store,
-                run_id,
-                "interaction-source",
-                &interaction.interaction_id,
-            )
-            .await?
+        // An approved call that waits for the rest of its batch still needs the records that
+        // opened and settled its approval.
+        let mut interactions = view
+            .terminal
+            .interactions
+            .iter()
+            .map(|interaction| interaction.interaction_id.clone())
+            .collect::<BTreeSet<_>>();
+        for (entry, value) in current_working_set::entries(
+            store,
+            run_id,
+            current_working_set::APPROVED_CALL_SOURCE,
+            &[],
+        )
+        .await?
+        {
+            let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
+            interaction_sources.insert(key.step_id);
+            interactions.insert(entry.key);
+        }
+        for interaction in &interactions {
+            let Some((entry, value)) =
+                current_working_set::entry(store, run_id, "interaction-source", interaction)
+                    .await?
             else {
                 return Err(invalid());
             };
-            if entry.partition != interaction.interaction_id || entry.active {
+            if entry.partition != *interaction || entry.active {
                 return Err(invalid());
             }
             let key: adam_workflow::store::PublicationKey = serde_json::from_value(value)?;
@@ -838,6 +864,54 @@ impl DeliveryState {
         } else {
             Err(invalid())
         }
+    }
+
+    /// Adds the deliveries of answers that the session still holds. A delivery settles as soon
+    /// as its turn waits, and the current view then leaves it out, but its answer may be decided
+    /// later: after a sign-in, or together with the other answers of its batch.
+    pub(crate) async fn include_held_answers(
+        &mut self,
+        store: &SharedStore,
+        held: &[adam_protocol::SessionDeliveryCarrier],
+    ) -> SessionResult<()> {
+        let missing = held
+            .iter()
+            .filter(|carrier| {
+                self.origin_ids(&[DeliveryOrigin {
+                    event_id: carrier.source_event_id.clone(),
+                    payload_index: carrier.payload_index,
+                    selected_index: 0,
+                    response_indices: Vec::new(),
+                }])
+                .is_err()
+            })
+            .map(|carrier| carrier.source_event_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        for ids in missing.chunks(500) {
+            let found = store
+                .session_registered_sources(&self.terminal.session_run_id, ids)
+                .await?;
+            for delivery in found.deliveries {
+                if !self
+                    .terminal
+                    .deliveries
+                    .iter()
+                    .any(|known| known.delivery_id == delivery.delivery_id)
+                {
+                    self.terminal.deliveries.push(delivery);
+                }
+            }
+            let events = std::sync::Arc::make_mut(&mut self.events);
+            for event in found.events {
+                if !events.iter().any(|known| known.slot == event.slot) {
+                    events.push(event);
+                }
+            }
+            events.sort_by_key(|event| event.slot);
+        }
+        Ok(())
     }
 
     pub(crate) fn origin_ids(&self, origins: &[DeliveryOrigin]) -> SessionResult<Vec<String>> {
@@ -1748,6 +1822,12 @@ mod coordinate_tests {
             "{first}"
         );
         assert_ne!(first, missing);
+        assert_eq!(
+            refusal_place(&SessionError::message(first)),
+            Some(format!("delivery_state:{line}"))
+        );
+        let other = SessionError::message("a person's answer (secret)");
+        assert_eq!(refusal_place(&other), None);
     }
 
     #[test]

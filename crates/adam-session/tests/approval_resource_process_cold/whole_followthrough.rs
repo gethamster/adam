@@ -3,7 +3,7 @@
 mod whole_bundle;
 
 use super::{
-    digest, server, subprocess,
+    process::{digest, server, subprocess},
     support::{Fixture, principal, read_json, write_json},
 };
 use adam_protocol::{DeliverPayload, InputResponse, UserContent};
@@ -373,83 +373,92 @@ fn assert_identity_refusal(before: &Value, after: &Value, model_delta: usize) {
     }));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_session_scoped_and_discovered_resources_survive_process_exit() {
-    for scenario in [
-        Scenario::SessionScoped,
-        Scenario::Discovered,
-        // MissingOlder is not run: it needs two approvals held by two different turns, and a
-        // second message now withdraws the first approval and continues in its owning turn.
-        Scenario::RequestOnlyMissing,
-    ] {
-        let modes: &[bool] = match scenario {
-            Scenario::SessionScoped => &[true],
-            // Legacy-artifact discovery (connection_search without connection_tools) cannot
-            // restore a discovered tool's approval callback after a real process exit; current
-            // artifacts use connection_execute, covered cold by the other scenarios.
-            Scenario::Discovered => &[false],
-            _ => &[false, true],
-        };
-        for &cold in modes {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let mock = server(calls.clone()).await;
-            let directory = tempfile::Builder::new()
-                .prefix("whole3763-")
-                .tempdir()
-                .unwrap();
-            let root = directory.keep(); // retain even setup failures; Root charges entire owned root
-            let settings = Settings {
-                scenario,
-                cold,
-                endpoint: format!("{}/mcp", mock.uri()),
-            };
-            write_json(&root.join("whole-settings.json"), &settings);
-            let exe = std::env::current_exe().unwrap();
-            let expected_sha = digest(&exe);
-            let producer = subprocess(
-                &exe,
-                &root,
-                if cold { "whole-produce" } else { "whole-warm" },
-            )
-            .await;
-            let before = read_json(&root.join("whole-produce.json"));
-            assert_eq!(before["binarySha256"], expected_sha);
-            assert_eq!(before["pid"], producer);
-            let consumer = if cold {
-                assert!(calls.lock().unwrap().is_empty());
-                let consumer = subprocess(&exe, &root, "whole-resume").await;
-                assert_ne!(producer, consumer);
-                consumer
+/// One session: a process holds the approval, and the answer comes in another process when `cold`,
+/// or in the same one.
+async fn survives(scenario: Scenario, cold: bool) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mock = server(calls.clone()).await;
+    let directory = tempfile::Builder::new()
+        .prefix("whole3763-")
+        .tempdir()
+        .unwrap();
+    let root = directory.keep(); // retain even setup failures; Root charges entire owned root
+    let settings = Settings {
+        scenario,
+        cold,
+        endpoint: format!("{}/mcp", mock.uri()),
+    };
+    write_json(&root.join("whole-settings.json"), &settings);
+    let exe = std::env::current_exe().unwrap();
+    let expected_sha = digest(&exe);
+    let producer = subprocess(
+        &exe,
+        &root,
+        if cold { "whole-produce" } else { "whole-warm" },
+    )
+    .await;
+    let before = read_json(&root.join("whole-produce.json"));
+    assert_eq!(before["binarySha256"], expected_sha);
+    assert_eq!(before["pid"], producer);
+    let consumer = if cold {
+        assert!(calls.lock().unwrap().is_empty());
+        let consumer = subprocess(&exe, &root, "whole-resume").await;
+        assert_ne!(producer, consumer);
+        consumer
+    } else {
+        producer
+    };
+    let after = read_json(&root.join("whole-resume.json"));
+    assert_eq!(after["binarySha256"], expected_sha);
+    assert_eq!(after["pid"], consumer);
+    let model_delta = after["modelDelta"].as_u64().unwrap() as usize;
+    if matches!(scenario, Scenario::RequestOnlyMissing) {
+        assert_identity_refusal(&before, &after, model_delta);
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "missing original service cannot execute replacement"
+        );
+    } else {
+        assert_success(&settings, &before, &after, model_delta);
+        let wire = calls.lock().unwrap();
+        assert_eq!(wire.len(), 1);
+        assert_eq!(wire[0]["name"], "save");
+        assert_eq!(
+            wire[0]["arguments"]["note"],
+            if matches!(scenario, Scenario::MissingOlder) {
+                "second"
             } else {
-                producer
-            };
-            let after = read_json(&root.join("whole-resume.json"));
-            assert_eq!(after["binarySha256"], expected_sha);
-            assert_eq!(after["pid"], consumer);
-            let model_delta = after["modelDelta"].as_u64().unwrap() as usize;
-            if matches!(scenario, Scenario::RequestOnlyMissing) {
-                assert_identity_refusal(&before, &after, model_delta);
-                assert!(
-                    calls.lock().unwrap().is_empty(),
-                    "missing original service cannot execute replacement"
-                );
-            } else {
-                assert_success(&settings, &before, &after, model_delta);
-                let wire = calls.lock().unwrap();
-                assert_eq!(wire.len(), 1);
-                assert_eq!(wire[0]["name"], "save");
-                assert_eq!(
-                    wire[0]["arguments"]["note"],
-                    if matches!(scenario, Scenario::MissingOlder) {
-                        "second"
-                    } else {
-                        "first"
-                    }
-                );
+                "first"
             }
-            assert_eq!(digest(&exe), expected_sha);
-        }
+        );
     }
+    assert_eq!(digest(&exe), expected_sha);
+}
+
+// MissingOlder is not run: it needs two approvals held by two different turns, and a second
+// message now withdraws the first approval and continues in its owning turn.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_session_scoped_resources_survive_process_exit() {
+    survives(Scenario::SessionScoped, true).await;
+}
+
+/// Legacy-artifact discovery (connection_search without connection_tools) cannot restore a
+/// discovered tool's approval callback after a real process exit; current artifacts use
+/// connection_execute, covered cold by the other scenarios.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_discovered_resources_answer_in_the_same_process() {
+    survives(Scenario::Discovered, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_connection_without_a_policy_fails_the_call_in_the_same_process() {
+    survives(Scenario::RequestOnlyMissing, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_connection_without_a_policy_fails_the_call_after_process_exit() {
+    survives(Scenario::RequestOnlyMissing, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

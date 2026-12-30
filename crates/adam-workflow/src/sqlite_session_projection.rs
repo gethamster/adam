@@ -493,20 +493,7 @@ impl SqliteStore {
         }
         let mut native_records = Vec::new();
         for id in event_ids {
-            let receipt:Option<(i64,Vec<u8>)>=sqlx::query_as("SELECT k.receipt_index,c.bytes FROM session_native_publication_keys AS k JOIN stream_chunks AS c ON c.run_id=k.run_id AND c.name=? AND c.idx=k.receipt_index WHERE k.run_id=? AND k.event_id=?")
-                .bind(PUBLICATION_RECEIPTS_STREAM).bind(run).bind(&id).fetch_optional(&mut *tx).await.map_err(storage)?;
-            if let Some((index, bytes)) = receipt {
-                let record = SessionJournalRecord::decode(&bytes, index as u64)?;
-                match &record {
-                    SessionJournalRecord::NativeStart(native)
-                    | SessionJournalRecord::NativeIngress(native)
-                        if native.event_id == id => {}
-                    _ => {
-                        return Err(WorldError::Storage(
-                            "Invalid native Session source index".into(),
-                        ));
-                    }
-                }
+            if let Some(record) = Self::native_source_record(&mut tx, run, &id).await? {
                 native_records.push(record);
             }
             let rows = sqlx::query("SELECT * FROM events WHERE run_id=? AND event_id=?")
@@ -544,6 +531,78 @@ impl SqliteStore {
             events,
             native_records,
         }))
+    }
+}
+
+impl SqliteStore {
+    /// The start or ingress record of one native event, by its committed position.
+    async fn native_source_record(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        run: &str,
+        id: &str,
+    ) -> StoreResult<Option<SessionJournalRecord>> {
+        let receipt:Option<(i64,Vec<u8>)>=sqlx::query_as("SELECT k.receipt_index,c.bytes FROM session_native_publication_keys AS k JOIN stream_chunks AS c ON c.run_id=k.run_id AND c.name=? AND c.idx=k.receipt_index WHERE k.run_id=? AND k.event_id=?")
+            .bind(PUBLICATION_RECEIPTS_STREAM).bind(run).bind(id).fetch_optional(&mut **tx).await.map_err(storage)?;
+        let Some((index, bytes)) = receipt else {
+            return Ok(None);
+        };
+        let record = SessionJournalRecord::decode(&bytes, index as u64)?;
+        match &record {
+            SessionJournalRecord::NativeStart(native)
+            | SessionJournalRecord::NativeIngress(native)
+                if native.event_id == id =>
+            {
+                Ok(Some(record))
+            }
+            _ => Err(WorldError::Storage(
+                "Invalid native Session source index".into(),
+            )),
+        }
+    }
+
+    pub(super) async fn registered_sources(
+        &self,
+        run: &str,
+        event_ids: &[String],
+    ) -> StoreResult<SessionRegisteredSources> {
+        if event_ids.len() > 500 {
+            return Err(WorldError::InvalidRequest(
+                "Session source selection exceeds 500 events".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let mut found = SessionRegisteredSources::default();
+        let mut deliveries = BTreeSet::new();
+        for id in event_ids.iter().collect::<BTreeSet<_>>() {
+            let Some(
+                SessionJournalRecord::NativeStart(native)
+                | SessionJournalRecord::NativeIngress(native),
+            ) = Self::native_source_record(&mut tx, run, id).await?
+            else {
+                continue;
+            };
+            deliveries.extend(native.registered.into_iter().map(|entry| entry.delivery_id));
+            let rows = sqlx::query("SELECT * FROM events WHERE run_id=? AND event_id=?")
+                .bind(run)
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(storage)?;
+            found
+                .events
+                .extend(events_from_rows(&mut tx, run, &rows).await?);
+        }
+        for id in deliveries {
+            let row = read::<SessionTerminalDelivery>(&mut tx, run, "delivery", &id).await?;
+            if let Some(row) = row {
+                if row.delivery_id != id {
+                    return Err(WorldError::Storage("Session delivery key differs".into()));
+                }
+                found.deliveries.push(row);
+            }
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(found)
     }
 }
 

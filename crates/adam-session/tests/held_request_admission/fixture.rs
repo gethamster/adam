@@ -63,6 +63,8 @@ pub(crate) struct Gates {
     pub(crate) ask: AtomicBool,
     /// The second model call calls the guarded tool too.
     pub(crate) guard_again: AtomicBool,
+    /// The first model call makes its request twice, so the person has two prompts to answer.
+    pub(crate) twice: AtomicBool,
     pub(crate) block_model: AtomicBool,
     pub(crate) block_hook: AtomicBool,
     pub(crate) model_entered: Notify,
@@ -187,18 +189,25 @@ pub(crate) fn model(audit: Arc<Audit>, gates: Arc<Gates>) -> MockModel {
                 } else {
                     MockModelToolCall::new("guarded", json!({}))
                 };
-                Ok(MockModelResponse {
-                    tool_calls: vec![MockModelToolCall {
-                        id: Some(
-                            if index == 0 {
-                                "call-guarded"
-                            } else {
-                                "call-guarded-again"
-                            }
-                            .into(),
-                        ),
+                let mut tool_calls = vec![MockModelToolCall {
+                    id: Some(
+                        if index == 0 {
+                            "call-guarded"
+                        } else {
+                            "call-guarded-again"
+                        }
+                        .into(),
+                    ),
+                    ..call.clone()
+                }];
+                if index == 0 && gates.twice.load(Ordering::SeqCst) {
+                    tool_calls.push(MockModelToolCall {
+                        id: Some("call-second".into()),
                         ..call
-                    }],
+                    });
+                }
+                Ok(MockModelResponse {
+                    tool_calls,
                     ..Default::default()
                 })
             } else {

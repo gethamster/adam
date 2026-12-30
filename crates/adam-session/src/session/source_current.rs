@@ -2,11 +2,75 @@
 //! but its publications leave the execution working set in the same settlement transaction.
 use super::{DeliveryState, SourceBinding, SourceDetail, invalid};
 use crate::error::SessionResult;
+use crate::session::delivery_state::current_working_set::{self, APPROVED_CALL_SOURCE};
+use adam_protocol::JsonValue;
 use adam_workflow::{
-    StepCtx, StepStatus,
+    JournalValueRef, SharedStore, StepCtx, StepStatus,
     store::{PublicationRecord, SessionJournalRecord, SessionProjectionEntry},
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Keeps the proof of an approval current from its settlement until its call starts or its turn
+/// ends. Each entry names its approval, and its partition names the turn.
+async fn approved_calls(
+    store: &SharedStore,
+    run: &str,
+    facts: &[JsonValue],
+    value: &JournalValueRef,
+    entries: &mut BTreeMap<(String, String), SessionProjectionEntry>,
+) -> SessionResult<()> {
+    for fact in facts {
+        // An approval that a task asked for clears no call of this session.
+        if fact["type"] != "interaction.settled"
+            || fact["data"]["outcome"] != "approved"
+            || !fact["scope"]["taskId"].is_null()
+        {
+            continue;
+        }
+        let id = fact["data"]["interactionId"]
+            .as_str()
+            .ok_or_else(|| invalid())?;
+        let Some(turn) = fact["scope"]["turnId"].as_str() else {
+            continue;
+        };
+        let entry = SessionProjectionEntry {
+            group: APPROVED_CALL_SOURCE.into(),
+            key: id.into(),
+            partition: turn.into(),
+            active: true,
+            value: value.clone(),
+        };
+        entries.insert((entry.group.clone(), entry.key.clone()), entry);
+    }
+    let started = facts
+        .iter()
+        .filter(|fact| fact["type"] == "call.started")
+        .filter_map(|fact| fact["data"]["clearedBy"]["interactionId"].as_str())
+        .collect::<BTreeSet<_>>();
+    let ended = facts
+        .iter()
+        .filter(|fact| fact["type"] == "turn.settled")
+        .filter_map(|fact| fact["data"]["turnId"].as_str())
+        .collect::<BTreeSet<_>>();
+    if started.is_empty() && ended.is_empty() {
+        return Ok(());
+    }
+    let done = |entry: &SessionProjectionEntry| {
+        entry.group == APPROVED_CALL_SOURCE
+            && (started.contains(entry.key.as_str()) || ended.contains(entry.partition.as_str()))
+    };
+    for (entry, _) in current_working_set::entries(store, run, APPROVED_CALL_SOURCE, &[]).await? {
+        if done(&entry) {
+            entries
+                .entry((entry.group.clone(), entry.key.clone()))
+                .or_insert(entry);
+        }
+    }
+    for entry in entries.values_mut().filter(|entry| done(entry)) {
+        entry.active = false;
+    }
+    Ok(())
+}
 
 pub(super) async fn updates(
     state: &DeliveryState,
@@ -221,7 +285,9 @@ pub(super) async fn updates(
         }
         // A question keeps its native introducing source addressable after that turn step
         // completes. Selecting the pending question must not require a session-wide scan.
-        for fact in super::model_publication::current_facts(publication)? {
+        let facts = super::model_publication::current_facts(publication)?;
+        approved_calls(store, &step.run_id, &facts, &value, &mut entries).await?;
+        for fact in facts {
             if fact["type"] == "interaction.settled" {
                 let id = fact["data"]["interactionId"]
                     .as_str()
