@@ -41,6 +41,7 @@ pub mod program;
 pub mod prompt_reconciliation;
 pub(crate) mod provider_call_ids;
 pub mod route_selected_delivery;
+mod speaker_order;
 pub mod state_cursor;
 pub(crate) mod task_authorizations;
 pub(crate) mod task_interactions;

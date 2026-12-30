@@ -5843,6 +5843,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sqlx",
  "tempfile",
  "tokio",
 ]

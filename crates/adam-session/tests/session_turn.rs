@@ -501,6 +501,7 @@ fn deliver_payload(value: JsonValue) -> TurnStepPayload {
         control: None,
         delivery: Some(serde_json::from_value::<DeliverHookPayload>(value).expect("delivery")),
         runtime_results: None,
+        ..Default::default()
     }
 }
 

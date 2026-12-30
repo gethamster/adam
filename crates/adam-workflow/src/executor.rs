@@ -1,7 +1,7 @@
 //! Executes one run: replays its log into the body, then drives the body live, journaling every
 //! effect and delivering results in log order.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
@@ -357,6 +357,7 @@ async fn execute_run_inner(
         mint: 0,
         ops: initial_ops,
         recorded_hook_tokens,
+        recorded_operations: recorded_operations(&run_id, &events),
         clock: run.created_at,
         cancelled: false,
         random_counter: 0,
@@ -456,6 +457,28 @@ fn recorded_hook_tokens(
         }
     }
     Ok(tokens)
+}
+
+/// The operations a body registered in `events`, by the position it registered them at.
+fn recorded_operations(run_id: &str, events: &[Event]) -> BTreeMap<u64, Option<String>> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let step = match &event.data {
+                EventData::StepCreated { step_name, .. } => Some(step_name.clone()),
+                EventData::HookCreated { .. }
+                | EventData::HookConflict { .. }
+                | EventData::WaitCreated { .. }
+                | EventData::AttrSet {
+                    writer: AttributeWriter::Workflow,
+                    ..
+                } => None,
+                _ => return None,
+            };
+            let position = crate::ctx::operation_position(run_id, event.correlation_id.as_ref()?)?;
+            Some((position, step))
+        })
+        .collect()
 }
 
 async fn fail_run(

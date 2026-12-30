@@ -23,6 +23,7 @@ use crate::session::input_queue::{
 };
 use crate::session::route_selected_delivery::{RoutedTurnSelection, route_selected_delivery};
 use crate::session::state_cursor::SessionStateCursor;
+use crate::session::turn_principal::Speakers;
 use crate::session_inbox::SessionInbox;
 use crate::tools::workflow::messages::WorkflowToolRunMessage;
 
@@ -57,6 +58,7 @@ pub async fn next_turn_delivery(
     // A delivery admitted while the owner was fully idle is the only kind that may move the
     // session to another deployment.
     let mut fresh_sequence: Option<u64> = None;
+    let speaker_order = super::speaker_order::SpeakerOrder::default();
     loop {
         for admission in queue.task_deliveries() {
             // eve's `routeDeliverToChildren` applies the task envelope in the same pass.
@@ -123,62 +125,53 @@ pub async fn next_turn_delivery(
             .map(|held| held.owned_deliveries(cursor.session_state().session_state()))
             .transpose()?
             .unwrap_or_default();
-        let selected = queue.take_next_for_held_caller(
-            &cohorts,
-            &TakeNextOptions {
-                defer_deliveries: options.defer_deliveries,
-                held_principal: {
-                    let durable =
-                        crate::durable_session_store::read_durable_session(cursor.session_state())?;
-                    let session = adam_harness::types::HarnessSession {
-                        state: durable.state,
-                        ..Default::default()
-                    };
-                    if !cursor.session_state().emission_state.turn_id.is_empty()
-                        || cursor.session_state().has_proxy_input_requests
-                        || super::turn_principal::holds_turn_principal(&session)
-                    {
-                        Some(
-                            cursor
-                                .serialized_context()
-                                .get(adam_context::keys::AUTH_KEY.name())
-                                .cloned()
-                                .map(
-                                    serde_json::from_value::<
-                                        Option<adam_protocol::SessionAuthContext>,
-                                    >,
-                                )
-                                .transpose()?
-                                .flatten(),
-                        )
-                    } else {
-                        None
-                    }
-                },
-                resolved_task_ids,
-                // The policy the turn step resolved and persisted (`TaskDeliveryPolicyKey`).
-                task_delivery_policy: Some(
-                    if cursor
-                        .serialized_context()
-                        .get(adam_context::key_names::TASK_DELIVERY_POLICY_CONTEXT_KEY_NAME)
-                        .and_then(adam_protocol::JsonValue::as_str)
-                        == Some("auto")
-                    {
-                        adam_protocol::TaskDeliveryPolicy::Auto
-                    } else {
-                        adam_protocol::TaskDeliveryPolicy::Cohort
-                    },
-                ),
-                expected_attempt_ids: options.expected_attempt_ids.clone(),
-                fresh_sequence: if inbox.has_pending()? {
-                    None
+        let mut next = TakeNextOptions {
+            defer_deliveries: options.defer_deliveries,
+            held_principal: {
+                let durable =
+                    crate::durable_session_store::read_durable_session(cursor.session_state())?;
+                let session = adam_harness::types::HarnessSession {
+                    state: durable.state,
+                    ..Default::default()
+                };
+                if !cursor.session_state().emission_state.turn_id.is_empty()
+                    || cursor.session_state().has_proxy_input_requests
+                    || super::turn_principal::holds_turn_principal(&session)
+                {
+                    Some(super::turn_principal::serialized_turn_principal(
+                        cursor.serialized_context(),
+                    )?)
                 } else {
-                    fresh_sequence
-                },
+                    None
+                }
             },
-            held.as_ref(),
-            &owned_deliveries,
-        )?;
+            resolved_task_ids,
+            // The policy the turn step resolved and persisted (`TaskDeliveryPolicyKey`).
+            task_delivery_policy: Some(
+                if cursor
+                    .serialized_context()
+                    .get(adam_context::key_names::TASK_DELIVERY_POLICY_CONTEXT_KEY_NAME)
+                    .and_then(adam_protocol::JsonValue::as_str)
+                    == Some("auto")
+                {
+                    adam_protocol::TaskDeliveryPolicy::Auto
+                } else {
+                    adam_protocol::TaskDeliveryPolicy::Cohort
+                },
+            ),
+            expected_attempt_ids: options.expected_attempt_ids.clone(),
+            fresh_sequence: if inbox.has_pending()? {
+                None
+            } else {
+                fresh_sequence
+            },
+            speakers: Speakers::Apart,
+        };
+        if queue.next_depends_on_speakers(&cohorts, &next, held.as_ref(), &owned_deliveries) {
+            next.speakers = speaker_order.choose(ctx, inbox).await?;
+        }
+        let selected =
+            queue.take_next_for_held_caller(&cohorts, &next, held.as_ref(), &owned_deliveries)?;
         match selected {
             Some(SessionInputSelection::Control(control)) => {
                 return Ok(NextTurnInstruction::Control(control));

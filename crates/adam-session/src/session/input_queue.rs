@@ -16,6 +16,9 @@ use adam_protocol::{
 };
 
 use super::held_request_admission::{HeldAdmission, InboxPosition};
+use super::turn_principal::{
+    Speakers, delivery_matches_turn_principal_with, has_another_speakers_text, is_another_speakers,
+};
 use crate::error::SessionResult;
 
 #[cfg(test)]
@@ -86,6 +89,8 @@ pub struct TurnSelection {
     pub handoff_eligible: bool,
     /// Sequences of every admission folded into this turn.
     pub sequences: Vec<u64>,
+    /// An earlier build chose this other speaker's text for the turn that ran.
+    pub(super) recorded_together: bool,
 }
 
 impl TurnSelection {
@@ -94,6 +99,7 @@ impl TurnSelection {
             receipt_evidence: self.receipt_evidence,
             delivery_origins: self.delivery_origins,
             delivery: Some(self.delivery),
+            recorded_together: self.recorded_together,
             ..Default::default()
         }
     }
@@ -126,6 +132,8 @@ pub struct TakeNextOptions {
     /// terminal views directly, without enqueueing a notification). Excluded from a pending
     /// cohort even though the queue never observed them.
     pub resolved_task_ids: BTreeSet<String>,
+    /// How people who share the held turn's principal are read.
+    pub speakers: Speakers,
 }
 
 /// The owner's ordered input queue.
@@ -601,6 +609,7 @@ impl SessionInputQueue {
         admitted: &BTreeSet<u64>,
         caller_call_id: Option<&str>,
         owner: Option<&SessionAuthContext>,
+        speakers: Speakers,
     ) -> bool {
         self.entries.iter().any(|entry| {
             let Some((delivery, sequence)) = entry.as_delivery() else {
@@ -608,7 +617,7 @@ impl SessionInputQueue {
             };
             admitted.contains(&sequence)
                 && is_steering_delivery(delivery, caller_call_id)
-                && super::turn_principal::delivery_matches_turn_principal(owner, delivery)
+                && delivery_matches_turn_principal_with(owner, delivery, speakers)
                 && !self.blocks_queued_text(delivery, sequence)
                 && delivery.payloads.iter().any(|payload| {
                     payload.message.is_some()
@@ -616,6 +625,25 @@ impl SessionInputQueue {
                         && payload.input_responses.as_ref().is_none_or(Vec::is_empty)
                 })
         })
+    }
+
+    /// Whether deliveries wait among `admitted` and none of them carries a structured answer.
+    pub(crate) fn has_only_text(&self, admitted: &BTreeSet<u64>) -> bool {
+        let mut waiting = self
+            .entries
+            .iter()
+            .filter_map(QueuedSessionInput::as_delivery)
+            .filter(|(_, sequence)| admitted.contains(sequence))
+            .peekable();
+        waiting.peek().is_some()
+            && waiting.all(|(delivery, _)| {
+                delivery.payloads.iter().all(|payload| {
+                    payload
+                        .input_responses
+                        .as_ref()
+                        .is_none_or(|responses| responses.is_empty())
+                })
+            })
     }
 
     /// Takes owner steering or a separately attributed structured answer. Foreign text stays
@@ -626,6 +654,70 @@ impl SessionInputQueue {
         caller_call_id: Option<&str>,
         owner: Option<&SessionAuthContext>,
     ) -> SessionResult<Option<TurnSelection>> {
+        self.take_steering_with(admitted, caller_call_id, owner, Speakers::Apart)
+    }
+
+    /// Whether [`Self::take_steering_with`] depends on how speakers are read.
+    pub(super) fn steering_depends_on_speakers(
+        &self,
+        admitted: &BTreeSet<u64>,
+        caller_call_id: Option<&str>,
+        owner: Option<&SessionAuthContext>,
+    ) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.as_delivery().is_some_and(|(delivery, sequence)| {
+                admitted.contains(&sequence)
+                    && is_another_speakers(owner, delivery)
+                    && self.can_steer(delivery, sequence, caller_call_id)
+            })
+        })
+    }
+
+    fn has_answers(&self, delivery: &DeliverHookPayload) -> bool {
+        delivery.payloads.iter().any(|payload| {
+            payload
+                .input_responses
+                .as_ref()
+                .is_some_and(|responses| !responses.is_empty())
+                || authorization_attempt_id(payload)
+                    .is_some_and(|id| self.pending_authorization_ids.contains(&id))
+        })
+    }
+
+    /// Whether an admitted delivery may join the running turn, apart from who sent it.
+    fn can_steer(
+        &self,
+        delivery: &DeliverHookPayload,
+        sequence: u64,
+        caller_call_id: Option<&str>,
+    ) -> bool {
+        let held_later = self.held_admission.is_held()
+            && self
+                .held_admission
+                .permits(self.native_positions.get(&sequence));
+        // A person's answer forwarded by this turn's own parent task can answer its hold,
+        // subject to the same principal and request admission as a direct answer.
+        let forwarded_answer = self.held_admission.is_held()
+            && is_caller_task_answer(
+                delivery,
+                self.caller_task_id.as_deref(),
+                &self.held_request_ids,
+            );
+        forwarded_answer
+            || is_steering_delivery_with_hold(
+                delivery,
+                caller_call_id,
+                held_later || (self.held_admission.is_held() && self.has_answers(delivery)),
+            )
+    }
+
+    pub(super) fn take_steering_with(
+        &mut self,
+        admitted: &BTreeSet<u64>,
+        caller_call_id: Option<&str>,
+        owner: Option<&SessionAuthContext>,
+        speakers: Speakers,
+    ) -> SessionResult<Option<TurnSelection>> {
         let mut selected = Vec::new();
         let mut selected_origins = Vec::new();
         let mut selected_foreign = false;
@@ -635,36 +727,10 @@ impl SessionInputQueue {
                 keep.push(entry.clone());
                 continue;
             };
-            let same_principal =
-                super::turn_principal::delivery_matches_turn_principal(owner, delivery);
-            let has_answers = delivery.payloads.iter().any(|payload| {
-                payload
-                    .input_responses
-                    .as_ref()
-                    .is_some_and(|responses| !responses.is_empty())
-                    || authorization_attempt_id(payload)
-                        .is_some_and(|id| self.pending_authorization_ids.contains(&id))
-            });
-            let held_later = self.held_admission.is_held()
-                && self
-                    .held_admission
-                    .permits(self.native_positions.get(&sequence));
-            // A person's answer forwarded by this turn's own parent task can answer its hold,
-            // subject to the same principal and request admission as a direct answer.
-            let forwarded_answer = self.held_admission.is_held()
-                && is_caller_task_answer(
-                    delivery,
-                    self.caller_task_id.as_deref(),
-                    &self.held_request_ids,
-                );
+            let same_principal = delivery_matches_turn_principal_with(owner, delivery, speakers);
             if !admitted.contains(&sequence)
-                || !(forwarded_answer
-                    || is_steering_delivery_with_hold(
-                        delivery,
-                        caller_call_id,
-                        held_later || (self.held_admission.is_held() && has_answers),
-                    ))
-                || (!same_principal && !has_answers)
+                || !self.can_steer(delivery, sequence, caller_call_id)
+                || (!same_principal && !self.has_answers(delivery))
                 || (!selected.is_empty() && (selected_foreign || !same_principal))
                 || selected
                     .first()
@@ -725,6 +791,9 @@ impl SessionInputQueue {
             return Ok(None);
         }
         let selection = TurnSelection {
+            recorded_together: selected
+                .iter()
+                .any(|(delivery, _)| has_another_speakers_text(owner, delivery)),
             delivery_origins: selected_origins,
             receipt_evidence: self.receipt_evidence(&selected),
             delivery: combine(
@@ -778,7 +847,33 @@ impl SessionInputQueue {
         held: Option<&super::held_caller::HeldCaller>,
         owned_deliveries: &BTreeSet<String>,
     ) -> SessionResult<Option<SessionInputSelection>> {
-        let eligible = held.map(|held| {
+        let eligible = self.eligible_for_held_caller(held, owned_deliveries);
+        self.take_next_eligible(cohorts, options, eligible.as_ref())
+    }
+
+    /// Whether [`Self::take_next_for_held_caller`] depends on how speakers are read.
+    pub(super) fn next_depends_on_speakers(
+        &self,
+        cohorts: &TaskCohorts,
+        options: &TakeNextOptions,
+        held: Option<&super::held_caller::HeldCaller>,
+        owned_deliveries: &BTreeSet<String>,
+    ) -> bool {
+        let Some(owner) = &options.held_principal else {
+            return false;
+        };
+        let eligible = self.eligible_for_held_caller(held, owned_deliveries);
+        self.next_actionable_index(cohorts, options, Speakers::Together, eligible.as_ref())
+            .and_then(|index| self.entries[index].as_delivery())
+            .is_some_and(|(delivery, _)| is_another_speakers(owner.as_ref(), delivery))
+    }
+
+    fn eligible_for_held_caller(
+        &self,
+        held: Option<&super::held_caller::HeldCaller>,
+        owned_deliveries: &BTreeSet<String>,
+    ) -> Option<BTreeSet<u64>> {
+        held.map(|held| {
             self.entries
                 .iter()
                 .filter_map(|entry| {
@@ -787,8 +882,7 @@ impl SessionInputQueue {
                     })
                 })
                 .collect()
-        });
-        self.take_next_eligible(cohorts, options, eligible.as_ref())
+        })
     }
 
     pub(super) fn has_activity_for_held_caller(
@@ -853,25 +947,17 @@ impl SessionInputQueue {
                 payloads,
             }));
         }
-        let Some(index) = self.next_actionable_index(
-            cohorts,
-            &options.resolved_task_ids,
-            options.defer_deliveries,
-            options.held_principal.as_ref(),
-            &options.expected_attempt_ids,
-            options
-                .task_delivery_policy
-                .unwrap_or(TaskDeliveryPolicy::Cohort),
-            eligible,
-        ) else {
+        let Some(index) = self.next_actionable_index(cohorts, options, options.speakers, eligible)
+        else {
             return Ok(None);
         };
         if let Some((delivery, sequence)) = self.entries[index].as_delivery()
             && (self.blocks_queued_text(delivery, sequence)
                 || options.held_principal.as_ref().is_some_and(|owner| {
-                    !super::turn_principal::delivery_matches_turn_principal(
+                    !delivery_matches_turn_principal_with(
                         owner.as_ref(),
                         delivery,
+                        options.speakers,
                     )
                 }))
         {
@@ -886,6 +972,7 @@ impl SessionInputQueue {
                 .insert(sequence, project_origins(&origins, &later_indices));
             self.replace_delivery(sequence, later);
             return Ok(Some(SessionInputSelection::Turn(TurnSelection {
+                recorded_together: false,
                 delivery_origins: answer_origins,
                 receipt_evidence: self.receipt_evidence(&[(answer.clone(), sequence)]),
                 delivery: answer,
@@ -893,20 +980,32 @@ impl SessionInputQueue {
                 sequences: vec![sequence],
             })));
         }
-        self.take_selection_at(index, cohorts, options.fresh_sequence, eligible)
-            .map(Some)
+        let selection = self.take_selection_at(index, cohorts, options.fresh_sequence, eligible)?;
+        Ok(Some(match (selection, &options.held_principal) {
+            (SessionInputSelection::Turn(selection), Some(owner)) => {
+                SessionInputSelection::Turn(TurnSelection {
+                    recorded_together: has_another_speakers_text(
+                        owner.as_ref(),
+                        &selection.delivery,
+                    ),
+                    ..selection
+                })
+            }
+            (selection, _) => selection,
+        }))
     }
 
     fn next_actionable_index(
         &self,
         cohorts: &TaskCohorts,
-        resolved_task_ids: &BTreeSet<String>,
-        defer_deliveries: bool,
-        held_principal: Option<&Option<SessionAuthContext>>,
-        expected_attempt_ids: &BTreeSet<String>,
-        task_delivery_policy: TaskDeliveryPolicy,
+        options: &TakeNextOptions,
+        speakers: Speakers,
         eligible: Option<&BTreeSet<u64>>,
     ) -> Option<usize> {
+        let expected_attempt_ids = &options.expected_attempt_ids;
+        let task_delivery_policy = options
+            .task_delivery_policy
+            .unwrap_or(TaskDeliveryPolicy::Cohort);
         let mut pending_cohorts: BTreeSet<&str> = BTreeSet::new();
         for (task_id, cohort_id) in cohorts {
             // A control step can record cancellation before its notification is admitted; wait
@@ -917,7 +1016,7 @@ impl SessionInputQueue {
                 .seen_task_delivery_ids
                 .contains(&format!("{task_id}:ready"))
                 && !self.cancelled_task_ids.contains(task_id)
-                && !resolved_task_ids.contains(task_id)
+                && !options.resolved_task_ids.contains(task_id)
             {
                 pending_cohorts.insert(cohort_id.as_str());
             }
@@ -929,7 +1028,7 @@ impl SessionInputQueue {
                 if eligible.is_some_and(|eligible| !eligible.contains(sequence)) {
                     return false;
                 }
-                if defer_deliveries {
+                if options.defer_deliveries {
                     return false;
                 }
                 if self.blocks_queued_text(delivery, *sequence)
@@ -944,11 +1043,8 @@ impl SessionInputQueue {
                 {
                     return false;
                 }
-                if let Some(owner) = held_principal
-                    && !super::turn_principal::delivery_matches_turn_principal(
-                        owner.as_ref(),
-                        delivery,
-                    )
+                if let Some(owner) = &options.held_principal
+                    && !delivery_matches_turn_principal_with(owner.as_ref(), delivery, speakers)
                     && !delivery.payloads.iter().any(|payload| {
                         payload
                             .input_responses
@@ -1096,6 +1192,7 @@ impl SessionInputQueue {
                 .collect::<Vec<_>>(),
         )?;
         Ok(SessionInputSelection::Turn(TurnSelection {
+            recorded_together: false,
             delivery_origins: self.selected_origins(&turn_entries),
             receipt_evidence: self.receipt_evidence(&turn_entries),
             handoff_eligible: sequences.len() == 1
@@ -2220,6 +2317,132 @@ mod tests {
             queue.delivery(foreign).unwrap().payloads[0].message,
             Some(adam_protocol::UserContent::text("Bob later"))
         );
+    }
+
+    #[test]
+    fn another_speakers_text_waits_for_a_running_or_held_turn_to_end() {
+        let spoken = |speaker: Option<&str>| {
+            let mut auth = auth("conversation").unwrap().unwrap();
+            if let Some(speaker) = speaker {
+                auth.attributes.insert(
+                    "studio_speaker_id".into(),
+                    AuthAttributeValue::One(speaker.into()),
+                );
+            }
+            auth
+        };
+        for (running, other) in [
+            (None, Some("bob")),
+            (Some("bob"), None),
+            (Some("bob"), Some("carol")),
+        ] {
+            let mut queue = SessionInputQueue::new();
+            let theirs = queue
+                .enqueue_delivery(DeliverHookPayload {
+                    auth: Some(Some(spoken(other))),
+                    ..message("another person")
+                })
+                .unwrap()
+                .sequence;
+            let held = TakeNextOptions {
+                held_principal: Some(Some(spoken(running))),
+                ..Default::default()
+            };
+            assert!(
+                queue
+                    .take_next(&TaskCohorts::new(), &held)
+                    .unwrap()
+                    .is_none()
+            );
+            let own = queue
+                .enqueue_delivery(DeliverHookPayload {
+                    auth: Some(Some(spoken(running))),
+                    ..message("same person")
+                })
+                .unwrap()
+                .sequence;
+            let steering = queue
+                .take_steering(&[theirs, own].into(), None, Some(&spoken(running)))
+                .unwrap()
+                .unwrap();
+            assert_eq!(steering.sequences, vec![own]);
+            assert_eq!(steering.delivery.auth, Some(Some(spoken(running))));
+            assert_eq!(
+                take_turn(&mut queue).auth,
+                Some(Some(spoken(other))),
+                "the waiting text starts a turn as the person who wrote it"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_recorded_choice_takes_another_speakers_text_into_the_turn() {
+        let owner = auth("conversation").unwrap().unwrap();
+        let mut bob = owner.clone();
+        bob.attributes.insert(
+            "studio_speaker_id".into(),
+            AuthAttributeValue::One("bob".into()),
+        );
+        let queued = |from: &SessionAuthContext| {
+            let mut queue = SessionInputQueue::new();
+            let sequence = queue
+                .enqueue_delivery(DeliverHookPayload {
+                    auth: Some(Some(from.clone())),
+                    ..message("text")
+                })
+                .unwrap()
+                .sequence;
+            (queue, BTreeSet::from([sequence]))
+        };
+        let options = |speakers| TakeNextOptions {
+            held_principal: Some(Some(owner.clone())),
+            speakers,
+            ..Default::default()
+        };
+        let cohorts = TaskCohorts::new();
+        for (from, differs) in [(&owner, false), (&bob, true)] {
+            let (queue, admitted) = queued(from);
+            assert_eq!(
+                queue.steering_depends_on_speakers(&admitted, None, Some(&owner)),
+                differs
+            );
+            assert_eq!(
+                queue.next_depends_on_speakers(
+                    &cohorts,
+                    &options(Speakers::Apart),
+                    None,
+                    &BTreeSet::new()
+                ),
+                differs
+            );
+            for speakers in [Speakers::Apart, Speakers::Together] {
+                let taken = !differs || speakers == Speakers::Together;
+                let (mut queue, admitted) = queued(from);
+                assert_eq!(
+                    queue.has_steering_message(&admitted, None, Some(&owner), speakers),
+                    taken
+                );
+                let steering = queue
+                    .take_steering_with(&admitted, None, Some(&owner), speakers)
+                    .unwrap();
+                let (mut queue, _) = queued(from);
+                let next =
+                    queue
+                        .take_next(&cohorts, &options(speakers))
+                        .unwrap()
+                        .map(|selection| match selection {
+                            SessionInputSelection::Turn(selection) => selection,
+                            other => panic!("a text starts a turn: {other:?}"),
+                        });
+                for selection in [steering, next] {
+                    assert_eq!(selection.is_some(), taken);
+                    if let Some(selection) = selection {
+                        assert_eq!(selection.recorded_together, differs);
+                        assert_eq!(selection.delivery.auth, Some(Some(from.clone())));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

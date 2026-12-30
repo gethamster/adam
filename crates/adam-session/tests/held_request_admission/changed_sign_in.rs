@@ -1,6 +1,15 @@
 //! One person's sign-in details may change between two deliveries, for example when the host is
-//! updated. Text and an answer that reach the parked session together still both count.
+//! updated. Text and an answer that reach the parked session together still both count, also when
+//! the session is slow to read the second one. Sessions in which an earlier build already dropped
+//! such an answer go on after an update.
 use super::*;
+use adam_workflow::testing::{ChaosMode, ChaosStore, write_earlier_order};
+
+/// The steps that read one stored message and admit it to the turn.
+const READ: &str = "classifySessionIngressSource";
+const ADMIT: &str = "admitSessionDelivery";
+/// The mark of a history in which the text waited for the message behind it.
+const WAITED: &str = "readBeforeHeldRequestWithdrawal";
 
 /// The same person, signed in by a newer host.
 fn refreshed(id: &str) -> SessionAuthContext {
@@ -15,14 +24,15 @@ fn refreshed(id: &str) -> SessionAuthContext {
 pub(super) async fn check(audit: Arc<Audit>, gates: Arc<Gates>) {
     for question in [true, false] {
         for text_first in [true, false] {
-            together(&audit, &gates, question, text_first).await;
+            together(&audit, &gates, question, text_first, false).await;
         }
+        together(&audit, &gates, question, true, true).await;
+        dropped_before_an_update(&audit, &gates, question).await;
     }
     gates.ask.store(false, Ordering::SeqCst);
 }
 
-async fn together(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool, text_first: bool) {
-    let case = format!("question={question} text_first={text_first}");
+fn reset(audit: &Audit, gates: &Gates, question: bool) {
     audit.models.store(0, Ordering::SeqCst);
     audit.effects.lock().unwrap().clear();
     audit.policies.lock().unwrap().clear();
@@ -31,9 +41,26 @@ async fn together(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool, text_f
     gates.ask.store(question, Ordering::SeqCst);
     gates.block_model.store(false, Ordering::SeqCst);
     gates.block_hook.store(false, Ordering::SeqCst);
+}
+
+/// With `read_late` the session has admitted the first message before it has read the second,
+/// although both were stored before it woke.
+async fn together(
+    audit: &Arc<Audit>,
+    gates: &Arc<Gates>,
+    question: bool,
+    text_first: bool,
+    read_late: bool,
+) {
+    let case = format!("question={question} text_first={text_first} read_late={read_late}");
+    reset(audit, gates, question);
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("changed-sign-in.sqlite");
-    let fixture = Fixture::open(&database).await;
+    let store = Arc::new(SqliteStore::open(&database).await.unwrap());
+    let ordered = Arc::new(
+        ChaosStore::new(store.clone(), usize::MAX, ChaosMode::BeforeCommit).with_session_cursor(),
+    );
+    let fixture = Fixture::over(store, ordered.clone());
     let id = fixture.start().await;
     drive(fixture.engine.clone(), id.clone()).await;
     let request = prompt(&fixture.events(&id).await);
@@ -63,7 +90,18 @@ async fn together(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool, text_f
     fixture
         .send_signed(&id, refreshed("alice"), second.0, second.1)
         .await;
+    if read_late {
+        ordered.arm_step_order(&id, ADMIT, READ, 1);
+    }
     drive(fixture.engine.clone(), id.clone()).await;
+    if read_late {
+        let steps = message_steps(&fixture, &id).await;
+        assert!(
+            steps.starts_with(&[READ.into(), ADMIT.into(), READ.into()]),
+            "{case}: the first message was admitted before the second was read: {steps:?}"
+        );
+        assert!(waited(&fixture, &id).await, "{case}: history says so");
+    }
 
     let events = fixture.events(&id).await;
     assert!(
@@ -100,4 +138,124 @@ async fn together(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool, text_f
     );
     drop(requests);
     fixture.close().await;
+}
+
+/// An earlier build took the text before it had read the answer behind it, and saved no position,
+/// so an updated host replays all of it. That history keeps its order and the session goes on,
+/// whether or not the updated host saves positions; both hosts take over the same history.
+async fn dropped_before_an_update(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool) {
+    let case = format!("question={question}");
+    reset(audit, gates, question);
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history.sqlite");
+    let (earlier, ordered) = without_position(&directory.path().join("earlier.sqlite")).await;
+    write_earlier_order(&earlier.engine);
+    let id = earlier.start().await;
+    drive(earlier.engine.clone(), id.clone()).await;
+    let request = prompt(&earlier.events(&id).await);
+    earlier
+        .send(&id, "alice", "text", text("Also check the tests"))
+        .await;
+    earlier
+        .send(
+            &id,
+            "alice",
+            "answer",
+            DeliverPayload {
+                input_responses: Some(vec![InputResponse {
+                    request_id: request,
+                    option_id: Some(if question { "yes" } else { "approve" }.into()),
+                    text: None,
+                }]),
+                ..Default::default()
+            },
+        )
+        .await;
+    ordered.arm_step_order(&id, ADMIT, READ, 1);
+    drive(earlier.engine.clone(), id.clone()).await;
+    assert!(
+        !waited(&earlier, &id).await,
+        "{case}: the text did not wait"
+    );
+    assert!(
+        audit.effects.lock().unwrap().is_empty(),
+        "{case}: the approval was dropped"
+    );
+    assert!(
+        earlier
+            .store
+            .load_session_cursor(&id)
+            .await
+            .unwrap()
+            .is_none(),
+        "{case}: no position was saved"
+    );
+    save_copy(&earlier.store, &history).await;
+    earlier.close().await;
+    let models = audit.models.load(Ordering::SeqCst);
+
+    for saves_position in [false, true] {
+        reset(audit, gates, question);
+        audit.models.store(models, Ordering::SeqCst);
+        let database = directory
+            .path()
+            .join(format!("updated-{saves_position}.sqlite"));
+        std::fs::copy(&history, &database).unwrap();
+        next_message_is_answered(audit, &database, &id, question, saves_position).await;
+    }
+}
+
+async fn next_message_is_answered(
+    audit: &Arc<Audit>,
+    database: &Path,
+    id: &str,
+    question: bool,
+    saves_position: bool,
+) {
+    let case = format!("question={question} saves_position={saves_position}");
+    let updated = if saves_position {
+        Fixture::open(database).await
+    } else {
+        without_position(database).await.0
+    };
+    const NEXT: &str = "One more message";
+    updated.send(id, "alice", "next", text(NEXT)).await;
+    drive(updated.engine.clone(), id.into()).await;
+    let events = updated.events(id).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "turn.failed" || event["type"] == "session.failed"),
+        "{case}: the session goes on"
+    );
+    assert!(
+        audit
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|message| message.text.contains(NEXT)),
+        "{case}: the next message reaches the model"
+    );
+    updated.close().await;
+}
+
+/// The steps that read and admitted the two messages, in the order they completed.
+async fn message_steps(fixture: &Fixture, id: &str) -> Vec<String> {
+    completed_steps(fixture, id)
+        .await
+        .into_iter()
+        .filter(|name| [READ, ADMIT].contains(&name.as_str()))
+        .skip_while(|name| name != READ)
+        .collect()
+}
+
+async fn waited(fixture: &Fixture, id: &str) -> bool {
+    completed_steps(fixture, id)
+        .await
+        .iter()
+        .any(|name| name == WAITED)
 }

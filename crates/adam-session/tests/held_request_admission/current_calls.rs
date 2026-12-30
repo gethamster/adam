@@ -1,20 +1,6 @@
 //! The real approval boundary must introduce a call before it can begin effects.
 use super::*;
 
-pub(super) async fn facts(runtime: &Arc<SessionRuntime>, id: &str) -> Vec<Value> {
-    let tail = runtime.get_session_line_tail(id).await.unwrap();
-    let mut reader = runtime
-        .get_session_lines(id, Default::default())
-        .await
-        .unwrap();
-    let mut facts = Vec::new();
-    for _ in 0..=tail {
-        let line: Value = serde_json::from_slice(&reader.next().await.unwrap().unwrap()).unwrap();
-        facts.extend(line["facts"].as_array().unwrap().iter().cloned());
-    }
-    facts
-}
-
 pub(super) async fn check(audit: Arc<Audit>, gates: Arc<Gates>) {
     audit.models.store(0, Ordering::SeqCst);
     audit.effects.lock().unwrap().clear();
