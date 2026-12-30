@@ -959,13 +959,22 @@ pub fn install_tracing() {
         .try_init();
 }
 
+/// The stack of each runtime thread in an unoptimised build (plain `adam build`).
+///
+/// There every temporary of a function has its own place on the stack, and one turn runs through
+/// several very long functions: it needs about 2 MiB before its first tool, which is all that a
+/// thread gets by default. The size only reserves addresses; memory is used as the stack grows.
+/// Optimised builds do not have this problem and keep the default.
+const UNOPTIMISED_THREAD_STACK: usize = 16 * 1024 * 1024;
+
 /// Runs an async entry point on a fresh multi-thread runtime.
 pub fn block_on<F: std::future::Future<Output = Result<(), BoxError>>>(future: F) -> i32 {
     install_tracing();
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if cfg!(debug_assertions) {
+        builder.thread_stack_size(UNOPTIMISED_THREAD_STACK);
+    }
+    let runtime = match builder.enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("cannot start the tokio runtime: {error}");
