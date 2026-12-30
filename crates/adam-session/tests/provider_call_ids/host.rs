@@ -69,7 +69,9 @@ impl Host {
         &self,
         id: &str,
     ) -> Result<adam_workflow::ExecutionOutcome, adam_workflow::WorldError> {
-        tokio::time::timeout(Duration::from_secs(20), self.engine.drive(id))
+        // The longest step computes for about 12 seconds in a debug build and for more than 20
+        // on a busy machine. The test is about the order of events, not about speed.
+        tokio::time::timeout(Duration::from_secs(60), self.engine.drive(id))
             .await
             .expect("bounded actual Session drive")
     }
