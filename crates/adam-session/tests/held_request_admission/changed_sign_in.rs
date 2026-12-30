@@ -234,7 +234,7 @@ async fn dropped_before_an_update(
 }
 
 /// A host whose store saves no session position, over the database at `path`.
-async fn without_position(path: &Path) -> (Fixture, Arc<ChaosStore>) {
+pub(super) async fn without_position(path: &Path) -> (Fixture, Arc<ChaosStore>) {
     let store = Arc::new(SqliteStore::open(path).await.unwrap());
     let world = Arc::new(ChaosStore::new(
         store.clone(),
@@ -261,7 +261,7 @@ async fn waited(fixture: &Fixture, id: &str) -> bool {
         .any(|name| name == WAITED)
 }
 
-async fn completed_steps(fixture: &Fixture, id: &str) -> Vec<String> {
+pub(super) async fn completed_steps(fixture: &Fixture, id: &str) -> Vec<String> {
     let events = fixture.store.list_events(id, 0, usize::MAX).await.unwrap();
     events
         .into_iter()

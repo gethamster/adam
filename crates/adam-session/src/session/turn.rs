@@ -30,7 +30,9 @@ use crate::session::admission::{
 };
 use crate::session::input_queue::{SessionInputQueue, is_steering_delivery};
 use crate::session::route_selected_delivery::{RoutedTurnSelection, route_selected_delivery};
+use crate::session::speaker_order::SpeakerOrder;
 use crate::session::state_cursor::SessionStateCursor;
+use crate::session::turn_principal::{self, Speakers};
 use crate::session::turn_step::{TurnStepDependencies, run_session_step};
 use crate::session::turn_step_types::{
     DurableStepAction, DurableStepResult, RuntimeActionResultStepInput, TurnOutcome, TurnStepInput,
@@ -312,6 +314,15 @@ impl SessionExecution {
         saved: TurnCheckpoint,
         payload: Option<TurnStepPayload>,
     ) -> SessionResult<TurnOutcome> {
+        // The saved position does not say in which order its input was chosen, but only an earlier
+        // build put another speaker's text there for a turn that runs.
+        let running = turn_principal::serialized_turn_principal(cursor.serialized_context())?;
+        let payload = payload.map(|payload| TurnStepPayload {
+            recorded_together: payload.delivery.as_ref().is_some_and(|delivery| {
+                turn_principal::has_another_speakers_text(running.as_ref(), delivery)
+            }),
+            ..payload
+        });
         let turn = Arc::new(ActiveTurn::from_checkpoint(
             &self.inbox,
             cursor,
@@ -332,6 +343,7 @@ impl SessionExecution {
     ) -> SessionResult<TurnOutcome> {
         let mut next_step_input = payload;
         loop {
+            turn.speaker_order.reset();
             super::continuation::checkpoint_turn(
                 &self.ctx,
                 cursor,
@@ -1144,11 +1156,7 @@ impl SessionExecution {
                 if waited_for_tasks {
                     task_waits.capture_deliveries(queue);
                     self.route_admitted_to_children(turn, cursor, queue).await?;
-                    let interrupted = queue.has_steering_message(
-                        &turn.admitted.lock(),
-                        turn.caller_call_id.as_deref(),
-                        turn.owner.as_ref(),
-                    );
+                    let interrupted = Box::pin(self.has_steering(turn, cursor, queue)).await?;
                     let ready = task_waits.resolve_ready(&self.ctx, cursor, queue, interrupted)?;
                     for result in &ready {
                         accepted_at_ms_by_call_id.insert(
@@ -1188,11 +1196,7 @@ impl SessionExecution {
                 if !waited_for_tasks {
                     self.route_admitted_to_children(turn, cursor, queue).await?;
                 }
-                if queue.has_steering_message(
-                    &turn.admitted.lock(),
-                    turn.caller_call_id.as_deref(),
-                    turn.owner.as_ref(),
-                ) {
+                if Box::pin(self.has_steering(turn, cursor, queue)).await? {
                     let runs = adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
                         cursor.session_state().session_state(),
                         Some(&turn.expected_turn_id),
@@ -1360,6 +1364,29 @@ impl SessionExecution {
         Ok(())
     }
 
+    /// Whether text that may join this turn waits, so that running tools make way for it.
+    async fn has_steering(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &SessionStateCursor,
+        queue: &SessionInputQueue,
+    ) -> SessionResult<bool> {
+        let owner = turn.principal(cursor)?;
+        let waits = |speakers| {
+            queue.has_steering_message(
+                &turn.admitted.lock(),
+                turn.caller_call_id.as_deref(),
+                owner.as_ref(),
+                speakers,
+            )
+        };
+        if waits(Speakers::Apart) {
+            return Ok(true);
+        }
+        Ok(waits(Speakers::Together)
+            && turn.speaker_order.choose(&self.ctx, &self.inbox).await? == Speakers::Together)
+    }
+
     /// Steering admitted during this turn, routed to children first and coalesced.
     async fn take_steering(
         &self,
@@ -1374,11 +1401,16 @@ impl SessionExecution {
         });
         loop {
             let admitted = turn.admitted.lock().clone();
-            let Some(selection) = queue.take_steering(
-                &admitted,
-                turn.caller_call_id.as_deref(),
-                turn.owner.as_ref(),
-            )?
+            let owner = turn.principal(cursor)?;
+            let caller = turn.caller_call_id.as_deref();
+            let speakers = if queue.steering_depends_on_speakers(&admitted, caller, owner.as_ref())
+            {
+                turn.speaker_order.choose(&self.ctx, &self.inbox).await?
+            } else {
+                Speakers::Apart
+            };
+            let Some(selection) =
+                queue.take_steering_with(&admitted, caller, owner.as_ref(), speakers)?
             else {
                 break;
             };
@@ -1508,6 +1540,7 @@ pub(crate) struct ActiveTurn {
     owner: Option<SessionAuthContext>,
     has_proxy_input_requests: bool,
     admitted_keys: Arc<Mutex<indexmap::IndexSet<String>>>,
+    speaker_order: SpeakerOrder,
     _interrupts: InboxSubscription,
     _deliveries: Mutex<Option<InboxSubscription>>,
 }
@@ -1608,12 +1641,26 @@ impl ActiveTurn {
             owner,
             has_proxy_input_requests: cursor.session_state().has_proxy_input_requests,
             admitted_keys,
+            speaker_order: SpeakerOrder::default(),
             _interrupts: interrupts,
             _deliveries: Mutex::new(None),
         };
         let subscription = turn.subscribe_deliveries(inbox, steering);
         *turn._deliveries.lock() = Some(subscription);
         turn
+    }
+
+    /// Whose messages may join this turn. After an earlier build took another speaker's text into
+    /// it, the turn has that speaker's rights, and only their messages may join it from then on.
+    fn principal(&self, cursor: &SessionStateCursor) -> SessionResult<Option<SessionAuthContext>> {
+        let running = turn_principal::serialized_turn_principal(cursor.serialized_context())?;
+        Ok(
+            if turn_principal::differs_only_by_speaker(self.owner.as_ref(), running.as_ref()) {
+                running
+            } else {
+                self.owner.clone()
+            },
+        )
     }
 
     fn subscribe_deliveries(

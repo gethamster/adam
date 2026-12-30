@@ -47,6 +47,11 @@ pub struct TurnStepPayload {
     pub delivery: Option<DeliverHookPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_results: Option<RuntimeActionResultStepInput>,
+    /// An earlier build chose `delivery` for this turn although another person speaks in it.
+    /// Never stored: a recorded step only continues with exactly the input it was recorded with.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub recorded_together: bool,
 }
 
 impl TurnStepPayload {

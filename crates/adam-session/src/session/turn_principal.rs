@@ -4,10 +4,29 @@ use adam_protocol::{DeliverHookPayload, JsonObject, SessionAuthContext};
 
 use crate::error::SessionResult;
 
+/// Whether people who write in one conversation under one principal share its turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Speakers {
+    /// Each speaker's messages wait for turns of their own.
+    #[default]
+    Apart,
+    /// The order earlier builds wrote into history: any speaker's message joined the turn that ran.
+    /// Only recorded choices are read this way; see [`super::speaker_order`].
+    Together,
+}
+
 /// Whether two authenticated identities can share a turn while refreshing their claims.
 pub fn same_turn_principal(
     owner: Option<&SessionAuthContext>,
     incoming: Option<&SessionAuthContext>,
+) -> bool {
+    same_turn_principal_with(owner, incoming, Speakers::Apart)
+}
+
+fn same_turn_principal_with(
+    owner: Option<&SessionAuthContext>,
+    incoming: Option<&SessionAuthContext>,
+    speakers: Speakers,
 ) -> bool {
     match (owner, incoming) {
         (None, None) => true,
@@ -16,16 +35,19 @@ pub fn same_turn_principal(
                 && owner.issuer == incoming.issuer
                 && owner.principal_type == incoming.principal_type
                 && owner.principal_id == incoming.principal_id
-                && actor_scope(owner) == actor_scope(incoming)
+                && actor_scope(owner, speakers) == actor_scope(incoming, speakers)
         }
         _ => false,
     }
 }
 
-fn actor_scope(auth: &SessionAuthContext) -> Vec<(&str, &adam_protocol::AuthAttributeValue)> {
+fn actor_scope(
+    auth: &SessionAuthContext,
+    speakers: Speakers,
+) -> Vec<(&str, &adam_protocol::AuthAttributeValue)> {
     auth.attributes
         .iter()
-        .filter(|(key, _)| super::external_turn_auth::scope_attribute(key))
+        .filter(|(key, _)| super::external_turn_auth::scope_attribute(key, speakers))
         .map(|(key, value)| (key.as_str(), value))
         .collect()
 }
@@ -35,10 +57,64 @@ pub fn delivery_matches_turn_principal(
     owner: Option<&SessionAuthContext>,
     delivery: &DeliverHookPayload,
 ) -> bool {
+    delivery_matches_turn_principal_with(owner, delivery, Speakers::Apart)
+}
+
+pub(super) fn delivery_matches_turn_principal_with(
+    owner: Option<&SessionAuthContext>,
+    delivery: &DeliverHookPayload,
+    speakers: Speakers,
+) -> bool {
     delivery
         .auth
         .as_ref()
-        .is_none_or(|incoming| same_turn_principal(owner, incoming.as_ref()))
+        .is_none_or(|incoming| same_turn_principal_with(owner, incoming.as_ref(), speakers))
+}
+
+/// Whether two identities are one principal for whom different people speak.
+pub(super) fn differs_only_by_speaker(
+    owner: Option<&SessionAuthContext>,
+    incoming: Option<&SessionAuthContext>,
+) -> bool {
+    same_turn_principal_with(owner, incoming, Speakers::Together)
+        && !same_turn_principal_with(owner, incoming, Speakers::Apart)
+}
+
+/// Whether a delivery comes from another person who speaks for the turn's principal.
+pub(super) fn is_another_speakers(
+    owner: Option<&SessionAuthContext>,
+    delivery: &DeliverHookPayload,
+) -> bool {
+    delivery
+        .auth
+        .as_ref()
+        .is_some_and(|incoming| differs_only_by_speaker(owner, incoming.as_ref()))
+}
+
+/// Whether another speaker's own words, and not only an answer, are in `delivery`. A turn takes
+/// them only when an earlier build chose so.
+pub(super) fn has_another_speakers_text(
+    owner: Option<&SessionAuthContext>,
+    delivery: &DeliverHookPayload,
+) -> bool {
+    is_another_speakers(owner, delivery)
+        && delivery.payloads.iter().any(|payload| {
+            payload.message.is_some()
+                || payload.context.is_some()
+                || payload.output_schema.is_some()
+        })
+}
+
+/// Whose rights the conversation's current turn has.
+pub(super) fn serialized_turn_principal(
+    serialized_context: &JsonObject,
+) -> SessionResult<Option<SessionAuthContext>> {
+    Ok(serialized_context
+        .get(adam_context::keys::AUTH_KEY.name())
+        .cloned()
+        .map(serde_json::from_value::<Option<SessionAuthContext>>)
+        .transpose()?
+        .flatten())
 }
 
 /// Checks a delivery against the durable owner before proxying text to a child.
@@ -49,13 +125,8 @@ pub fn delivery_matches_serialized_turn_principal(
     if delivery.auth.is_none() {
         return Ok(true);
     }
-    let owner = serialized_context
-        .get(adam_context::keys::AUTH_KEY.name())
-        .cloned()
-        .map(serde_json::from_value::<Option<SessionAuthContext>>)
-        .transpose()?;
     Ok(delivery_matches_turn_principal(
-        owner.as_ref().and_then(Option::as_ref),
+        serialized_turn_principal(serialized_context)?.as_ref(),
         delivery,
     ))
 }

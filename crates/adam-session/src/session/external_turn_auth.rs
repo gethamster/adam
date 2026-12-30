@@ -2,6 +2,8 @@
 use crate::error::{SessionError, SessionResult};
 use adam_protocol::SessionAuthContext;
 
+use super::turn_principal::Speakers;
+
 fn external(auth: &SessionAuthContext) -> bool {
     auth.authenticator == "external-agent"
         || auth
@@ -12,10 +14,10 @@ fn external(auth: &SessionAuthContext) -> bool {
 
 /// Attributes that tell apart people and scopes sharing one principal. A conversation several
 /// people write in names whoever speaks; its owner is sent without a speaker.
-pub(super) fn scope_attribute(key: &str) -> bool {
+pub(super) fn scope_attribute(key: &str, speakers: Speakers) -> bool {
     matches!(key, "browser_tenant_id" | "browser_project_id")
         || (key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
-        || key.ends_with("_speaker_id")
+        || (key.ends_with("_speaker_id") && speakers == Speakers::Apart)
         || key.ends_with("_organization_id")
 }
 
@@ -29,7 +31,11 @@ fn unambiguous_scope(auth: &SessionAuthContext) -> bool {
     })
 }
 
-fn same_actor_and_scope(previous: &SessionAuthContext, incoming: &SessionAuthContext) -> bool {
+fn same_actor_and_scope(
+    previous: &SessionAuthContext,
+    incoming: &SessionAuthContext,
+    speakers: Speakers,
+) -> bool {
     previous.authenticator == incoming.authenticator
         && previous.issuer == incoming.issuer
         && previous.principal_type == incoming.principal_type
@@ -40,17 +46,26 @@ fn same_actor_and_scope(previous: &SessionAuthContext, incoming: &SessionAuthCon
         && previous
             .attributes
             .iter()
-            .filter(|(key, _)| scope_attribute(key))
+            .filter(|(key, _)| scope_attribute(key, speakers))
             .eq(incoming
                 .attributes
                 .iter()
-                .filter(|(key, _)| scope_attribute(key)))
+                .filter(|(key, _)| scope_attribute(key, speakers)))
 }
 
 pub(super) fn delivery_auth(
     previous: Option<&SessionAuthContext>,
     incoming: Option<SessionAuthContext>,
     between_turns: bool,
+) -> SessionResult<Option<SessionAuthContext>> {
+    delivery_auth_with(previous, incoming, between_turns, Speakers::Apart)
+}
+
+pub(super) fn delivery_auth_with(
+    previous: Option<&SessionAuthContext>,
+    incoming: Option<SessionAuthContext>,
+    between_turns: bool,
+    speakers: Speakers,
 ) -> SessionResult<Option<SessionAuthContext>> {
     if between_turns {
         return Ok(incoming);
@@ -60,7 +75,7 @@ pub(super) fn delivery_auth(
     if previous_external || incoming_external {
         // Check before adapter delivery/model input. Studio's conversation principal is
         // shared, so its actor attribute is part of identity as well as its project scope.
-        if !matches!((previous, incoming.as_ref()), (Some(a), Some(b)) if same_actor_and_scope(a,b))
+        if !matches!((previous, incoming.as_ref()), (Some(a), Some(b)) if same_actor_and_scope(a, b, speakers))
         {
             return Err(SessionError::message(
                 "An active external turn cannot accept steering from another actor or project. Start a separate turn after it settles.",

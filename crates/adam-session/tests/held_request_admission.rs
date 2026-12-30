@@ -42,6 +42,8 @@ mod changed_sign_in;
 mod current_calls;
 #[path = "support/drive_limit.rs"]
 mod drive_limit;
+#[path = "held_request_admission/earlier_speakers.rs"]
+mod earlier_speakers;
 #[path = "held_request_admission/speakers.rs"]
 mod speakers;
 
@@ -60,6 +62,8 @@ struct Audit {
 struct Gates {
     /// The first model call asks the person a question instead of calling the guarded tool.
     ask: AtomicBool,
+    /// The second model call calls the guarded tool too.
+    guard_again: AtomicBool,
     block_model: AtomicBool,
     block_hook: AtomicBool,
     model_entered: Notify,
@@ -171,8 +175,8 @@ fn model(audit: Arc<Audit>, gates: Arc<Gates>) -> MockModel {
         Box::pin(async move {
             let index = audit.models.fetch_add(1, Ordering::SeqCst);
             audit.requests.lock().unwrap().push(request);
-            if index == 0 {
-                if gates.block_model.load(Ordering::SeqCst) {
+            if index == 0 || (index == 1 && gates.guard_again.load(Ordering::SeqCst)) {
+                if index == 0 && gates.block_model.load(Ordering::SeqCst) {
                     gates.model_entered.notify_one();
                     gates.model_release.notified().await;
                 }
@@ -186,7 +190,14 @@ fn model(audit: Arc<Audit>, gates: Arc<Gates>) -> MockModel {
                 };
                 Ok(MockModelResponse {
                     tool_calls: vec![MockModelToolCall {
-                        id: Some("call-guarded".into()),
+                        id: Some(
+                            if index == 0 {
+                                "call-guarded"
+                            } else {
+                                "call-guarded-again"
+                            }
+                            .into(),
+                        ),
                         ..call
                     }],
                     ..Default::default()
@@ -623,6 +634,7 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
     install_bundle(audit.clone(), gates.clone()).await;
     current_calls::check(audit.clone(), gates.clone()).await;
     speakers::check(audit.clone(), gates.clone()).await;
+    earlier_speakers::check(audit.clone(), gates.clone()).await;
     changed_sign_in::check(audit.clone(), gates.clone()).await;
     for scenario in ["before-prompt-cold", "published-steer", "published-approve"] {
         eprintln!("held admission scenario: {scenario}");

@@ -2,7 +2,7 @@
 use super::*;
 
 /// The conversation's principal, spoken for by a teammate; its owner is sent without a speaker.
-fn spoken(speaker: &str) -> SessionAuthContext {
+pub(super) fn spoken(speaker: &str) -> SessionAuthContext {
     let mut auth = actor("alice");
     auth.attributes.insert(
         "studio_speaker_id".into(),
@@ -11,7 +11,7 @@ fn spoken(speaker: &str) -> SessionAuthContext {
     auth
 }
 
-fn text(message: &str) -> DeliverPayload {
+pub(super) fn text(message: &str) -> DeliverPayload {
     DeliverPayload {
         message: Some(message.into()),
         ..Default::default()

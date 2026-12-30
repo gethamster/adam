@@ -2778,7 +2778,8 @@ async fn external_turn_discards_foreign_steering_and_preserves_admitted_turn() {
     }
 }
 
-/// People who share a conversation's principal differ only by their speaker.
+/// People who share a conversation's principal differ only by their speaker. A text an earlier
+/// build already took into the turn keeps the rights it was recorded with.
 #[tokio::test]
 async fn another_speakers_text_never_changes_whose_rights_a_running_turn_has() {
     let owner = external_turn_identity("person", None);
@@ -2787,12 +2788,18 @@ async fn another_speakers_text_never_changes_whose_rights_a_running_turn_has() {
         "studio_speaker_id".into(),
         adam_protocol::AuthAttributeValue::One("teammate".into()),
     );
-    for (running, incoming) in [(&owner, &teammate), (&teammate, &owner)] {
+    for (running, incoming, recorded) in [
+        (&owner, &teammate, false),
+        (&teammate, &owner, false),
+        (&owner, &teammate, true),
+        (&teammate, &owner, true),
+    ] {
         let mut context = serialized_context(RunMode::Conversation).await;
         context.insert("eve.auth".into(), serde_json::to_value(running).unwrap());
         let active =
             set_harness_emission_state(&stub_session(), &emission(0, true, 1, "human-turn"));
-        let expected = running.clone();
+        let expected = if recorded { incoming } else { running }.clone();
+        let rights = serde_json::to_value(&expected).unwrap();
         let mut step = Step::new(
             context,
             durable_state(&active),
@@ -2801,18 +2808,20 @@ async fn another_speakers_text_never_changes_whose_rights_a_running_turn_has() {
                     live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()),
                     Some(expected.clone())
                 );
-                assert!(input.is_none(), "the text waits for its own turn");
+                assert_eq!(
+                    input.is_some(),
+                    recorded,
+                    "only a recorded text joins the turn"
+                );
                 Ok(StepResult::new(StepNext::Park, session))
             }),
         );
-        step.input = Some(deliver(
-            json!({"auth":incoming,"payloads":[{"message":"do this with your rights"}]}),
-        ));
+        step.input = Some(TurnStepPayload {
+            recorded_together: recorded,
+            ..deliver(json!({"auth":incoming,"payloads":[{"message":"do this with your rights"}]}))
+        });
         let result = turn_step(step).await.expect("running turn");
-        assert_eq!(
-            result.fields.serialized_context["eve.auth"],
-            serde_json::to_value(running).unwrap()
-        );
+        assert_eq!(result.fields.serialized_context["eve.auth"], rights);
     }
 }
 

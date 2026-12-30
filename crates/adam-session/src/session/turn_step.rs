@@ -47,6 +47,7 @@ use crate::session::event_sink::{
     SessionEventSinkInput, create_session_event_sink_with_cancellation,
 };
 use crate::session::pending_turn_state::derive_pending_state;
+use crate::session::turn_principal::Speakers;
 use crate::session::turn_step_result::resolve_session_step_result_for_turn;
 use crate::session::turn_step_types::{
     DurableStepAction, DurableStepResult, DurableStepResultFields, TurnStepControl, TurnStepInput,
@@ -360,6 +361,16 @@ fn run_session_step_with_completion_journal<'a>(
         let capabilities = container.get(&CAPABILITIES_KEY).copied();
         let admission_session = hydrate(&durable_session, &effective_agent)?;
         let previous_auth = container.get(&AUTH_KEY).cloned();
+        // A text that an earlier build already took into this turn has the rights it had then.
+        let speakers = if input
+            .input
+            .as_ref()
+            .is_some_and(|input| input.recorded_together)
+        {
+            Speakers::Together
+        } else {
+            Speakers::Apart
+        };
         // A callback answers its exact runtime-owned challenge, including a responder's sign-in.
         // Take it before filtering foreign conversational input; it never changes turn ownership.
         let completed_auths = crate::authorization_callback_match::take_authorization_callbacks(
@@ -372,9 +383,10 @@ fn run_session_step_with_completion_journal<'a>(
         let foreign_active_delivery =
             super::turn_principal::holds_turn_principal(&admission_session)
                 && delivery.as_ref().is_some_and(|delivery| {
-                    !super::turn_principal::delivery_matches_turn_principal(
+                    !super::turn_principal::delivery_matches_turn_principal_with(
                         previous_auth.as_ref().and_then(Option::as_ref),
                         delivery,
+                        speakers,
                     )
                 });
         if foreign_active_delivery {
@@ -387,10 +399,11 @@ fn run_session_step_with_completion_journal<'a>(
                         || payload.output_schema.is_some()
                 })
                 && let Some(auth) = incoming.auth.clone()
-                && let Err(error) = super::external_turn_auth::delivery_auth(
+                && let Err(error) = super::external_turn_auth::delivery_auth_with(
                     previous_auth.as_ref().and_then(Option::as_ref),
                     auth,
                     false,
+                    speakers,
                 )
             {
                 tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
@@ -440,10 +453,11 @@ fn run_session_step_with_completion_journal<'a>(
         if !foreign_active_delivery
             && let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone())
         {
-            let auth = super::external_turn_auth::delivery_auth(
+            let auth = super::external_turn_auth::delivery_auth_with(
                 previous_auth.as_ref().and_then(Option::as_ref),
                 auth,
                 is_harness_between_turns(&admission_session),
+                speakers,
             );
             match auth {
                 Err(error) => {
