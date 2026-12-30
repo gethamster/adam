@@ -202,6 +202,11 @@ async fn a_new_owner_checks_every_record_itself() {
         published.write(&host.database, &id, b"{}").await;
         let refused = StepForTest::new().load(&shared, &id).await;
         assert!(refused.is_err(), "a new step reads the record: {refused:?}");
+        published.write(&host.database, &id, &published.bytes).await;
+        StepForTest::new().load(&shared, &id).await.unwrap();
+
+        // The refusal ends the session and its data is deleted, so nothing is read after it.
+        published.write(&host.database, &id, b"{}").await;
         let calls = seen.requests.lock().unwrap().len();
         let _ = host.drive(&id, Duration::from_secs(10)).await;
         assert_eq!(
@@ -209,9 +214,6 @@ async fn a_new_owner_checks_every_record_itself() {
             calls,
             "the turn does not go on"
         );
-
-        published.write(&host.database, &id, &published.bytes).await;
-        StepForTest::new().load(&shared, &id).await.unwrap();
         host.close().await;
     }
 }
