@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use sqlx::Connection as _;
+
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -212,20 +214,90 @@ fn read_stream(server: &Server, session_id: &str, start_index: i64) -> CurlOutpu
 
 /// Polls the stream until it holds `expected` `session.waiting` events.
 fn await_waiting(server: &Server, session_id: &str, expected: usize, secs: u64) -> CurlOutput {
+    await_events(server, session_id, "session.waiting", expected, secs)
+}
+
+/// Polls the server's database until `expected` turns of the session are stored as finished.
+///
+/// `session.waiting` is visible a moment before that, and a kill in this gap counts the turn as
+/// interrupted: the session ends, although its answer was already read.
+fn await_stored_turns(server: &Server, db: &Path, session_id: &str, expected: i64, secs: u64) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build a runtime");
+    runtime.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(db)
+            .read_only(true);
+        let mut database = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("open the server's database");
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let stored: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM steps WHERE run_id = ? \
+                 AND json_extract(data, '$.stepName') = 'turnStep' \
+                 AND json_extract(data, '$.status') = 'completed'",
+            )
+            .bind(session_id)
+            .fetch_one(&mut database)
+            .await
+            .expect("count the stored turns");
+            if stored >= expected {
+                return;
+            }
+            assert!(
+                Instant::now() <= deadline,
+                "session {session_id} has {stored} of {expected} turn(s) stored as finished\n--- server log ---\n{}",
+                server.logs()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+}
+
+/// Polls the stream until it holds `expected` events of `kind`. A session that ended reaches no
+/// further event, so the wait fails at once instead of at its deadline.
+fn await_events(
+    server: &Server,
+    session_id: &str,
+    kind: &str,
+    expected: usize,
+    secs: u64,
+) -> CurlOutput {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         let stream = read_stream(server, session_id, 0);
-        let types = stream.event_types();
-        if types.iter().filter(|t| *t == "session.waiting").count() >= expected {
+        let seen = count(&stream, kind);
+        if seen >= expected {
             return stream;
         }
+        let ended = has_ended(&stream);
         assert!(
-            Instant::now() <= deadline,
-            "session {session_id} never reached {expected} session.waiting event(s); saw {types:?}\n--- server log ---\n{}",
+            !ended && Instant::now() <= deadline,
+            "session {session_id} {} with {seen} of {expected} {kind} event(s): status {} {:?}\n--- server log ---\n{}",
+            if ended { "ended" } else { "is still" },
+            stream.status(),
+            stream.event_types(),
             server.logs()
         );
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+fn count(stream: &CurlOutput, kind: &str) -> usize {
+    stream.event_types().iter().filter(|t| *t == kind).count()
+}
+
+/// Whether the session has ended. This agent keeps no history of an ended session: a read that
+/// comes after the moment it ended is answered `410 session_expired` instead of its last events.
+fn has_ended(stream: &CurlOutput) -> bool {
+    (stream.status() == 410 && stream.body.contains("\"session_expired\""))
+        || stream
+            .event_types()
+            .iter()
+            .any(|t| matches!(t.as_str(), "session.completed" | "session.failed"))
 }
 
 fn session_id(response: &CurlOutput) -> String {
@@ -235,7 +307,7 @@ fn session_id(response: &CurlOutput) -> String {
 }
 
 /// Create, stream, resume, send (with a tool call), cancel/compact/clear/reset, the derived CORS
-/// preflight, `/eve/v1/info`, and a SIGKILL-and-resume on the same SQLite database.
+/// preflight, and `/eve/v1/info`.
 #[test]
 fn phase_3_http_session_gate() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -444,39 +516,123 @@ fn phase_3_http_session_gate() {
     assert_eq!(info_json["kind"], "eve-agent-info");
     assert_eq!(info_json["mode"], "development");
     assert_eq!(info_json["agent"]["name"], "hello-agent");
+    server.kill();
+}
 
-    // --- crash recovery ----------------------------------------------------------------------------
-    // A fresh session (the one above was reset, so it no longer accepts turns): drive one turn,
-    // start a second, SIGKILL the process without draining, then bring a new one up on the same
-    // SQLite database. The new worker takes over the dead worker's expired run lease and the
-    // journal carries the in-flight turn to completion.
-    let created = post_json(&server, "/eve/v1/session", r#"{"message":"hi"}"#);
+/// A message is durable once it is accepted: when the process dies before the turn begins, the
+/// next one on the same SQLite database runs it.
+///
+/// The second server cannot begin the turn, however busy the machine is: the first one died
+/// holding the session's 30-second run lease.
+#[test]
+fn a_message_accepted_before_a_sigkill_is_answered_after_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("accepted.db");
+    let mut first = start_server(free_port(), &db, "first", &[]);
+    let created = post_json(&first, "/eve/v1/session", r#"{"message":"hi"}"#);
     assert_eq!(created.status(), 202, "{}", created.body);
-    let crash_sid = session_id(&created);
-    await_waiting(&server, &crash_sid, 1, 90);
+    let sid = session_id(&created);
+    await_waiting(&first, &sid, 1, 90);
+    await_stored_turns(&first, &db, &sid, 1, 30);
+    first.kill();
 
-    let crashed = post_json(
-        &server,
-        &format!("/eve/v1/session/{crash_sid}"),
+    let mut second = start_server(free_port(), &db, "second", &[]);
+    let accepted = post_json(
+        &second,
+        &format!("/eve/v1/session/{sid}"),
         r#"{"message":"crash me"}"#,
     );
-    assert_eq!(crashed.status(), 202, "{}", crashed.body);
-    server.kill();
-    drop(server);
-
-    let mut restarted = start_server(free_port(), &db, "restarted", &[]);
-    // The dead worker's run lease is 30s, so recovery has to outlast it.
-    let recovered = await_waiting(&restarted, &crash_sid, 2, 180);
+    assert_eq!(accepted.status(), 202, "{}", accepted.body);
+    let before = read_stream(&second, &sid, 0);
     assert_eq!(
-        recovered
-            .event_types()
-            .iter()
-            .filter(|t| *t == "turn.completed")
-            .count(),
+        count(&before, "turn.started"),
+        1,
+        "the first server's lease ran out before the second one was killed: {:?}",
+        before.event_types()
+    );
+    second.kill();
+
+    let mut third = start_server(free_port(), &db, "third", &[]);
+    // Recovery has to outlast the first server's lease.
+    let recovered = await_waiting(&third, &sid, 2, 90);
+    assert_eq!(
+        count(&recovered, "turn.completed"),
         2,
         "the session did not resume after a SIGKILL: {:?}\n--- server log ---\n{}",
         recovered.event_types(),
+        third.logs()
+    );
+    third.kill();
+}
+
+/// A turn that was already running when the process died is not repeated: nobody knows what it
+/// did. The session ends and says so (`docs/reference/session-persistence.md`).
+#[test]
+fn a_turn_running_at_a_sigkill_ends_the_session_and_is_not_repeated() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("running.db");
+    let script = dir.path().join("mock.json");
+    // The second reply outlasts the server, so that the kill always lands inside the turn.
+    std::fs::write(
+        &script,
+        r#"{"hello":[{"text":"Hello."},{"delayMs":600000,"text":"Never sent."}]}"#,
+    )
+    .expect("write the mock script");
+    let script = script.display().to_string();
+    let mut server = start_server(
+        free_port(),
+        &db,
+        "serve",
+        &[("ADAM_MOCK_SCRIPT", script.clone())],
+    );
+    let created = post_json(&server, "/eve/v1/session", r#"{"message":"hi"}"#);
+    assert_eq!(created.status(), 202, "{}", created.body);
+    let sid = session_id(&created);
+    await_waiting(&server, &sid, 1, 90);
+    let sent = post_json(
+        &server,
+        &format!("/eve/v1/session/{sid}"),
+        r#"{"message":"crash me"}"#,
+    );
+    assert_eq!(sent.status(), 202, "{}", sent.body);
+    await_events(&server, &sid, "step.started", 2, 90);
+    server.kill();
+
+    let model_calls = dir.path().join("restarted-model-calls.ndjson");
+    let mut restarted = start_server(
+        free_port(),
+        &db,
+        "restarted",
+        &[
+            ("ADAM_MOCK_SCRIPT", script),
+            ("ADAM_MOCK_CAPTURE", model_calls.display().to_string()),
+        ],
+    );
+    // The dead server's run lease is 30s, so the takeover has to outlast it.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let stream = read_stream(&restarted, &sid, 0);
+        if has_ended(&stream) {
+            break;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "the interrupted session never ended: status {} {:?}\n--- server log ---\n{}",
+            stream.status(),
+            stream.event_types(),
+            restarted.logs()
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(
+        restarted.logs().contains("SESSION_EFFECT_OUTCOME_UNKNOWN"),
+        "the session ended for another reason\n--- server log ---\n{}",
         restarted.logs()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&model_calls).unwrap_or_default(),
+        "",
+        "the interrupted model call was repeated"
     );
     restarted.kill();
 }
