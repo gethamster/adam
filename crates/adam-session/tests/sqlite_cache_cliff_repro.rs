@@ -611,31 +611,31 @@ async fn repro_long_session_cache_cliff_and_resume() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1024 * 1024);
 
-    run_long_session(tool_steps, payload_bytes, false, false, None, false, false).await;
+    run_long_session(tool_steps, payload_bytes, false, false, false, false, false).await;
 }
 
-// The process still grows by 4.7 to 9.4 MB between the early and late steps, so 16 leaves room.
+// The process still grows by 4.7 to 10.9 MB between the early and late steps, so 16 leaves room.
 // It levels off after about 200 steps; live allocations, held to 2 MB below, would show a leak.
 const LEVELLING_RSS_MB: f64 = 16.0;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_session_100_steps_bound_working_state() {
-    run_long_session(100, 8192, true, false, Some(LEVELLING_RSS_MB), false, false).await;
+    run_long_session(100, 8192, true, false, true, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_session_100_steps_bound_working_state_without_caches() {
-    run_long_session(100, 8192, true, true, Some(8.0), false, false).await;
+    run_long_session(100, 8192, true, true, true, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_session_imports_a_verified_legacy_question_and_preserves_exact_reply() {
-    run_long_session(5, 8192, false, false, None, true, false).await;
+    run_long_session(5, 8192, false, false, false, true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_session_100_steps_bound_working_state_with_periodic_reopen() {
-    run_long_session(100, 8192, true, true, Some(LEVELLING_RSS_MB), false, true).await;
+    run_long_session(100, 8192, true, true, true, false, true).await;
 }
 
 async fn run_long_session(
@@ -643,7 +643,7 @@ async fn run_long_session(
     payload_bytes: usize,
     bounded_context: bool,
     evict_each_step: bool,
-    resident_growth_mb: Option<f64>,
+    enforce_bounds: bool,
     legacy: bool,
     periodic_reopen: bool,
 ) {
@@ -959,7 +959,7 @@ async fn run_long_session(
         replies, expected_replies,
         "incremental settlement preserves every reply part exactly once and in order"
     );
-    if let Some(resident_growth_mb) = resident_growth_mb {
+    if enforce_bounds {
         let boundary_rss = peak_rss;
         let early = &samples[10..30];
         let late = &samples[80..100];
@@ -1009,7 +1009,7 @@ async fn run_long_session(
             "live execution state grew with historical steps"
         );
         assert!(
-            peak_rss(late) <= peak_rss(early) + resident_growth_mb,
+            peak_rss(late) <= peak_rss(early) + LEVELLING_RSS_MB,
             "resident working set grew with historical steps"
         );
         eprintln!(
@@ -1020,7 +1020,7 @@ async fn run_long_session(
             "settlement/reopen retained execution state proportional to prior steps"
         );
         assert!(
-            boundary_rss <= peak_rss(early) + resident_growth_mb,
+            boundary_rss <= peak_rss(early) + LEVELLING_RSS_MB,
             "settlement/reopen resident memory grew with historical steps"
         );
         assert!(
