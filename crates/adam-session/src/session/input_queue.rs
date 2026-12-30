@@ -618,6 +618,25 @@ impl SessionInputQueue {
         })
     }
 
+    /// Whether deliveries wait among `admitted` and none of them carries a structured answer.
+    pub(crate) fn has_only_text(&self, admitted: &BTreeSet<u64>) -> bool {
+        let mut waiting = self
+            .entries
+            .iter()
+            .filter_map(QueuedSessionInput::as_delivery)
+            .filter(|(_, sequence)| admitted.contains(sequence))
+            .peekable();
+        waiting.peek().is_some()
+            && waiting.all(|(delivery, _)| {
+                delivery.payloads.iter().all(|payload| {
+                    payload
+                        .input_responses
+                        .as_ref()
+                        .is_none_or(|responses| responses.is_empty())
+                })
+            })
+    }
+
     /// Takes owner steering or a separately attributed structured answer. Foreign text stays
     /// queued for its own turn, including text accompanying a structured answer.
     pub fn take_steering(

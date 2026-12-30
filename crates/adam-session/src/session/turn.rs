@@ -683,6 +683,19 @@ impl SessionExecution {
                         },
                     )));
                 }
+                // Text without an answer withdraws the request this turn waits for. A message
+                // stored right behind it may be the answer, and the inbox is reading it now:
+                // how fast it is read must not decide whether the answer counts.
+                let only_text = queue.has_only_text(&turn.admitted.lock());
+                if only_text && self.inbox.is_classifying() {
+                    let Some(payload) = self.inbox.next_received().await? else {
+                        return Err(SessionError::message(
+                            "Session inbox closed before the held request settled.",
+                        ));
+                    };
+                    Box::pin(self.admit(turn, cursor, queue, &payload)).await?;
+                    continue;
+                }
                 if let Some(input) = Box::pin(self.take_steering(turn, cursor, queue)).await? {
                     return Ok(Some(input));
                 }
