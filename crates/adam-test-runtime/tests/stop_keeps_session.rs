@@ -21,6 +21,7 @@ use adam_protocol::{
 use adam_session::SessionRuntime;
 use adam_test_runtime::authored::recall_memory_module;
 use adam_test_runtime::{TestApp, TestRuntime, TestSession, events_of};
+use adam_workflow::WorldStore;
 use adam_workflow::testing::{ChaosMode, ChaosStore};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -404,6 +405,96 @@ async fn stop_at_every(name: &str, moment: Moment) {
         stays_open(&runtime, &session.session_id, &when).await;
         answers_next(&runtime, session, &when).await;
     }
+    runtime.shutdown().await;
+}
+
+/// Lets a tool that ignored the stop return while the step of its turn still finishes: after the
+/// end of the stopped model call ended the tool's call, and before the step checks and saves its
+/// own result. A slow machine reaches this order by itself.
+fn return_within_the_step(
+    store: &Arc<ChaosStore>,
+    tool_returns: Arc<Notify>,
+    returned: Arc<AtomicBool>,
+) {
+    let hooked = store.clone();
+    // The step saves what its model call used right after that call ended.
+    store.arm_before_admitted_effect(move |run, _| {
+        Box::pin(async move {
+            let calls = calls_of(&hooked, &run).await;
+            if calls.is_empty() || calls.iter().any(|call| call["outcome"].is_null()) {
+                return_within_the_step(&hooked, tool_returns, returned);
+                return;
+            }
+            let (read, was_read) = tokio::sync::oneshot::channel();
+            hooked.arm_after_delivery_view(0, move || {
+                Box::pin(async move {
+                    read.send(()).ok();
+                })
+            });
+            tool_returns.notify_one();
+            // The late report reads the session's state first. The step is held here meanwhile
+            // and for a moment longer, so the report is over before the step goes on.
+            let _ = tokio::time::timeout(Duration::from_secs(10), was_read).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            returned.store(true, Ordering::SeqCst);
+        })
+    });
+}
+
+/// The session's tool calls as its current state records them.
+async fn calls_of(store: &ChaosStore, session: &str) -> Vec<Value> {
+    let entries = store
+        .session_projection_entries(session, "call", None, false, None, 10)
+        .await
+        .unwrap();
+    let mut calls = Vec::new();
+    for entry in entries {
+        calls.push(
+            store
+                .get_journal_value(session, &entry.value)
+                .await
+                .unwrap(),
+        );
+    }
+    calls
+}
+
+#[tokio::test]
+async fn a_tool_that_returns_while_its_stopped_step_finishes_keeps_the_session() {
+    let (started, tool_returns) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let schema = json!({ "additionalProperties": false, "properties": {}, "type": "object" });
+    let tool = ToolDefinition::new(
+        "Ignores the stop and returns when the test says so.",
+        schema.as_object().cloned().unwrap_or_default(),
+        Arc::new({
+            let (started, tool_returns) = (started.clone(), tool_returns.clone());
+            move |_input, _context: Arc<dyn ToolContext>| {
+                let (started, tool_returns) = (started.clone(), tool_returns.clone());
+                Box::pin(async move {
+                    started.notify_one();
+                    tool_returns.notified().await;
+                    Ok(ToolOutcome::Value(json!("Finished after the stop.")))
+                })
+            }
+        }),
+    );
+    let app = TestApp::named("stop-late-tool").with_tool(TOOL, tool);
+    let (runtime, store) = observed_app(app).await;
+    let returned = Arc::new(AtomicBool::new(false));
+    return_within_the_step(&store, tool_returns, returned.clone());
+    let session = runtime
+        .create_session(message(&format!("Use the {TOOL} tool.")))
+        .await;
+    let id = session.session_id.clone();
+    started.notified().await;
+    stopped_session_goes_on(&runtime, session).await;
+    assert!(
+        returned.load(Ordering::SeqCst),
+        "the tool returned while the step still finished"
+    );
+    let calls = calls_of(&store, &id).await;
+    assert_eq!(calls.len(), 1, "{calls:#?}");
+    assert_eq!(calls[0]["outcome"], "interrupted", "the first end stays");
     runtime.shutdown().await;
 }
 
