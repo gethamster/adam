@@ -162,6 +162,8 @@ pub struct Engine {
     /// hooks/timers pending) parks at once instead of holding its slot for `park_after`, so a
     /// newly due run is never starved by runs that are merely waiting.
     capacity_pressure: std::sync::atomic::AtomicBool,
+    /// Set only by [`crate::testing::write_earlier_order`].
+    earlier_order: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -183,6 +185,7 @@ impl Engine {
             config,
             worker_id: create_worker_id(),
             capacity_pressure: std::sync::atomic::AtomicBool::new(false),
+            earlier_order: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -195,6 +198,16 @@ impl Engine {
     pub(crate) fn set_capacity_pressure(&self, saturated: bool) {
         self.capacity_pressure
             .store(saturated, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn writes_earlier_order(&self) -> bool {
+        self.earlier_order
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn write_earlier_order(&self) {
+        self.earlier_order
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn store(&self) -> &SharedStore {

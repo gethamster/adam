@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use adam_workflow::testing::{ChaosMode, ChaosStore};
+use adam_workflow::testing::{ChaosMode, ChaosStore, write_earlier_order};
 use adam_workflow::*;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
@@ -1417,6 +1417,84 @@ async fn replay_divergence_fails_the_run() {
                 .message
                 .contains("belongs to \"step-0\"")
         );
+    }
+}
+
+/// A body whose order changed behind a mark replays each history in the order it was written in.
+#[tokio::test]
+async fn an_order_mark_keeps_the_order_history_was_written_in() {
+    fn reordered() -> WorkflowRegistry {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn(workflow_id("adam", "reordered"), |ctx, _input| {
+            Box::pin(async move {
+                let ready = ctx.create_hook(HookOptions {
+                    token: Some("ready".into()),
+                    ..Default::default()
+                });
+                ready.next().await?;
+                let names = if let Some(mark) = ctx.order_mark("second-first") {
+                    mark.await?;
+                    ["second", "first"]
+                } else {
+                    ["first", "second"]
+                };
+                for name in names {
+                    ctx.step(name, json!({}), |_s, _i| async move { Ok(json!(1)) })
+                        .await?;
+                }
+                let done = ctx.create_hook(HookOptions {
+                    token: Some("done".into()),
+                    ..Default::default()
+                });
+                done.next().await?;
+                Ok(json!(names))
+            })
+        });
+        registry
+    }
+    // The build that writes up to the first hook, and the one that writes behind it.
+    for (earlier_start, earlier_steps, expected) in [
+        (true, true, json!(["first", "second"])),
+        (true, false, json!(["second", "first"])),
+        (false, false, json!(["second", "first"])),
+    ] {
+        for fixture in fixtures().await {
+            let build = |earlier: bool| {
+                let engine = engine(fixture.store.clone(), reordered());
+                if earlier {
+                    write_earlier_order(&engine);
+                }
+                engine
+            };
+            let parked = ExecutionOutcome::Parked { wake_at: None };
+            let first = build(earlier_start);
+            let run = first
+                .start(
+                    &workflow_id("adam", "reordered"),
+                    json!({}),
+                    StartOptions::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(first.execute_once(run.run_id()).await.unwrap(), parked);
+            let second = build(earlier_steps);
+            second.resume_hook("ready", json!(1)).await.unwrap();
+            assert_eq!(second.execute_once(run.run_id()).await.unwrap(), parked);
+            let updated = build(false);
+            updated.resume_hook("done", json!(1)).await.unwrap();
+            assert_eq!(
+                updated.execute_once(run.run_id()).await.unwrap(),
+                ExecutionOutcome::Terminal(RunStatus::Completed),
+                "{}: {expected}",
+                fixture.name
+            );
+            assert_eq!(
+                run.get().await.unwrap().output,
+                Some(expected.clone()),
+                "{}",
+                fixture.name
+            );
+        }
     }
 }
 

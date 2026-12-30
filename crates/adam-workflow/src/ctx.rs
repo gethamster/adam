@@ -1,7 +1,7 @@
 //! The workflow-side context: every durable effect a body performs is registered here as an
 //! operation with a replay-stable correlation id, and delivered back by the executor.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -214,6 +214,8 @@ pub(crate) struct RunState {
     pub ops: indexmap::IndexMap<String, Op>,
     /// Exact current-run hook identities already retained by the durable journal.
     pub recorded_hook_tokens: HashMap<String, String>,
+    /// The operations history held when this execution began, by position. Steps carry their name.
+    pub recorded_operations: BTreeMap<u64, Option<String>>,
     pub clock: DateTime<Utc>,
     pub cancelled: bool,
     pub random_counter: u64,
@@ -244,6 +246,16 @@ impl RunState {
             waker.wake_by_ref();
         }
     }
+}
+
+/// The position [`RunState::next_id`] wrote into a correlation id of this run.
+pub(crate) fn operation_position(run_id: &str, correlation_id: &str) -> Option<u64> {
+    let run = run_id
+        .strip_prefix(crate::ids::RUN_ID_PREFIX)
+        .unwrap_or(run_id);
+    let (operation, position) = correlation_id.rsplit_once('_')?;
+    let (_, owner) = operation.split_once('_')?;
+    (owner == run).then(|| position.parse().ok()).flatten()
 }
 
 /// Metadata about the executing run (`getWorkflowMetadata`).
@@ -385,6 +397,25 @@ impl WorkflowCtx {
         Fut: Future<Output = Result<JsonValue, StepError>> + Send + 'static,
     {
         self.step_with(name, input, StepOptions::once_only(), body)
+    }
+
+    /// Registers a step that marks a place where the body now orders its operations differently
+    /// than an earlier build did. `None` when history goes on here without this mark: it was
+    /// written in the earlier order and must be replayed in it.
+    pub fn order_mark(&self, name: &str) -> Option<StepFuture> {
+        if crate::body_guard::in_workflow_body_poll() {
+            if self.engine.writes_earlier_order() {
+                return None;
+            }
+            let state = self.state.lock();
+            let next = state.mint + 1;
+            if let Some((position, step)) = state.recorded_operations.range(next..).next()
+                && (*position != next || step.as_deref() != Some(name))
+            {
+                return None;
+            }
+        }
+        Some(self.step(name, JsonValue::Null, |_, _| async { Ok(JsonValue::Null) }))
     }
 
     pub fn step_with<F, Fut>(

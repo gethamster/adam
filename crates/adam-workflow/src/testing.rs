@@ -32,6 +32,13 @@ struct EventFailure {
     step_correlation: Option<String>,
 }
 
+/// Makes `engine` order its operations as builds did before their
+/// [`WorkflowCtx::order_mark`](crate::WorkflowCtx::order_mark)s, so that a test can record the
+/// history such a build left behind and replay it with an ordinary engine.
+pub fn write_earlier_order(engine: &crate::Engine) {
+    engine.write_earlier_order();
+}
+
 /// Wraps a store and fails the N-th `create_event` call.
 pub struct ChaosStore {
     effect_ordinal: Option<u64>,

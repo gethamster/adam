@@ -54,6 +54,9 @@ const SESSION_TITLE_CONTEXT_KEY: &str = "eve.sessionTitle";
 /// Stable diagnostic for a turn step that failed before committing its checkpoint.
 const TURN_STEP_FAILURE_ID: &str = "session-turn-step-failed";
 
+/// Marks in history that a held request waited for the message behind a text to be read.
+const READ_BEFORE_WITHDRAWAL: &str = "readBeforeHeldRequestWithdrawal";
+
 type CompletedTurnValue = Arc<Mutex<Option<(JsonValue, DurableStepResult)>>>;
 
 fn turn_step_failure(
@@ -685,9 +688,14 @@ impl SessionExecution {
                 }
                 // Text without an answer withdraws the request this turn waits for. A message
                 // stored right behind it may be the answer, and the inbox is reading it now:
-                // how fast it is read must not decide whether the answer counts.
+                // how fast it is read must not decide whether the answer counts. Histories from
+                // before this wait took the text at once and are replayed that way.
                 let only_text = queue.has_only_text(&turn.admitted.lock());
-                if only_text && self.inbox.is_classifying() {
+                if only_text
+                    && self.inbox.is_classifying()
+                    && let Some(mark) = self.ctx.order_mark(READ_BEFORE_WITHDRAWAL)
+                {
+                    self.inbox.with_pump(mark).await?;
                     let Some(payload) = self.inbox.next_received().await? else {
                         return Err(SessionError::message(
                             "Session inbox closed before the held request settled.",
