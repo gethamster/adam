@@ -318,6 +318,9 @@ async fn a_stop_while_memory_is_recalled_keeps_the_session() {
 enum Moment {
     /// Between two queries of a read of the session's state.
     StateRead,
+    /// After a step was found to own the session still: between its read of the state and what
+    /// it then saves.
+    OwnerCheck,
     /// Between the last read of the state and the commit that was checked against it.
     Commit,
 }
@@ -331,6 +334,7 @@ impl Moment {
     ) {
         match self {
             Self::StateRead => store.arm_after_delivery_view(skip, action),
+            Self::OwnerCheck => store.arm_after_owner_check(skip, action),
             Self::Commit => store.arm_before_publication(skip, action),
         }
     }
@@ -413,6 +417,11 @@ async fn a_stop_during_any_state_read_keeps_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_between_any_state_read_and_its_save_keeps_the_session() {
+    stop_at_every("stop-before-save", Moment::OwnerCheck).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_before_any_commit_keeps_the_session() {
     stop_at_every("stop-before-commit", Moment::Commit).await;
 }
@@ -489,6 +498,11 @@ async fn message_at_every(name: &str, moment: Moment) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_during_any_state_read_of_a_stop_keeps_the_session() {
     message_at_every("message-in-stop-read", Moment::StateRead).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_between_any_state_read_of_a_stop_and_its_save_keeps_the_session() {
+    message_at_every("message-in-stop-save", Moment::OwnerCheck).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

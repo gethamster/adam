@@ -462,6 +462,22 @@ impl DeliveryState {
         binding.input_matches(&step.input)
     }
 
+    /// Whether nothing was saved in the session since this state was read: no message, no stop
+    /// and no record. A store that keeps no position for it says no.
+    pub(crate) async fn is_current(&self, store: &SharedStore) -> SessionResult<bool> {
+        let position = store
+            .session_projection_tail(&self.terminal.session_run_id)
+            .await?;
+        Ok(position == Some(self.terminal.private_tail))
+    }
+
+    /// Whether this state was read with all of these steps.
+    pub(crate) fn selects(&self, steps: &[String]) -> bool {
+        steps
+            .iter()
+            .all(|id| self.sources.iter().any(|source| source.step.step_id == *id))
+    }
+
     pub(crate) async fn load(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
         Self::load_in_step(store, run_id, None).await
     }

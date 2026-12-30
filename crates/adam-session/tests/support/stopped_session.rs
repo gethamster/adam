@@ -26,8 +26,8 @@ use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
 use adam_session::{SessionRuntime, SessionRuntimeConfig};
 use adam_workflow::{
-    Engine, EngineConfig, ExecutionOutcome, RunStatus, SessionDeliveryView, SqliteStore,
-    WorkflowRegistry, WorldError, WorldStore,
+    Engine, EngineConfig, ExecutionOutcome, RunStatus, SessionDeliveryView, SharedStore,
+    SqliteStore, WorkflowRegistry, WorldError, WorldStore,
 };
 use serde_json::{Value, json};
 
@@ -239,17 +239,25 @@ fn actor() -> SessionAuthContext {
 
 pub struct Host {
     pub database: Arc<SqliteStore>,
-    engine: Arc<Engine>,
+    pub engine: Arc<Engine>,
     runtime: Arc<SessionRuntime>,
 }
 
 impl Host {
     pub async fn open(path: &Path) -> Self {
+        Self::open_through(path, |database| database).await
+    }
+
+    /// Opens the database with `wrap` between the host and it.
+    pub async fn open_through(
+        path: &Path,
+        wrap: impl FnOnce(Arc<SqliteStore>) -> SharedStore,
+    ) -> Self {
         let database = Arc::new(SqliteStore::open(path).await.unwrap());
         let registry = WorkflowRegistry::new();
         adam_session::register_session_workflows(&registry);
         let engine = Engine::new(
-            database.clone(),
+            wrap(database.clone()),
             registry,
             EngineConfig {
                 poll_interval: Duration::from_millis(1),

@@ -844,6 +844,7 @@ impl DeliveryCapture {
                 state.next_receipt(),
             )?;
             self.save(
+                Some(&state),
                 *ordinal,
                 delta,
                 Vec::new(),
@@ -1028,6 +1029,7 @@ impl DeliveryCapture {
         };
         prefix.push(call_fact);
         self.save(
+            Some(&state),
             *ordinal,
             delta,
             prefix,

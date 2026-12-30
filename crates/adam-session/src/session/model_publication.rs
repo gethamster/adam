@@ -422,6 +422,7 @@ impl DeliveryCapture {
             };
         }
         self.save(
+            Some(&state),
             *ordinal,
             SessionTerminalDelta::default(),
             vec![settled(
@@ -485,6 +486,7 @@ impl DeliveryCapture {
         }
         facts.extend(started(&model, &owner_turn)?);
         self.save(
+            Some(&state),
             *ordinal,
             SessionTerminalDelta::default(),
             facts,
@@ -560,6 +562,7 @@ impl DeliveryCapture {
             return Ok(());
         }
         self.save(
+            Some(&state),
             *ordinal,
             SessionTerminalDelta::default(),
             facts,
