@@ -7,6 +7,8 @@
 #[allow(dead_code)]
 #[path = "support/observed_store.rs"]
 mod atomic_observed_store;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 
 use std::sync::{Arc, Mutex};
 
@@ -1001,7 +1003,7 @@ async fn an_idle_timer_does_not_interrupt_an_active_model_turn() {
         let id = handle.session_id.clone();
         async move { drive(&engine, &id).await }
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, entered.notified())
         .await
         .unwrap();
     let timer = harness
@@ -1029,7 +1031,7 @@ async fn an_idle_timer_does_not_interrupt_an_active_model_turn() {
         "{types:?}"
     );
     release.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(5), owner)
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, owner)
         .await
         .unwrap()
         .unwrap();
@@ -2007,7 +2009,7 @@ async fn clear_interrupts_generation_and_reopened_sqlite_starts_with_fresh_histo
             let id = handle.session_id.clone();
             async move { drive(&engine, &id).await }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, entered.notified())
             .await
             .unwrap();
         harness
@@ -2015,7 +2017,7 @@ async fn clear_interrupts_generation_and_reopened_sqlite_starts_with_fresh_histo
             .dispatch_session(&handle.session_id, SessionCommand::Clear)
             .await
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), owner)
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, owner)
             .await
             .unwrap()
             .unwrap();
@@ -2351,7 +2353,7 @@ async fn claimed_session_commands_are_durable_before_boot_for_both_address_choic
                     reason = "native ingress host bounds committed inbox ACK observation outside workflow bodies"
                 )]
                 tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
+                    crate::drive_limit::DRIVE_LIMIT,
                     observed.wait_for_resumes(&hook.token, 1),
                 )
                 .await
@@ -2382,7 +2384,7 @@ async fn claimed_session_commands_are_durable_before_boot_for_both_address_choic
                     clippy::disallowed_methods,
                     reason = "native ingress host bounds command dispatch join outside workflow bodies"
                 )]
-                let result = tokio::time::timeout(std::time::Duration::from_secs(3), dispatch)
+                let result = tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, dispatch)
                     .await
                     .unwrap()
                     .unwrap()
@@ -3172,7 +3174,7 @@ mod guarded_transport {
                     clippy::disallowed_methods,
                     reason = "external deterministic native read barrier"
                 )]
-                tokio::time::timeout(std::time::Duration::from_secs(3), barrier.entered())
+                tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, barrier.entered())
                     .await
                     .unwrap();
                 Some((barrier, task))

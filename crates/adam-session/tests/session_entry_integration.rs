@@ -11,6 +11,8 @@
 //! process-global here, and an agent-level output schema would apply to every test of the
 //! binary) and the subagent run's `$eve.trigger` (the `subagent` adapter is `adam-subagents`').
 
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "session_entry_integration/invocations.rs"]
 mod invocations;
 

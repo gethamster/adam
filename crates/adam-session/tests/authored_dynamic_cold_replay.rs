@@ -1,4 +1,6 @@
 //! Authored turn tools resume through the native SQLite session after actual process exit.
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "authored_dynamic_cold_replay/fixture.rs"]
 mod fixture;
 
@@ -37,7 +39,7 @@ fn digest() -> String {
 )]
 async fn child(root: &Path, phase: &str) -> Value {
     let output = tokio::time::timeout(
-        Duration::from_secs(45),
+        crate::drive_limit::DRIVE_LIMIT,
         tokio::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

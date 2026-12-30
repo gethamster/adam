@@ -142,7 +142,7 @@ async fn parent_publication_step_records_proxy_cut_before_dispatch_and_preserves
     reason = "bounded host-side Engine/step completion outside the workflow body"
 )]
 async fn bounded_completion(engine: Arc<Engine>, id: String) -> JsonValue {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async move {
         engine.drive(&id).await.unwrap();
         engine.get_run(&id).return_value().await.unwrap()
     })

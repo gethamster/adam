@@ -69,7 +69,7 @@ impl Host {
         &self,
         id: &str,
     ) -> Result<adam_workflow::ExecutionOutcome, adam_workflow::WorldError> {
-        tokio::time::timeout(Duration::from_secs(20), self.engine.drive(id))
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, self.engine.drive(id))
             .await
             .expect("bounded actual Session drive")
     }
