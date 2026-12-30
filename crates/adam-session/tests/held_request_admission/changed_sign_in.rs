@@ -3,7 +3,6 @@
 //! the session is slow to read the second one. Sessions in which an earlier build already dropped
 //! such an answer go on after an update.
 use super::*;
-use adam_workflow::EventData;
 use adam_workflow::testing::{ChaosMode, ChaosStore, write_earlier_order};
 
 /// The steps that read one stored message and admit it to the turn.
@@ -28,9 +27,7 @@ pub(super) async fn check(audit: Arc<Audit>, gates: Arc<Gates>) {
             together(&audit, &gates, question, text_first, false).await;
         }
         together(&audit, &gates, question, true, true).await;
-        for saves_position in [false, true] {
-            dropped_before_an_update(&audit, &gates, question, saves_position).await;
-        }
+        dropped_before_an_update(&audit, &gates, question).await;
     }
     gates.ask.store(false, Ordering::SeqCst);
 }
@@ -144,26 +141,18 @@ async fn together(
 }
 
 /// An earlier build took the text before it had read the answer behind it, and saved no position,
-/// so an updated host replays all of it. That history keeps its order and the session goes on.
-async fn dropped_before_an_update(
-    audit: &Arc<Audit>,
-    gates: &Arc<Gates>,
-    question: bool,
-    saves_position: bool,
-) {
-    let case = format!("question={question} saves_position={saves_position}");
+/// so an updated host replays all of it. That history keeps its order and the session goes on,
+/// whether or not the updated host saves positions; both hosts take over the same history.
+async fn dropped_before_an_update(audit: &Arc<Audit>, gates: &Arc<Gates>, question: bool) {
+    let case = format!("question={question}");
     reset(audit, gates, question);
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("earlier-order.sqlite");
-    let (earlier, ordered) = without_position(&database).await;
+    let history = directory.path().join("history.sqlite");
+    let (earlier, ordered) = without_position(&directory.path().join("earlier.sqlite")).await;
     write_earlier_order(&earlier.engine);
     let id = earlier.start().await;
     drive(earlier.engine.clone(), id.clone()).await;
     let request = prompt(&earlier.events(&id).await);
-    let text = |message: &str| DeliverPayload {
-        message: Some(message.into()),
-        ..Default::default()
-    };
     earlier
         .send(&id, "alice", "text", text("Also check the tests"))
         .await;
@@ -201,17 +190,38 @@ async fn dropped_before_an_update(
             .is_none(),
         "{case}: no position was saved"
     );
+    save_copy(&earlier.store, &history).await;
     earlier.close().await;
+    let models = audit.models.load(Ordering::SeqCst);
 
+    for saves_position in [false, true] {
+        reset(audit, gates, question);
+        audit.models.store(models, Ordering::SeqCst);
+        let database = directory
+            .path()
+            .join(format!("updated-{saves_position}.sqlite"));
+        std::fs::copy(&history, &database).unwrap();
+        next_message_is_answered(audit, &database, &id, question, saves_position).await;
+    }
+}
+
+async fn next_message_is_answered(
+    audit: &Arc<Audit>,
+    database: &Path,
+    id: &str,
+    question: bool,
+    saves_position: bool,
+) {
+    let case = format!("question={question} saves_position={saves_position}");
     let updated = if saves_position {
-        Fixture::open(&database).await
+        Fixture::open(database).await
     } else {
-        without_position(&database).await.0
+        without_position(database).await.0
     };
     const NEXT: &str = "One more message";
-    updated.send(&id, "alice", "next", text(NEXT)).await;
-    drive(updated.engine.clone(), id.clone()).await;
-    let events = updated.events(&id).await;
+    updated.send(id, "alice", "next", text(NEXT)).await;
+    drive(updated.engine.clone(), id.into()).await;
+    let events = updated.events(id).await;
     assert!(
         !events
             .iter()
@@ -233,17 +243,6 @@ async fn dropped_before_an_update(
     updated.close().await;
 }
 
-/// A host whose store saves no session position, over the database at `path`.
-pub(super) async fn without_position(path: &Path) -> (Fixture, Arc<ChaosStore>) {
-    let store = Arc::new(SqliteStore::open(path).await.unwrap());
-    let world = Arc::new(ChaosStore::new(
-        store.clone(),
-        usize::MAX,
-        ChaosMode::BeforeCommit,
-    ));
-    (Fixture::over(store, world.clone()), world)
-}
-
 /// The steps that read and admitted the two messages, in the order they completed.
 async fn message_steps(fixture: &Fixture, id: &str) -> Vec<String> {
     completed_steps(fixture, id)
@@ -259,15 +258,4 @@ async fn waited(fixture: &Fixture, id: &str) -> bool {
         .await
         .iter()
         .any(|name| name == WAITED)
-}
-
-pub(super) async fn completed_steps(fixture: &Fixture, id: &str) -> Vec<String> {
-    let events = fixture.store.list_events(id, 0, usize::MAX).await.unwrap();
-    events
-        .into_iter()
-        .filter_map(|event| match event.data {
-            EventData::StepCompleted { step_name, .. } => step_name,
-            _ => None,
-        })
-        .collect()
 }

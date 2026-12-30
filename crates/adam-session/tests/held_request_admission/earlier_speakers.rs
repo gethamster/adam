@@ -2,8 +2,6 @@
 //! an update, also when no position was saved and all of history is replayed. What that build chose
 //! stays as it was recorded and gives nobody more rights. From then on each person's messages wait
 //! for turns of their own.
-use super::changed_sign_in::{completed_steps, without_position};
-use super::speakers::{spoken, text};
 use super::*;
 use adam_workflow::testing::{ChaosStore, write_earlier_order};
 use adam_workflow::{EventData, EventType};
@@ -25,51 +23,62 @@ enum Stopped {
 }
 
 pub(super) async fn check(audit: Arc<Audit>, gates: Arc<Gates>) {
-    for stopped in [
-        Stopped::After,
-        Stopped::Held,
-        Stopped::Inside,
-        Stopped::Before,
-    ] {
-        for saves_position in [false, true] {
-            goes_on(&audit, &gates, stopped, saves_position).await;
+    for held in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let recorded = record(&audit, &gates, held, directory.path()).await;
+        let stops: &[Stopped] = if held {
+            &[Stopped::Held]
+        } else {
+            &[Stopped::After, Stopped::Inside, Stopped::Before]
+        };
+        for stopped in stops {
+            for saves_position in [false, true] {
+                goes_on(&audit, &recorded, *stopped, saves_position).await;
+            }
         }
     }
     gates.guard_again.store(false, Ordering::SeqCst);
     gates.block_model.store(false, Ordering::SeqCst);
 }
 
-async fn goes_on(audit: &Arc<Audit>, gates: &Arc<Gates>, stopped: Stopped, saves_position: bool) {
-    let case = format!("{stopped:?} saves_position={saves_position}");
-    let held = stopped == Stopped::Held;
+/// One session of the earlier build. Every update takes over a copy of it.
+struct Recorded {
+    id: String,
+    /// The model calls the earlier build made.
+    models: usize,
+    directory: std::path::PathBuf,
+}
+impl Recorded {
+    /// The database as the build left it when it stopped there.
+    fn history(&self, stopped: Stopped) -> std::path::PathBuf {
+        self.directory.join(format!("{stopped:?}.sqlite"))
+    }
+}
+
+async fn record(audit: &Arc<Audit>, gates: &Arc<Gates>, held: bool, directory: &Path) -> Recorded {
+    let case = format!("earlier build, held={held}");
+    clear(audit);
     audit.models.store(0, Ordering::SeqCst);
-    audit.effects.lock().unwrap().clear();
-    audit.policies.lock().unwrap().clear();
-    audit.requests.lock().unwrap().clear();
-    audit.turns.lock().unwrap().clear();
-    *audit.effect_history.lock().unwrap() = None;
     gates.ask.store(false, Ordering::SeqCst);
     gates.block_hook.store(false, Ordering::SeqCst);
     gates.block_model.store(!held, Ordering::SeqCst);
     gates.guard_again.store(held, Ordering::SeqCst);
 
-    let directory = tempfile::tempdir().unwrap();
-    let whole = directory.path().join("earlier.sqlite");
-    let cut = directory.path().join("cut.sqlite");
-    let (earlier, world) = without_position(&whole).await;
+    let (earlier, world) = without_position(&directory.join("earlier.sqlite")).await;
     write_earlier_order(&earlier.engine);
     let id = earlier.start().await;
-    match stopped {
-        Stopped::Inside => keep_copy(&world, &earlier.store, &id, ("turnStep", 2), &cut),
-        // The first message and the three that follow are admitted.
-        Stopped::Before => keep_copy(
-            &world,
-            &earlier.store,
-            &id,
-            ("admitSessionDelivery", 4),
-            &cut,
-        ),
-        Stopped::After | Stopped::Held => {}
+    let recorded = Recorded {
+        id: id.clone(),
+        models: 0,
+        directory: directory.to_path_buf(),
+    };
+    if !held {
+        let copies = vec![
+            // The first message and the three that follow are admitted.
+            ("admitSessionDelivery", 4, recorded.history(Stopped::Before)),
+            ("turnStep", 2, recorded.history(Stopped::Inside)),
+        ];
+        keep_copies(&world, &earlier.store, &id, copies);
     }
     let taken: &[&str] = if held {
         drive(earlier.engine.clone(), id.clone()).await;
@@ -120,16 +129,28 @@ async fn goes_on(audit: &Arc<Audit>, gates: &Arc<Gates>, stopped: Stopped, saves
             .is_none(),
         "{case}: no position was saved"
     );
+    let ended = if held { Stopped::Held } else { Stopped::After };
+    save_copy(&earlier.store, &recorded.history(ended)).await;
     earlier.close().await;
+    Recorded {
+        models: audit.models.load(Ordering::SeqCst),
+        ..recorded
+    }
+}
 
-    let database = if matches!(stopped, Stopped::Inside | Stopped::Before) {
-        release(&cut, &id).await;
-        cut
-    } else {
-        whole
-    };
-    audit.turns.lock().unwrap().clear();
-    audit.requests.lock().unwrap().clear();
+async fn goes_on(audit: &Arc<Audit>, recorded: &Recorded, stopped: Stopped, saves_position: bool) {
+    let case = format!("{stopped:?} saves_position={saves_position}");
+    let held = stopped == Stopped::Held;
+    let id = recorded.id.clone();
+    let database = recorded
+        .directory
+        .join(format!("{stopped:?}-{saves_position}.sqlite"));
+    std::fs::copy(recorded.history(stopped), &database).unwrap();
+    if matches!(stopped, Stopped::Inside | Stopped::Before) {
+        release(&database, &id).await;
+    }
+    clear(audit);
+    audit.models.store(recorded.models, Ordering::SeqCst);
     let updated = if saves_position {
         Fixture::open(&database).await
     } else {
@@ -233,21 +254,23 @@ async fn goes_on(audit: &Arc<Audit>, gates: &Arc<Gates>, stopped: Stopped, saves
     updated.close().await;
 }
 
-/// Copies the database just before the run's `nth` step `name` is stored as finished, which is
-/// what a host that stops there leaves behind.
-fn keep_copy(
+fn clear(audit: &Audit) {
+    audit.effects.lock().unwrap().clear();
+    audit.policies.lock().unwrap().clear();
+    audit.requests.lock().unwrap().clear();
+    audit.turns.lock().unwrap().clear();
+    *audit.effect_history.lock().unwrap() = None;
+}
+
+/// For each `(name, nth, to)`, copies the database to `to` just before the run's `nth` step `name`
+/// is stored as finished, which is what a host that stops there leaves behind.
+fn keep_copies(
     world: &Arc<ChaosStore>,
     store: &Arc<SqliteStore>,
     id: &str,
-    (name, nth): (&'static str, usize),
-    to: &Path,
+    copies: Vec<(&'static str, usize, std::path::PathBuf)>,
 ) {
-    let (next, store, run, to) = (
-        world.clone(),
-        store.clone(),
-        id.to_owned(),
-        to.to_path_buf(),
-    );
+    let (next, store, run) = (world.clone(), store.clone(), id.to_owned());
     world.arm_before_event(id, EventType::StepCompleted, move || {
         Box::pin(async move {
             let created: Vec<String> = store
@@ -260,16 +283,18 @@ fn keep_copy(
                     _ => None,
                 })
                 .collect();
-            let reached = created.iter().filter(|step| *step == name).count() == nth
-                && created.last().is_some_and(|step| step == name);
-            if reached {
-                sqlx::query("VACUUM INTO ?")
-                    .bind(to.to_str().unwrap())
-                    .execute(store.pool())
-                    .await
-                    .unwrap();
-            } else {
-                keep_copy(&next, &store, &run, (name, nth), &to);
+            let mut left = Vec::new();
+            for (name, nth, to) in copies {
+                let reached = created.iter().filter(|step| *step == name).count() == nth
+                    && created.last().is_some_and(|step| step == name);
+                if reached {
+                    save_copy(&store, &to).await;
+                } else {
+                    left.push((name, nth, to));
+                }
+            }
+            if !left.is_empty() {
+                keep_copies(&next, &store, &run, left);
             }
         })
     });

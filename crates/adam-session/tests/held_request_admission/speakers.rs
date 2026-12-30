@@ -1,23 +1,6 @@
 //! People who share one conversation principal never act inside each other's turn.
 use super::*;
 
-/// The conversation's principal, spoken for by a teammate; its owner is sent without a speaker.
-pub(super) fn spoken(speaker: &str) -> SessionAuthContext {
-    let mut auth = actor("alice");
-    auth.attributes.insert(
-        "studio_speaker_id".into(),
-        adam_protocol::AuthAttributeValue::One(speaker.into()),
-    );
-    auth
-}
-
-pub(super) fn text(message: &str) -> DeliverPayload {
-    DeliverPayload {
-        message: Some(message.into()),
-        ..Default::default()
-    }
-}
-
 pub(super) async fn check(audit: Arc<Audit>, gates: Arc<Gates>) {
     audit.models.store(0, Ordering::SeqCst);
     audit.effects.lock().unwrap().clear();
