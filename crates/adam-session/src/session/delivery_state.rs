@@ -179,6 +179,10 @@ mod provider_current;
 #[path = "delivery_state_cache.rs"]
 pub mod cache;
 
+#[path = "checked_records.rs"]
+mod checked_records;
+pub(crate) use checked_records::CheckedRecords;
+
 pub(crate) struct DeliveryState {
     pub accounted_sources: BTreeSet<String>,
     pub pending_outcomes: Vec<super::turn_outcome_current::PendingOutcome>,
@@ -271,6 +275,49 @@ pub async fn load_for_test(
         .map(|state| (state.terminal, state.records.len())))
 }
 
+/// Saved records that loads of a current state read and checked in this process, one by one.
+#[cfg(feature = "test-seams")]
+static RECORDS_READ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The checked records of a step that a test plays.
+#[cfg(feature = "test-seams")]
+pub struct StepForTest(CheckedRecords);
+
+/// What one load in such a step returned, and what it cost.
+#[cfg(feature = "test-seams")]
+#[derive(Debug)]
+pub struct LoadForTest {
+    /// Everything the loaded state holds, as text.
+    pub state: String,
+    pub records: usize,
+    /// How many of the records this load read from the journal.
+    pub read: usize,
+    /// How many records the step keeps now, and their bytes.
+    pub kept: (usize, usize),
+}
+
+#[cfg(feature = "test-seams")]
+impl StepForTest {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self(CheckedRecords::new())
+    }
+
+    /// Loads the state as this step does. Nothing else may load a state meanwhile.
+    pub async fn load(&self, store: &SharedStore, run_id: &str) -> SessionResult<LoadForTest> {
+        let before = RECORDS_READ.load(std::sync::atomic::Ordering::SeqCst);
+        let state = DeliveryState::load_in_step(store, run_id, Some(&self.0))
+            .await?
+            .ok_or_else(invalid)?;
+        Ok(LoadForTest {
+            state: state.described()?,
+            records: state.records.len(),
+            read: RECORDS_READ.load(std::sync::atomic::Ordering::SeqCst) - before,
+            kept: self.0.held(),
+        })
+    }
+}
+
 /// Drops the verified prefix kept for `run_id`, so the next load rebuilds it from the start.
 #[cfg(feature = "test-seams")]
 pub fn forget_for_test(run_id: &str) {
@@ -333,6 +380,43 @@ pub(crate) fn journal_position(record: &SessionJournalRecord) -> usize {
 }
 
 impl DeliveryState {
+    #[cfg(feature = "test-seams")]
+    fn described(&self) -> SessionResult<String> {
+        let bindings: Vec<_> = self
+            .parsed_bindings
+            .iter()
+            .map(|(key, entry)| (key, &entry.0, &entry.1, entry.2))
+            .collect();
+        let calls: Option<Vec<_>> = self.call_rows.as_ref().map(|rows| {
+            rows.iter()
+                .map(|(id, row)| (id, serde_json::to_value(row)))
+                .collect()
+        });
+        let models: Option<Vec<_>> = self.model_rows.as_ref().map(|rows| {
+            rows.iter()
+                .map(|(id, row)| (id, serde_json::to_value(row)))
+                .collect()
+        });
+        Ok(format!(
+            "{:#?}",
+            (
+                (
+                    &self.accounted_sources,
+                    &self.terminal,
+                    &self.sources,
+                    &self.events
+                ),
+                (&self.records, &self.steps, bindings),
+                (&self.model_turns, models, calls),
+                (
+                    self.current_models,
+                    self.current_calls,
+                    self.current_native_calls
+                ),
+            )
+        ))
+    }
+
     pub(crate) fn next_receipt(&self) -> usize {
         (self.terminal.private_tail + 1) as usize
     }
@@ -379,12 +463,21 @@ impl DeliveryState {
     }
 
     pub(crate) async fn load(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
+        Self::load_in_step(store, run_id, None).await
+    }
+
+    /// Loads the state for a running step, which reads and checks each saved record only once.
+    pub(crate) async fn load_in_step(
+        store: &SharedStore,
+        run_id: &str,
+        checked: Option<&CheckedRecords>,
+    ) -> SessionResult<Option<Self>> {
         // Loads of one run take turns, so concurrent steps (such as those respawned at startup)
         // share one rebuild through the kept prefix instead of each rebuilding the journal.
         let lock = load_lock(run_id);
         let _turn = lock.lock().await;
         // Boxed: the paged rebuild is a large future, kept off its callers' stacks.
-        let loaded = Box::pin(Self::load_with_prefix(store, run_id)).await;
+        let loaded = Box::pin(Self::load_with_prefix(store, run_id, checked)).await;
         if !matches!(loaded, Ok(Some(_))) {
             cache::forget(run_id);
         }
@@ -397,12 +490,29 @@ impl DeliveryState {
         extra: &[String],
         include_completed: bool,
     ) -> SessionResult<Option<Self>> {
-        if let Some(state) =
-            Box::pin(Self::load_current(store, run_id, extra, include_completed)).await?
+        Self::load_selected_in_step(store, run_id, extra, include_completed, None).await
+    }
+
+    /// As [`Self::load_selected`], for a running step: see [`Self::load_in_step`].
+    pub(crate) async fn load_selected_in_step(
+        store: &SharedStore,
+        run_id: &str,
+        extra: &[String],
+        include_completed: bool,
+        checked: Option<&CheckedRecords>,
+    ) -> SessionResult<Option<Self>> {
+        if let Some(state) = Box::pin(Self::load_current(
+            store,
+            run_id,
+            extra,
+            include_completed,
+            checked,
+        ))
+        .await?
         {
             return Ok(Some(state));
         }
-        Self::load(store, run_id).await
+        Self::load_in_step(store, run_id, checked).await
     }
 
     /// Reads the current state at one publication position. The read takes several queries, and
@@ -414,11 +524,19 @@ impl DeliveryState {
         run_id: &str,
         extra: &[String],
         include_completed: bool,
+        checked: Option<&CheckedRecords>,
     ) -> SessionResult<Option<Self>> {
         let mut pause = std::time::Duration::from_millis(1);
         for _ in 0..MOVED_READS {
             let position = store.session_projection_tail(run_id).await?;
-            let read = Box::pin(Self::read_current(store, run_id, extra, include_completed)).await;
+            let read = Box::pin(Self::read_current(
+                store,
+                run_id,
+                extra,
+                include_completed,
+                checked,
+            ))
+            .await;
             if read.is_ok() || store.session_projection_tail(run_id).await? == position {
                 return read;
             }
@@ -435,6 +553,7 @@ impl DeliveryState {
         run_id: &str,
         extra: &[String],
         include_completed: bool,
+        checked: Option<&CheckedRecords>,
     ) -> SessionResult<Option<Self>> {
         let Some(mut view) = store
             .session_delivery_view(run_id, extra, include_completed)
@@ -503,9 +622,9 @@ impl DeliveryState {
         let partitions = view
             .sources
             .iter()
-            .map(|source| source.step.step_id.clone())
+            .map(|source| (source.step.step_id.clone(), source.proof.input.clone()))
             .collect::<Vec<_>>();
-        for partition in partitions {
+        for (partition, input) in partitions {
             let mut after = None;
             loop {
                 let page = store
@@ -529,6 +648,15 @@ impl DeliveryState {
                         return Err(invalid());
                     }
                     after = Some(entry.key.clone());
+                    if let Some((record, parsed)) =
+                        checked.and_then(|checked| checked.get(&entry, &input))
+                    {
+                        checked_records::insert(&mut bindings, &record, parsed);
+                        records.insert(record.receipt.receipt_index, record);
+                        continue;
+                    }
+                    #[cfg(feature = "test-seams")]
+                    RECORDS_READ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let key: adam_workflow::store::PublicationKey = serde_json::from_value(
                         store.get_journal_value(run_id, &entry.value).await?,
                     )?;
@@ -558,15 +686,11 @@ impl DeliveryState {
                     // when one settlement selects many previously completed steps.
                     compact_tool_output(&mut binding, &mut record);
                     compact_record(&mut record, &binding)?;
-                    let bytes = cache::binding_bytes(&record.binding, &binding);
-                    bindings.insert(
-                        (
-                            record.key.step_id.clone(),
-                            record.key.attempt,
-                            record.key.ordinal,
-                        ),
-                        std::sync::Arc::new((record.binding.clone(), binding, bytes)),
-                    );
+                    let parsed = checked_records::parsed(&record, binding);
+                    if let Some(checked) = checked {
+                        checked.keep(&entry, &input, &record, &parsed);
+                    }
+                    checked_records::insert(&mut bindings, &record, parsed);
                     records.insert(record.receipt.receipt_index, record);
                 }
             }
@@ -615,8 +739,14 @@ impl DeliveryState {
         Ok(Some(state))
     }
 
-    async fn load_with_prefix(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
-        if let Some(state) = Box::pin(Self::load_current(store, run_id, &[], false)).await? {
+    async fn load_with_prefix(
+        store: &SharedStore,
+        run_id: &str,
+        checked: Option<&CheckedRecords>,
+    ) -> SessionResult<Option<Self>> {
+        if let Some(state) =
+            Box::pin(Self::load_current(store, run_id, &[], false, checked)).await?
+        {
             cache::forget(run_id);
             return Ok(Some(state));
         }

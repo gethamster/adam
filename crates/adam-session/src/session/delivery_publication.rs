@@ -12,8 +12,8 @@ pub(crate) mod workflow_call_publication;
 #[path = "workflow_child_publication.rs"]
 pub(crate) mod workflow_child_publication;
 use super::delivery_state::{
-    DeliveryState, NativeCallBinding, NativeCallEvent, NativeCallProjection, NativeProviderCall,
-    SourceBinding, SourceDetail, invalid,
+    CheckedRecords, DeliveryState, NativeCallBinding, NativeCallEvent, NativeCallProjection,
+    NativeProviderCall, SourceBinding, SourceDetail, invalid,
 };
 use crate::error::SessionResult;
 use adam_harness::usage_handoff::{
@@ -78,13 +78,33 @@ async fn publish_with_detail(
     detail: SourceDetail,
     extra: Vec<PublicationAppend>,
 ) -> SessionResult<Option<PublicationReceipt>> {
+    publish_in_step(
+        step, input, ordinal, delta, facts, completed, detail, extra, None,
+    )
+    .await
+}
+
+/// Saves one publication. A turn step passes the records it has already checked.
+async fn publish_in_step(
+    step: &StepCtx,
+    input: &JsonValue,
+    ordinal: u64,
+    delta: SessionTerminalDelta,
+    facts: Vec<JsonValue>,
+    completed: Vec<SessionCompletedSource>,
+    detail: SourceDetail,
+    extra: Vec<PublicationAppend>,
+    checked: Option<&CheckedRecords>,
+) -> SessionResult<Option<PublicationReceipt>> {
     let store = step.engine.store();
     let selected = completed
         .iter()
         .map(|source| source.step_id.clone())
         .chain(std::iter::once(step.step_id.clone()))
         .collect::<Vec<_>>();
-    let Some(state) = DeliveryState::load_selected(store, &step.run_id, &selected, false).await?
+    let Some(state) =
+        DeliveryState::load_selected_in_step(store, &step.run_id, &selected, false, checked)
+            .await?
     else {
         return Ok(None);
     };
@@ -175,7 +195,7 @@ async fn publish_with_detail(
                     }
                     return Err(invalid());
                 }
-                let recovered = DeliveryState::load(store, &step.run_id).await?;
+                let recovered = DeliveryState::load_in_step(store, &step.run_id, checked).await?;
                 if matches!(&original, adam_workflow::WorldError::EntityConflict(_))
                     && let Some(recovered) = recovered
                     && recovered.terminal.private_tail > request.expected_receipt_tail
@@ -620,6 +640,8 @@ pub(super) struct CaptureInner {
     pub(super) input: JsonValue,
     pub(super) state: DeliveryState,
     ordinal: tokio::sync::Mutex<u64>,
+    /// The saved records this attempt of the step has read and checked. They end with it.
+    checked: CheckedRecords,
     owner_turn: parking_lot::Mutex<Option<String>>,
     provider_available: bool,
     provider_emitter: parking_lot::Mutex<Option<WeakProviderCallEmitFn>>,
@@ -650,8 +672,9 @@ impl DeliveryCapture {
         held: &'a [adam_protocol::SessionDeliveryCarrier],
     ) -> futures::future::BoxFuture<'a, SessionResult<Option<Self>>> {
         Box::pin(async move {
-            begin_step(step, input, origins, consume, &[], u64::MAX).await?;
-            Self::open(step, input, held).await
+            let checked = CheckedRecords::new();
+            begin_step(step, input, origins, consume, &[], u64::MAX, &checked).await?;
+            Self::open(step, input, held, checked).await
         })
     }
 
@@ -659,8 +682,12 @@ impl DeliveryCapture {
         step: &StepCtx,
         input: &JsonValue,
         held: &[adam_protocol::SessionDeliveryCarrier],
+        checked: CheckedRecords,
     ) -> SessionResult<Option<Self>> {
-        let Some(mut state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
+        let store = step.engine.store();
+        let Some(mut state) =
+            DeliveryState::load_in_step(store, &step.run_id, Some(&checked)).await?
+        else {
             return Ok(None);
         };
         let native = state
@@ -702,7 +729,7 @@ impl DeliveryCapture {
                 .provider_call_prefix_complete(step.engine.store())
                 .await?
         {
-            publish_with_detail(
+            publish_in_step(
                 step,
                 input,
                 0,
@@ -717,11 +744,12 @@ impl DeliveryCapture {
                     },
                 },
                 Vec::new(),
+                Some(&checked),
             )
             .await?
             .ok_or_else(|| invalid())?;
             ordinal = 1;
-            state = DeliveryState::load(step.engine.store(), &step.run_id)
+            state = DeliveryState::load_in_step(store, &step.run_id, Some(&checked))
                 .await?
                 .ok_or_else(|| invalid())?;
         }
@@ -743,6 +771,7 @@ impl DeliveryCapture {
             input: input.clone(),
             state,
             ordinal: tokio::sync::Mutex::new(ordinal),
+            checked,
             owner_turn: parking_lot::Mutex::new(owner_turn),
             provider_available,
             provider_emitter: parking_lot::Mutex::new(None),
@@ -813,13 +842,11 @@ impl DeliveryCapture {
                     true,
                     &content,
                     *ordinal,
+                    &capture.0.checked,
                 )
                 .await?;
                 *ordinal += 1;
-                let state =
-                    DeliveryState::load(capture.0.step.engine.store(), &capture.0.step.run_id)
-                        .await?
-                        .ok_or_else(|| invalid())?;
+                let state = capture.state().await?;
                 *capture.0.owner_turn.lock() = state
                     .terminal
                     .turns
@@ -872,13 +899,42 @@ impl DeliveryCapture {
         ))
     }
 
+    /// The session's current state, with the records this step has not checked yet.
+    async fn state(&self) -> SessionResult<DeliveryState> {
+        let step = &self.0.step;
+        DeliveryState::load_in_step(step.engine.store(), &step.run_id, Some(&self.0.checked))
+            .await?
+            .ok_or_else(|| invalid())
+    }
+
+    /// Saves one publication of this step. The caller holds the `ordinal` lock.
+    async fn save(
+        &self,
+        ordinal: u64,
+        delta: SessionTerminalDelta,
+        facts: Vec<JsonValue>,
+        detail: SourceDetail,
+        extra: Vec<PublicationAppend>,
+    ) -> SessionResult<Option<PublicationReceipt>> {
+        publish_in_step(
+            &self.0.step,
+            &self.0.input,
+            ordinal,
+            delta,
+            facts,
+            Vec::new(),
+            detail,
+            extra,
+            Some(&self.0.checked),
+        )
+        .await
+    }
+
     async fn provider_state(&self) -> SessionResult<DeliveryState> {
         self.ensure_live()?;
         let writer = self.0.step.writable(Some(SESSION_LINES_STREAM))?;
         writer.write_many(Vec::new()).await?;
-        let state = DeliveryState::load(self.0.step.engine.store(), &self.0.step.run_id)
-            .await?
-            .ok_or_else(|| invalid())?;
+        let state = self.state().await?;
         writer.write_many(Vec::new()).await?;
         Ok(state)
     }
@@ -1139,18 +1195,16 @@ impl DeliveryCapture {
             ),
             _ => return Err(invalid()),
         };
-        let receipt = publish_with_detail(
-            &self.0.step,
-            &self.0.input,
-            *ordinal,
-            SessionTerminalDelta::default(),
-            Vec::new(),
-            Vec::new(),
-            detail,
-            extra,
-        )
-        .await?
-        .ok_or_else(|| invalid())?;
+        let receipt = self
+            .save(
+                *ordinal,
+                SessionTerminalDelta::default(),
+                Vec::new(),
+                detail,
+                extra,
+            )
+            .await?
+            .ok_or_else(|| invalid())?;
         let commit = ProviderCallCommit {
             owner,
             ordinal: *ordinal,
@@ -1219,12 +1273,9 @@ impl DeliveryCapture {
         if NativeCallProjection::fold(&state)?.acknowledged(&commit.owner, commit.ordinal)? {
             return Ok(());
         }
-        publish_with_detail(
-            &self.0.step,
-            &self.0.input,
+        self.save(
             *ordinal,
             SessionTerminalDelta::default(),
-            Vec::new(),
             Vec::new(),
             SourceDetail::CallAcknowledged {
                 owner: commit.owner,
@@ -1284,24 +1335,22 @@ impl DeliveryCapture {
         let mut ordinal = self.0.ordinal.lock().await;
         self.ensure_live()?;
         let owner_turn = self.0.owner_turn.lock().clone();
-        let receipt = publish_with_detail(
-            &self.0.step,
-            &self.0.input,
-            *ordinal,
-            SessionTerminalDelta::default(),
-            Vec::new(),
-            Vec::new(),
-            SourceDetail::Normalized {
-                event: Box::new(event.clone()),
-                calls: None,
-                owner_turn,
-            },
-            vec![PublicationAppend {
-                name: "default".into(),
-                chunks: vec![bytes],
-            }],
-        )
-        .await;
+        let receipt = self
+            .save(
+                *ordinal,
+                SessionTerminalDelta::default(),
+                Vec::new(),
+                SourceDetail::Normalized {
+                    event: Box::new(event.clone()),
+                    calls: None,
+                    owner_turn,
+                },
+                vec![PublicationAppend {
+                    name: "default".into(),
+                    chunks: vec![bytes],
+                }],
+            )
+            .await;
         let receipt = match receipt {
             Ok(Some(receipt)) => receipt,
             Ok(None) => return Err(freeze_failure(&self.0.failure, invalid())),
@@ -1327,12 +1376,9 @@ impl DeliveryCapture {
             let skipped = self.0.skipped.lock().clone();
             let mut ordinal = self.0.ordinal.lock().await;
             if !decisions.is_empty() {
-                publish_with_detail(
-                    &self.0.step,
-                    &self.0.input,
+                self.save(
                     *ordinal,
                     SessionTerminalDelta::default(),
-                    Vec::new(),
                     Vec::new(),
                     SourceDetail::Decisions { decisions },
                     Vec::new(),
@@ -1346,12 +1392,9 @@ impl DeliveryCapture {
                 *ordinal += 1;
             }
             if !skipped.is_empty() {
-                publish_with_detail(
-                    &self.0.step,
-                    &self.0.input,
+                self.save(
                     *ordinal,
                     SessionTerminalDelta::default(),
-                    Vec::new(),
                     Vec::new(),
                     SourceDetail::SkippedCarriers {
                         origins: skipped,
@@ -1369,12 +1412,9 @@ impl DeliveryCapture {
             }
             let maintenance = self.0.maintenance.lock().clone();
             if let Some(decision) = maintenance {
-                publish_with_detail(
-                    &self.0.step,
-                    &self.0.input,
+                self.save(
                     *ordinal,
                     SessionTerminalDelta::default(),
-                    Vec::new(),
                     Vec::new(),
                     SourceDetail::Maintenance { decision },
                     Vec::new(),
@@ -1398,8 +1438,10 @@ pub(crate) async fn begin_step(
     consume: bool,
     content: &[SessionDeliveryContent],
     ordinal: u64,
+    checked: &CheckedRecords,
 ) -> SessionResult<()> {
-    let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
+    let store = step.engine.store();
+    let Some(state) = DeliveryState::load_in_step(store, &step.run_id, Some(checked)).await? else {
         return Ok(());
     };
     let mut delta = SessionTerminalDelta::default();
@@ -1501,7 +1543,18 @@ pub(crate) async fn begin_step(
         )?);
     }
     if !facts.is_empty() {
-        publish(step, input, ordinal, delta, facts, Vec::new()).await?;
+        publish_in_step(
+            step,
+            input,
+            ordinal,
+            delta,
+            facts,
+            Vec::new(),
+            SourceDetail::Transition,
+            Vec::new(),
+            Some(checked),
+        )
+        .await?;
     }
     Ok(())
 }
