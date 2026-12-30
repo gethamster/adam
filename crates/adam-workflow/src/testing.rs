@@ -61,6 +61,8 @@ pub struct ChaosStore {
     before_event: Mutex<Option<BeforeEvent>>,
     after_delivery_view: Mutex<Option<Skipped>>,
     before_publication: Mutex<Option<Skipped>>,
+    after_owner_check: Mutex<Option<Skipped>>,
+    refused_publications: Mutex<Vec<Bytes>>,
     step_order: Mutex<Option<StepOrder>>,
 }
 
@@ -114,6 +116,8 @@ impl ChaosStore {
             before_event: Mutex::new(None),
             after_delivery_view: Mutex::new(None),
             before_publication: Mutex::new(None),
+            after_owner_check: Mutex::new(None),
+            refused_publications: Mutex::new(Vec::new()),
             step_order: Mutex::new(None),
         }
     }
@@ -200,6 +204,22 @@ impl ChaosStore {
         action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
     ) {
         *self.before_publication.lock() = Some((skip, Box::new(action)));
+    }
+
+    /// Runs `action` once, just after a step was found to own its run still: between its read of
+    /// a Session's state and what it then saves. The first `skip` such checks pass untouched.
+    pub fn arm_after_owner_check(
+        &self,
+        skip: usize,
+        action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
+    ) {
+        *self.after_owner_check.lock() = Some((skip, Box::new(action)));
+    }
+
+    /// The source bindings of the publications that were refused so far because the Session had
+    /// moved since its owner read it.
+    pub fn refused_publications(&self) -> Vec<Bytes> {
+        self.refused_publications.lock().clone()
     }
 
     /// Two steps of one run that are in flight together complete in this order: one completion of
@@ -710,7 +730,11 @@ impl WorldStore for ChaosStore {
                     "chaos: publication failed before commit".into(),
                 ));
             }
+            let binding = request.binding.clone();
             let result = self.inner.publish_owned(run_id, request, owner).await;
+            if matches!(&result, Err(WorldError::EntityConflict(_))) {
+                self.refused_publications.lock().push(binding);
+            }
             if fail && result.is_ok() {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(
@@ -917,10 +941,17 @@ impl WorldStore for ChaosStore {
                     "chaos: stream append failed before commit".into(),
                 ));
             }
+            let checks_only = chunks.is_empty();
             let result = self
                 .inner
                 .stream_write_owned(run_id, name, chunks, owner)
                 .await;
+            if checks_only
+                && result.is_ok()
+                && let Some(action) = Self::take_skipped(&self.after_owner_check)
+            {
+                action().await;
+            }
             if fail && result.is_ok() {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(

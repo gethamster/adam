@@ -1,5 +1,5 @@
 //! Settlement is a sibling operation after actual native StepCompleted, never an event ACK.
-use super::delivery_publication::{fact, publish, settlement_fact, step_error};
+use super::delivery_publication::{fact, publish, publish_from, settlement_fact, step_error};
 use super::delivery_state::{DeliveryState, SourceBinding, SourceDetail, invalid};
 use super::turn_step_types::{DurableStepAction, DurableStepResult};
 use crate::error::SessionResult;
@@ -47,7 +47,7 @@ pub(crate) async fn settle_completed(
                 state.verify_completed(&source)
                 .map_err(step_error)?;
                 if continuing {
-                    publish(&step, &input, 0, SessionTerminalDelta::default(), Vec::new(), vec![source])
+                    publish_from(&state, &step, &input, 0, SessionTerminalDelta::default(), Vec::new(), vec![source])
                         .await.map_err(step_error)?;
                     return Ok(JsonValue::Null);
                 }

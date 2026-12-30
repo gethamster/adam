@@ -1,6 +1,6 @@
 //! Ordinary native calls, bound to real model admission and actual cleared execution.
 use super::model_publication::{atomic_model_line, current_facts, owning_turn};
-use super::{DeliveryCapture, DeliveryState, SourceDetail, invalid, publish_with_detail};
+use super::{DeliveryCapture, DeliveryState, SourceDetail, invalid};
 use crate::error::SessionResult;
 use crate::session::delivery_state::publication_owner;
 use adam_harness::native_call_publication::{
@@ -859,12 +859,10 @@ impl DeliveryCapture {
                 decision.as_deref(),
                 state.next_receipt(),
             )?;
-            publish_with_detail(
-                &self.0.step,
-                &self.0.input,
+            self.save(
+                Some(&state),
                 *ordinal,
                 delta,
-                Vec::new(),
                 Vec::new(),
                 SourceDetail::NativeCall {
                     transition: Box::new(transition),
@@ -1046,13 +1044,11 @@ impl DeliveryCapture {
             }
         };
         prefix.push(call_fact);
-        publish_with_detail(
-            &self.0.step,
-            &self.0.input,
+        self.save(
+            Some(&state),
             *ordinal,
             delta,
             prefix,
-            Vec::new(),
             SourceDetail::NativeCall {
                 transition: Box::new(transition),
                 decision,

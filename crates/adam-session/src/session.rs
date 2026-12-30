@@ -61,6 +61,8 @@ pub mod turn_step_types;
 pub(crate) mod workflow_authorizations;
 
 #[cfg(feature = "test-seams")]
+pub use delivery_publication::save_for_test;
+#[cfg(feature = "test-seams")]
 pub use turn_step_codec::read_saved_result_for_test;
 
 use adam_context::keys::RuntimeModelReference;

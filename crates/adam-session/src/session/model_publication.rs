@@ -1,6 +1,6 @@
 //! Current model lifecycle from the actual native admission and sealed attempt collector.
 
-use super::{DeliveryCapture, DeliveryState, SourceDetail, invalid, publish_with_detail};
+use super::{DeliveryCapture, DeliveryState, SourceDetail, invalid};
 use crate::error::SessionResult;
 use crate::session::delivery_state::publication_owner;
 use adam_harness::usage_handoff::{
@@ -421,9 +421,8 @@ impl DeliveryCapture {
                 Err(invalid())
             };
         }
-        publish_with_detail(
-            &self.0.step,
-            &self.0.input,
+        self.save(
+            Some(&state),
             *ordinal,
             SessionTerminalDelta::default(),
             vec![settled(
@@ -431,7 +430,6 @@ impl DeliveryCapture {
                 &row.owner_turn,
                 outcome(model.outcome),
             )?],
-            Vec::new(),
             SourceDetail::ModelTerminals {
                 models: vec![model],
             },
@@ -487,13 +485,11 @@ impl DeliveryCapture {
             )?);
         }
         facts.extend(started(&model, &owner_turn)?);
-        publish_with_detail(
-            &self.0.step,
-            &self.0.input,
+        self.save(
+            Some(&state),
             *ordinal,
             SessionTerminalDelta::default(),
             facts,
-            Vec::new(),
             SourceDetail::ModelStarted { model, owner_turn },
             Vec::new(),
         )
@@ -565,13 +561,11 @@ impl DeliveryCapture {
         if models.is_empty() {
             return Ok(());
         }
-        publish_with_detail(
-            &self.0.step,
-            &self.0.input,
+        self.save(
+            Some(&state),
             *ordinal,
             SessionTerminalDelta::default(),
             facts,
-            Vec::new(),
             SourceDetail::ModelTerminals { models },
             Vec::new(),
         )
