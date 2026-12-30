@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use sqlx::Connection as _;
+
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -213,6 +215,46 @@ fn read_stream(server: &Server, session_id: &str, start_index: i64) -> CurlOutpu
 /// Polls the stream until it holds `expected` `session.waiting` events.
 fn await_waiting(server: &Server, session_id: &str, expected: usize, secs: u64) -> CurlOutput {
     await_events(server, session_id, "session.waiting", expected, secs)
+}
+
+/// Polls the server's database until `expected` turns of the session are stored as finished.
+///
+/// `session.waiting` is visible a moment before that, and a kill in this gap counts the turn as
+/// interrupted: the session ends, although its answer was already read.
+fn await_stored_turns(server: &Server, db: &Path, session_id: &str, expected: i64, secs: u64) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build a runtime");
+    runtime.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(db)
+            .read_only(true);
+        let mut database = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("open the server's database");
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let stored: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM steps WHERE run_id = ? \
+                 AND json_extract(data, '$.stepName') = 'turnStep' \
+                 AND json_extract(data, '$.status') = 'completed'",
+            )
+            .bind(session_id)
+            .fetch_one(&mut database)
+            .await
+            .expect("count the stored turns");
+            if stored >= expected {
+                return;
+            }
+            assert!(
+                Instant::now() <= deadline,
+                "session {session_id} has {stored} of {expected} turn(s) stored as finished\n--- server log ---\n{}",
+                server.logs()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
 }
 
 /// Polls the stream until it holds `expected` events of `kind`. A session that ended reaches no
@@ -491,6 +533,7 @@ fn a_message_accepted_before_a_sigkill_is_answered_after_it() {
     assert_eq!(created.status(), 202, "{}", created.body);
     let sid = session_id(&created);
     await_waiting(&first, &sid, 1, 90);
+    await_stored_turns(&first, &db, &sid, 1, 30);
     first.kill();
 
     let mut second = start_server(free_port(), &db, "second", &[]);
