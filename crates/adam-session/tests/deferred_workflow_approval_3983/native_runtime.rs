@@ -110,7 +110,7 @@ impl NativeFixture {
         reason = "native test host bounds Engine sweeps outside durable workflow bodies"
     )]
     async fn quiesce(&self) {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
             for _ in 0..100 {
                 let before = self
                     .store

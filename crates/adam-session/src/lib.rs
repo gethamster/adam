@@ -44,6 +44,9 @@ pub mod continuation_conflict_step;
 pub mod coordination_dispatch_step;
 pub mod create_session_step;
 pub mod deliver_payloads;
+#[cfg(test)]
+#[path = "../tests/support/drive_limit.rs"]
+mod drive_limit;
 pub mod durable_session_store;
 pub mod effective_agent_config;
 pub mod effective_output_schema;

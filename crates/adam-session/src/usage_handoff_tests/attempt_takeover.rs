@@ -649,7 +649,8 @@ async fn paid_handoff_fences_a_guarded_append_after_its_current_step_check_on_sq
         assert_eq!(facts.blocked_before_paid_call.load(Ordering::SeqCst), 1);
         reopened.pool().close().await;
     });
-    let result = tokio::time::timeout(Duration::from_secs(10), checked.catch_unwind()).await;
+    let result =
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, checked.catch_unwind()).await;
     tasks.shutdown().await;
     first.pool().close().await;
     second.pool().close().await;

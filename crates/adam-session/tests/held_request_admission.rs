@@ -40,6 +40,10 @@ use tokio::sync::Notify;
 mod changed_sign_in;
 #[path = "held_request_admission/current_calls.rs"]
 mod current_calls;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
+#[path = "held_request_admission/speakers.rs"]
+mod speakers;
 
 const TOKEN: &str = "http:held-request-admission";
 #[derive(Default)]
@@ -50,6 +54,7 @@ struct Audit {
     requests: Mutex<Vec<MockModelRequest>>,
     effect_history: Mutex<Option<(std::sync::Weak<SessionRuntime>, String)>>,
     current_at_effect: Mutex<Vec<Value>>,
+    turns: Mutex<Vec<Value>>,
 }
 #[derive(Default)]
 struct Gates {
@@ -116,8 +121,16 @@ fn guarded_tool(audit: Arc<Audit>) -> ToolDefinition {
     });
     tool
 }
-fn prompt_hook(gates: Arc<Gates>) -> HookDefinition {
+fn prompt_hook(audit: Arc<Audit>, gates: Arc<Gates>) -> HookDefinition {
     let mut hook = HookDefinition::default();
+    hook.events.insert(
+        HookEventKey::Event("turn.started"),
+        Arc::new(move |_, ctx| {
+            let caller = json!(ctx.session.session().auth.current);
+            audit.turns.lock().unwrap().push(caller);
+            Box::pin(async { Ok(()) })
+        }),
+    );
     hook.events.insert(
         HookEventKey::Event("input.requested"),
         Arc::new(move |_, _| {
@@ -296,7 +309,7 @@ async fn install_bundle(audit: Arc<Audit>, gates: Arc<Gates>) {
         tool_modules.insert(
             "held-hook".into(),
             adam_compiler::namespace::ModuleNamespace::default_export(
-                adam_definitions::Export::Hook(Arc::new(prompt_hook(gates))),
+                adam_definitions::Export::Hook(Arc::new(prompt_hook(audit, gates))),
             ),
         );
         let manifest = create_compiled_agent_manifest(
@@ -306,7 +319,7 @@ async fn install_bundle(audit: Arc<Audit>, gates: Arc<Gates>) {
                 bindings,
                 tools,
                 hooks: vec![adam_compiler::manifest::CompiledHookDefinition {
-                    event_names: vec!["input.requested".into()],
+                    event_names: vec!["input.requested".into(), "turn.started".into()],
                     export_name: None,
                     logical_path: "hooks/held.rs".into(),
                     slug: "held".into(),
@@ -449,6 +462,17 @@ impl Fixture {
         id: &str,
         auth: SessionAuthContext,
         source: &str,
+        payload: DeliverPayload,
+    ) -> AcceptedDeliveryReceipt {
+        self.send_as(id, auth, source, Some(TurnPolicy::Queue), payload)
+            .await
+    }
+    async fn send_as(
+        &self,
+        id: &str,
+        auth: SessionAuthContext,
+        source: &str,
+        turn_policy: Option<TurnPolicy>,
         mut payload: DeliverPayload,
     ) -> AcceptedDeliveryReceipt {
         if let Some(UserContent::Text(text)) = &payload.message {
@@ -462,7 +486,7 @@ impl Fixture {
                     auth: Some(Some(auth)),
                     delivery_id: Some(source.into()),
                     idempotency_key: Some(source.into()),
-                    turn_policy: Some(TurnPolicy::Queue),
+                    turn_policy,
                     delivery: Some(ChannelDeliveryMetadata {
                         accepted_deployment_id: Some("fixture:held-admission".into()),
                         channel_kind: "http".into(),
@@ -512,7 +536,7 @@ impl Fixture {
     reason = "bounded host-side drive wait outside durable workflow bodies"
 )]
 async fn drive(engine: Arc<Engine>, id: String) {
-    let outcome = tokio::time::timeout(Duration::from_secs(10), engine.drive(&id))
+    let outcome = tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, engine.drive(&id))
         .await
         .expect("bounded owning drive")
         .unwrap();
@@ -526,7 +550,7 @@ async fn drive(engine: Arc<Engine>, id: String) {
     reason = "bounded host-side gate wait outside durable workflow bodies"
 )]
 async fn reached(gate: &Notify) {
-    tokio::time::timeout(Duration::from_secs(5), gate.notified())
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, gate.notified())
         .await
         .expect("native gate reached");
 }
@@ -535,7 +559,7 @@ async fn reached(gate: &Notify) {
     reason = "bounded host-side task join outside durable workflow bodies"
 )]
 async fn joined(owner: tokio::task::JoinHandle<()>) {
-    tokio::time::timeout(Duration::from_secs(10), owner)
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, owner)
         .await
         .expect("owning drive released")
         .unwrap();
@@ -598,6 +622,7 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
     install_default_model_resolver(Arc::new(MockResolver(model(audit.clone(), gates.clone()))));
     install_bundle(audit.clone(), gates.clone()).await;
     current_calls::check(audit.clone(), gates.clone()).await;
+    speakers::check(audit.clone(), gates.clone()).await;
     changed_sign_in::check(audit.clone(), gates.clone()).await;
     for scenario in ["before-prompt-cold", "published-steer", "published-approve"] {
         eprintln!("held admission scenario: {scenario}");

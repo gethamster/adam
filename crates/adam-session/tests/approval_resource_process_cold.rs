@@ -1,6 +1,8 @@
 //! Eve #3763: actual process exit must discard connection callbacks before SQLite resumption.
 //! This is a test-only proposal; no custom harness resolver or registry hydration is installed.
 
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "approval_resource_process_cold/support.rs"]
 mod support;
 #[path = "approval_resource_process_cold/whole_followthrough.rs"]
@@ -9,7 +11,6 @@ mod whole_followthrough;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -92,7 +93,7 @@ async fn subprocess(exe: &Path, root: &Path, phase: &str) -> u32 {
         .spawn()
         .expect("spawn the same already-built integration executable");
     let pid = child.id().expect("owned child PID");
-    let status = match tokio::time::timeout(Duration::from_secs(45), child.wait()).await {
+    let status = match tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, child.wait()).await {
         Ok(result) => result.expect("reap child"),
         Err(_) => {
             child.kill().await.expect("kill only this owned child");

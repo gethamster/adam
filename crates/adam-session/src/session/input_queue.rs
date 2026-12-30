@@ -2242,6 +2242,62 @@ mod tests {
     }
 
     #[test]
+    fn another_speakers_text_waits_for_a_running_or_held_turn_to_end() {
+        let spoken = |speaker: Option<&str>| {
+            let mut auth = auth("conversation").unwrap().unwrap();
+            if let Some(speaker) = speaker {
+                auth.attributes.insert(
+                    "studio_speaker_id".into(),
+                    AuthAttributeValue::One(speaker.into()),
+                );
+            }
+            auth
+        };
+        for (running, other) in [
+            (None, Some("bob")),
+            (Some("bob"), None),
+            (Some("bob"), Some("carol")),
+        ] {
+            let mut queue = SessionInputQueue::new();
+            let theirs = queue
+                .enqueue_delivery(DeliverHookPayload {
+                    auth: Some(Some(spoken(other))),
+                    ..message("another person")
+                })
+                .unwrap()
+                .sequence;
+            let held = TakeNextOptions {
+                held_principal: Some(Some(spoken(running))),
+                ..Default::default()
+            };
+            assert!(
+                queue
+                    .take_next(&TaskCohorts::new(), &held)
+                    .unwrap()
+                    .is_none()
+            );
+            let own = queue
+                .enqueue_delivery(DeliverHookPayload {
+                    auth: Some(Some(spoken(running))),
+                    ..message("same person")
+                })
+                .unwrap()
+                .sequence;
+            let steering = queue
+                .take_steering(&[theirs, own].into(), None, Some(&spoken(running)))
+                .unwrap()
+                .unwrap();
+            assert_eq!(steering.sequences, vec![own]);
+            assert_eq!(steering.delivery.auth, Some(Some(spoken(running))));
+            assert_eq!(
+                take_turn(&mut queue).auth,
+                Some(Some(spoken(other))),
+                "the waiting text starts a turn as the person who wrote it"
+            );
+        }
+    }
+
+    #[test]
     fn foreign_structured_answers_are_split_from_their_queued_message() {
         let owner = auth("alice").unwrap().unwrap();
         let mut queue = SessionInputQueue::new();

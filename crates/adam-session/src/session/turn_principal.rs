@@ -25,11 +25,7 @@ pub fn same_turn_principal(
 fn actor_scope(auth: &SessionAuthContext) -> Vec<(&str, &adam_protocol::AuthAttributeValue)> {
     auth.attributes
         .iter()
-        .filter(|(key, _)| {
-            matches!(key.as_str(), "browser_tenant_id" | "browser_project_id")
-                || (key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
-                || key.ends_with("_organization_id")
-        })
+        .filter(|(key, _)| super::external_turn_auth::scope_attribute(key))
         .map(|(key, value)| (key.as_str(), value))
         .collect()
 }
@@ -130,5 +126,31 @@ mod tests {
         );
         assert!(!same_turn_principal(Some(&owner), Some(&refreshed)));
         assert!(!same_turn_principal(Some(&owner), Some(&auth("bob"))));
+    }
+
+    #[test]
+    fn people_who_share_a_principal_are_told_apart_by_their_speaker() {
+        let spoken = |speaker: &str| {
+            let mut auth = auth("conversation");
+            auth.attributes.insert(
+                "studio_speaker_id".into(),
+                adam_protocol::AuthAttributeValue::One(speaker.into()),
+            );
+            auth
+        };
+        // The person who owns the conversation is sent without a speaker.
+        let owner = auth("conversation");
+        assert!(same_turn_principal(Some(&owner), Some(&owner)));
+        assert!(same_turn_principal(
+            Some(&spoken("bob")),
+            Some(&spoken("bob"))
+        ));
+        for (running, incoming) in [
+            (&owner, &spoken("bob")),
+            (&spoken("bob"), &owner),
+            (&spoken("bob"), &spoken("carol")),
+        ] {
+            assert!(!same_turn_principal(Some(running), Some(incoming)));
+        }
     }
 }

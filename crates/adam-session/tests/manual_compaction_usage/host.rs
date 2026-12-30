@@ -66,7 +66,7 @@ impl Host {
             self.drive_all().await;
             return;
         }
-        tokio::time::timeout(Duration::from_secs(20), self.engine.drive(id))
+        tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, self.engine.drive(id))
             .await
             .expect("bounded actual native Session drive")
             .unwrap();
@@ -136,7 +136,7 @@ impl Host {
             self.background_worker
                 .lock()
                 .get_or_insert_with(|| self.engine.spawn_worker());
-            tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
                 loop {
                     // A root may await its child's start ACK inside a native step. Serial
                     // Engine::drive calls cannot reach that child. Observe the worker's real
@@ -186,7 +186,7 @@ impl Host {
             ));
             // A dispatch receipt alone is insufficient: the authored body's actual webhook
             // proves that this same owner passed ready admission and entered its gated work.
-            tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
                 loop {
                     let hooks = self.database.list_hooks(&child.run_id).await.unwrap();
                     if hooks.iter().any(|hook| hook.is_webhook && !hook.disposed) {
@@ -492,7 +492,7 @@ impl Host {
     pub async fn close(self) {
         let worker = self.background_worker.into_inner();
         if let Some(worker) = worker {
-            tokio::time::timeout(Duration::from_secs(20), worker.shutdown())
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, worker.shutdown())
                 .await
                 .expect("background worker reaches its real durable shutdown boundary");
         }

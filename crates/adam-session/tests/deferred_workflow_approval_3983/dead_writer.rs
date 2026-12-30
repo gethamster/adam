@@ -169,7 +169,7 @@ async fn dead_session_writer_retry_uses_a_fresh_sink_and_memoized_workflow_outco
         )
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
         loop {
             engine.execute_once(run.run_id()).await.unwrap();
             if run.status().await.unwrap().is_terminal() {

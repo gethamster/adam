@@ -293,7 +293,7 @@ async fn cancelling_an_admitted_provider_settles_only_its_known_model_run() {
     let engine = h.engine.clone();
     let driven_id = id.clone();
     let driver = tokio::spawn(async move { Box::pin(engine.drive(&driven_id)).await });
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
         loop {
             let observed = lines(&h, &id).await;
             if observed
@@ -325,7 +325,7 @@ async fn cancelling_an_admitted_provider_settles_only_its_known_model_run() {
         )
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), driver)
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, driver)
         .await
         .unwrap()
         .unwrap()

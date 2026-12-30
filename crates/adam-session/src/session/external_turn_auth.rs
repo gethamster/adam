@@ -10,9 +10,12 @@ fn external(auth: &SessionAuthContext) -> bool {
             .any(|key| key.ends_with("_external_grant_id"))
 }
 
-fn scope_attribute(key: &str) -> bool {
+/// Attributes that tell apart people and scopes sharing one principal. A conversation several
+/// people write in names whoever speaks; its owner is sent without a speaker.
+pub(super) fn scope_attribute(key: &str) -> bool {
     matches!(key, "browser_tenant_id" | "browser_project_id")
         || (key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
+        || key.ends_with("_speaker_id")
         || key.ends_with("_organization_id")
 }
 
@@ -144,6 +147,32 @@ mod tests {
                 AuthAttributeValue::One("other".into()),
             );
             assert!(delivery_auth(Some(&ambiguous), Some(ambiguous.clone()), false).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_same_speaker_steers_an_external_turn() {
+        for namespace in ["studio", "previous"] {
+            let spoken = |grant: Option<&str>, speaker: Option<&str>| {
+                let mut auth = identity(namespace, grant);
+                if let Some(speaker) = speaker {
+                    auth.attributes.insert(
+                        format!("{namespace}_speaker_id"),
+                        AuthAttributeValue::One(speaker.into()),
+                    );
+                }
+                auth
+            };
+            let turn = spoken(Some("grant"), Some("bob"));
+            assert_eq!(
+                delivery_auth(Some(&turn), Some(spoken(None, Some("bob"))), false).unwrap(),
+                Some(turn.clone())
+            );
+            for speaker in [None, Some("carol")] {
+                assert!(delivery_auth(Some(&turn), Some(spoken(None, speaker)), false).is_err());
+            }
+            let owners = spoken(Some("grant"), None);
+            assert!(delivery_auth(Some(&owners), Some(spoken(None, Some("bob"))), false).is_err());
         }
     }
 

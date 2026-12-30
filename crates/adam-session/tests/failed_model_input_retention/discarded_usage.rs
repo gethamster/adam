@@ -156,7 +156,7 @@ async fn discarded_usage_failure_and_steering_survive_sqlite_reopen_and_report_o
         });
         let signal = CancelToken::new();
         let first_harness = usage_harness(model.clone(), None, steered.then(|| signal.clone()));
-        let first = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let first = tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
             let (first, ()) = tokio::join!(
                 advance(
                     &first_harness,
@@ -359,7 +359,7 @@ async fn discarded_usage_cancelled_batch_merges_only_new_invocation_usage_into_a
         let abort = CancelToken::new();
         let harness = usage_harness(model.clone(), Some(abort.clone()), None);
         let result = adam_context::scoped(ctx.clone(), async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, async {
                 let (result, ()) = tokio::join!(
                     harness.run_step(
                         baseline,

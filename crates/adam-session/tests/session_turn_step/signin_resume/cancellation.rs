@@ -94,7 +94,7 @@ async fn cancelled_step_with_store(step: Step) -> (DurableStepResult, Arc<Engine
     reason = "bounds a native host barrier outside the durable workflow body"
 )]
 async fn reached_signin_barrier(barrier: &tokio::sync::Notify) {
-    tokio::time::timeout(std::time::Duration::from_secs(20), barrier.notified())
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, barrier.notified())
         .await
         .expect("native sign-in barrier is reached");
 }
@@ -106,7 +106,7 @@ async fn reached_signin_barrier(barrier: &tokio::sync::Notify) {
 async fn joined_cancelled_step(
     handle: tokio::task::JoinHandle<(DurableStepResult, Arc<Engine>, String)>,
 ) -> (DurableStepResult, Arc<Engine>, String) {
-    tokio::time::timeout(std::time::Duration::from_secs(20), handle)
+    tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, handle)
         .await
         .expect("cancellation returns without releasing the strategy")
         .expect("native host task finishes")

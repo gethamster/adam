@@ -34,6 +34,8 @@ use serde_json::{Value, json};
 
 #[path = "nested_delegation_completion/bundle.rs"]
 mod bundle;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "nested_delegation_completion/host.rs"]
 mod host;
 use host::{Fixture, Globals, Notices};

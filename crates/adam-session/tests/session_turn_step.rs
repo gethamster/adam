@@ -12,6 +12,8 @@
 
 #[path = "session_turn_step/connection_recovery.rs"]
 mod connection_recovery;
+#[path = "support/drive_limit.rs"]
+mod drive_limit;
 #[path = "session_turn_step/interrupted_retry.rs"]
 mod interrupted_retry;
 #[path = "session_turn_step/output_schema.rs"]
@@ -2776,6 +2778,44 @@ async fn external_turn_discards_foreign_steering_and_preserves_admitted_turn() {
     }
 }
 
+/// People who share a conversation's principal differ only by their speaker.
+#[tokio::test]
+async fn another_speakers_text_never_changes_whose_rights_a_running_turn_has() {
+    let owner = external_turn_identity("person", None);
+    let mut teammate = owner.clone();
+    teammate.attributes.insert(
+        "studio_speaker_id".into(),
+        adam_protocol::AuthAttributeValue::One("teammate".into()),
+    );
+    for (running, incoming) in [(&owner, &teammate), (&teammate, &owner)] {
+        let mut context = serialized_context(RunMode::Conversation).await;
+        context.insert("eve.auth".into(), serde_json::to_value(running).unwrap());
+        let active =
+            set_harness_emission_state(&stub_session(), &emission(0, true, 1, "human-turn"));
+        let expected = running.clone();
+        let mut step = Step::new(
+            context,
+            durable_state(&active),
+            script(move |session, input| {
+                assert_eq!(
+                    live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()),
+                    Some(expected.clone())
+                );
+                assert!(input.is_none(), "the text waits for its own turn");
+                Ok(StepResult::new(StepNext::Park, session))
+            }),
+        );
+        step.input = Some(deliver(
+            json!({"auth":incoming,"payloads":[{"message":"do this with your rights"}]}),
+        ));
+        let result = turn_step(step).await.expect("running turn");
+        assert_eq!(
+            result.fields.serialized_context["eve.auth"],
+            serde_json::to_value(running).unwrap()
+        );
+    }
+}
+
 #[tokio::test]
 async fn admitted_external_turn_completes_through_owner_loop_after_foreign_steering() {
     let external = external_turn_identity("actor-a", Some("grant-a"));
@@ -3312,12 +3352,7 @@ async fn bounded_authorization_resume(
     audit: &AuthorizationResumeAudit,
     instruction_inputs: &Mutex<Vec<JsonValue>>,
 ) -> (SessionResult<DurableStepResult>, Vec<JsonValue>) {
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        turn_step_with_events(step),
-    )
-    .await
-    {
+    match tokio::time::timeout(crate::drive_limit::DRIVE_LIMIT, turn_step_with_events(step)).await {
         Ok(result) => result,
         Err(_) => panic!(
             "authorization resume fixture timed out: milestones={:?}, harnessCalls={}, instructionCalls={}, memoryRecalls={}, projections={}",
