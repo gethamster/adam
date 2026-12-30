@@ -13,6 +13,9 @@ The build stops, naming the reason, unless
 The list comes with the build as a setting, not from this source; without a readable list
 the build stops. A listed test that passes stops nothing. The report names it, so that
 its line can be taken off the list.
+
+It also names each test that finished only after its time cap, so that one that has become
+slower is noticed, each that had no time for a second run, and how busy the machine was.
 """
 import argparse
 import json
@@ -87,8 +90,24 @@ def judge(runs, known):
                 'known_but_passed': sorted(' '.join(name) for name in known - failed if name[0] not in open_programs),
                 'needed_a_second_run': sorted(f"{entry['program']} {entry['test'] or '(whole program)'}"
                                               for entry in repeated if entry['passed']),
+                'needed_more_than_its_cap': sorted(f"{entry['program']} {entry['test'] or '(whole program)'}: "
+                                                   f"{entry['seconds']} s, cap {entry['first_cap']} s" for entry in repeated
+                                                   if entry.get('finished') and entry.get('first_cap') and entry['seconds'] > entry['first_cap']),
+                'no_time_for_a_second_run': sorted(f"{entry['program']} {entry['test'] or '(whole program)'}"
+                                                   for entry in repeated if entry.get('reason') == 'no time left'),
                 'unknown_failures': unknown, 'unfinished': unfinished, 'not_run': not_run, 'repeated': repeated}
     return problems, findings
+
+
+def busy(run):
+    """One line on how busy the machine was in RUN, or None when it did not get that far."""
+    results = run['results'] or {}
+    machine, again = results.get('machine'), [entry for entry in results.get('repeated', []) if 'crowded' in entry]
+    if not machine:
+        return None
+    return (f"MACHINE {run['name']}: {machine['processors']} processors; load for each {machine['load_median']} in the middle, "
+            f"{machine['load_highest']} at most, crowded above {machine['crowded_above']}; waited {machine['waited_seconds']} s "
+            f"for a calm moment; {sum(entry['crowded'] for entry in again)} of {len(again)} second runs were still crowded")
 
 
 def failure_details(unknown, logs):
@@ -133,6 +152,7 @@ def main():
               **{key: len(value) for key, value in findings.items()}}
     args.output.mkdir(parents=True, exist_ok=True)
     report = {'problems': problems, 'counts': counts, **findings, **tests,
+              'machine': {run['name']: (run['results'] or {}).get('machine') for run in runs},
               'runs': [{key: run.get(key) for key in ('name', 'command', 'skipped', 'exit_code', 'timed_out',
                                                       'duration_seconds')} for run in runs]}
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
@@ -143,6 +163,12 @@ def main():
           f"needed a second run; {counts['known_but_passed']} on the list but passed; {counts['ignored']} ignored")
     for name in findings['needed_a_second_run']:
         print(f'NEEDED A SECOND RUN {name}')
+    for name in findings['needed_more_than_its_cap']:
+        print(f'NEEDED MORE THAN ITS CAP {name}')
+    for name in findings['no_time_for_a_second_run']:
+        print(f'NO TIME FOR A SECOND RUN {name}')
+    for line in filter(None, map(busy, runs)):
+        print(line)
     for name in findings['known_but_passed']:
         print(f'ON THE LIST BUT PASSED {name}')
     if problems:

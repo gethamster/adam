@@ -125,13 +125,14 @@ def used_gb(path):
 
 def skip_reason(args):
     """Why the run should not start, or None."""
-    if args.timeout < MIN_SECONDS:
-        return f'{args.timeout} s left is under {MIN_SECONDS} s'
     if args.target_dir and args.min_free_gb:
         args.target_dir.mkdir(parents=True, exist_ok=True)
         room = free_gb(args.target_dir) + used_gb(args.target_dir)
         if room < args.min_free_gb:
             return f'{room:.1f} GiB free or already cached is under the {args.min_free_gb} GiB the run needs'
+    left = int(args.until - time.time())  # last: measuring the target takes time
+    if left < MIN_SECONDS:
+        return f'{left} s left is under {MIN_SECONDS} s'
     return None
 
 
@@ -139,33 +140,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='directory for the report files')
     parser.add_argument('--name', default='adam-test-report', help='report file stem')
-    parser.add_argument('--timeout', type=int, default=1800, help='seconds before the run is stopped')
+    parser.add_argument('--until', type=float, required=True, help='Unix time at which the run is stopped')
     parser.add_argument('--target-dir', type=Path, help='persistent cargo target directory the run writes')
     parser.add_argument('--min-free-gb', type=float, default=0, help='skip unless the target disk has this much free, counting what the target holds')
     parser.add_argument('command', nargs=argparse.REMAINDER, help='-- then the test command')
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
-    if not command or args.timeout < 0:
-        parser.error('give a --timeout of 0 or more seconds and a test command after --')
+    if not command:
+        parser.error('give a test command after --')
     args.output.mkdir(parents=True, exist_ok=True)
     log_path = args.output / (args.name + '.log')
     started = time.monotonic()
     reason = skip_reason(args)
     skipped = reason is not None
+    timeout = max(int(args.until - time.time()), 1)
     if skipped:
         lines, code, timed_out = [f'skipped: {reason}'], None, False
         log_path.write_text(lines[0] + '\n', encoding='utf-8')
     else:
         try:
-            os.environ['TEST_REPORT_DEADLINE'] = str(int(time.time() + args.timeout))
-            lines, code, timed_out = run(command, log_path, args.timeout)
+            os.environ['TEST_REPORT_DEADLINE'] = str(int(args.until))
+            lines, code, timed_out = run(command, log_path, timeout)
         except OSError as error:
             lines, code, timed_out = [f'could not start the test command: {error}'], None, False
             log_path.write_text(lines[0] + '\n', encoding='utf-8')
     results = parse(lines)
     counts = {status: len(names) for status, names in results.items() if isinstance(names, list) and status != 'binaries'}
     counts['binaries_run'] = len(results['binaries'])
-    report = {'command': command, 'skipped': reason, 'timeout_seconds': args.timeout,
+    report = {'command': command, 'skipped': reason, 'timeout_seconds': timeout,
               'exit_code': code, 'timed_out': timed_out,
               'duration_seconds': round(time.monotonic() - started, 1), 'counts': counts, **results}
     (args.output / (args.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
